@@ -53,34 +53,29 @@ SCENARIOS = [
 PRECISIONS = ["fp4", "fp8", "bf16"]
 
 
-def _pareto_curve(pairs: list[tuple[float, float]], max_pts: int = 8) -> list[list[float]]:
-    """Lower-right Pareto frontier: lowest J/out-tok achievable at or above each interactivity tok/s.
+def _binned_median_curve(pairs: list[tuple[float, float]], max_bins: int = 8) -> list[list[float]]:
+    """Quantile-binned median speed-vs-energy curve [[tok_s, j_per_out], ...].
 
-    Returns sorted [[tok_s, j_per_out], ...] with strictly increasing tok_s and non-decreasing j.
+    Avoids lower-envelope Pareto collapse (which drops to 1-2 points when one fast config
+    also has lowest J/tok) and stays representative of typical configurations at each speed.
     """
     if not pairs:
         return []
-    # Walk from highest interactivity downward, keeping running minimum J/out-tok.
-    desc = sorted(pairs, key=lambda p: (-p[0], p[1]))
-    frontier: list[tuple[float, float]] = []
-    best_j = float("inf")
-    for tps, j in desc:
-        if j <= best_j:
-            frontier.append((tps, j))
-            best_j = j
-    frontier.reverse()
-    # Deduplicate identical tok_s (keep lowest j)
-    dedup: list[tuple[float, float]] = []
-    for tps, j in frontier:
-        if dedup and abs(tps - dedup[-1][0]) < 0.05:
-            dedup[-1] = (tps, min(j, dedup[-1][1]))
-        else:
-            dedup.append((tps, j))
-    if len(dedup) <= max_pts:
-        return [[round(t, 2), round(j, 4)] for t, j in dedup]
-    # Evenly sample indices including endpoints
-    idxs = sorted({round(i * (len(dedup) - 1) / (max_pts - 1)) for i in range(max_pts)})
-    return [[round(dedup[i][0], 2), round(dedup[i][1], 4)] for i in idxs]
+    ordered = sorted(pairs, key=lambda p: p[0])
+    n = len(ordered)
+    if n <= max_bins:
+        return [[round(t, 2), round(j, 4)] for t, j in ordered]
+    out: list[list[float]] = []
+    for i in range(max_bins):
+        lo = (i * n) // max_bins
+        hi = ((i + 1) * n) // max_bins
+        chunk = ordered[lo:hi]
+        if not chunk:
+            continue
+        ts = [p[0] for p in chunk]
+        js = [p[1] for p in chunk]
+        out.append([round(statistics.median(ts), 2), round(statistics.median(js), 4)])
+    return out
 
 
 def _quantile(vals: list[float], q: float) -> float:
@@ -196,16 +191,20 @@ def collect() -> dict:
                     }
                     if gpu_js:
                         entry["gpu_j_p10"] = round(_quantile(gpu_js, 0.10), 4)
+                        entry["gpu_j_p25"] = round(_quantile(gpu_js, 0.25), 4)
                         entry["gpu_j_p50"] = round(_quantile(gpu_js, 0.50), 4)
+                        entry["gpu_j_p75"] = round(_quantile(gpu_js, 0.75), 4)
                         entry["gpu_j_p90"] = round(_quantile(gpu_js, 0.90), 4)
                         if gpu_pairs:
-                            entry["curve_gpu"] = _pareto_curve(gpu_pairs)
+                            entry["curve_gpu"] = _binned_median_curve(gpu_pairs)
                     if it_js:
                         entry["it_j_p10"] = round(_quantile(it_js, 0.10), 4)
+                        entry["it_j_p25"] = round(_quantile(it_js, 0.25), 4)
                         entry["it_j_p50"] = round(_quantile(it_js, 0.50), 4)
+                        entry["it_j_p75"] = round(_quantile(it_js, 0.75), 4)
                         entry["it_j_p90"] = round(_quantile(it_js, 0.90), 4)
                         if it_pairs:
-                            entry["curve_it"] = _pareto_curve(it_pairs)
+                            entry["curve_it"] = _binned_median_curve(it_pairs)
                     if ratios:
                         entry["it_to_gpu_ratio"] = round(statistics.median(ratios), 3)
                     rows_out.append(entry)
@@ -228,8 +227,8 @@ def collect() -> dict:
             "license": "Apache-2.0 (SemiAnalysis InferenceX benchmark data)",
             "description": (
                 "Single-GPU-family, single-precision empirical energy per output token (J/out-tok, excl. PUE) "
-                "across 1k/1k and 8k/1k scenarios from InferenceX sweeps (p10 = high-batch efficient frontier, "
-                "p50 = median concurrency config, p90 = low-batch high-interactivity)."
+                "across 1k/1k and 8k/1k scenarios from InferenceX sweeps (p10/p25/p50/p75/p90 across concurrency "
+                "and framework configs, plus quantile-binned median speed-vs-energy curves)."
             ),
             "it_to_gpu_default_ratio": 1.40,
             "caveat": (

@@ -142,42 +142,31 @@
       "provider": "Together",
       "models": ["deepseek/deepseek-chat", "deepseek/deepseek-chat-v3", "deepseek/deepseek-chat-v3-0324", "deepseek/deepseek-v3.1", "deepseek/deepseek-r1", "deepseek/deepseek-r1-0528"],
       "hardware": "gb200",
-      "basis": "Together AI deploys DeepSeek V3/R1 on NVIDIA GB200 NVL72 clusters (published Together/NVIDIA benchmark).",
-      "sources": ["https://www.together.ai/blog/deepseek-v3-gb200"]
+      "basis": "NVIDIA Dec 2025 MoE blog documents Together AI serving DeepSeek-V3 on NVIDIA GB200 NVL72 clusters.",
+      "sources": [
+        "https://blogs.nvidia.com/blog/mixture-of-experts-frontier-models/",
+        "https://www.together.ai/gpu/nvidia-gb200-nvl72"
+      ]
     },
     {
       "provider": "Fireworks",
       "models": ["moonshotai/kimi-k2", "moonshotai/kimi-k2.5"],
       "hardware": "b200",
-      "basis": "Fireworks AI serves Kimi-K2/K2.5 on NVIDIA B200 clusters.",
-      "sources": ["https://fireworks.ai/blog/kimi-k2"]
+      "basis": "NVIDIA Dec 2025 MoE blog documents Fireworks AI serving Kimi K2 on NVIDIA B200.",
+      "sources": ["https://blogs.nvidia.com/blog/mixture-of-experts-frontier-models/"]
     },
     {
       "provider": "Fireworks",
       "models": ["meta-llama/llama-3.1-405b-instruct"],
       "hardware": "mi300x",
-      "basis": "Fireworks AI documented AMD Instinct MI300X deployment for Llama 405B.",
-      "sources": ["https://fireworks.ai/blog/fireworks-amd-mi300x"]
-    },
-    {
-      "provider": "Fireworks",
-      "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-      "hardware": "mi355x",
-      "basis": "Fireworks AI / AMD MI355X deployment reported for gpt-oss inference.",
-      "sources": ["https://fireworks.ai/blog"]
-    },
-    {
-      "provider": "DeepInfra",
-      "models": ["deepseek/deepseek-r1", "deepseek/deepseek-r1-0528", "deepseek/deepseek-chat", "deepseek/deepseek-chat-v3", "deepseek/deepseek-chat-v3-0324", "deepseek/deepseek-v3.1", "moonshotai/kimi-k2", "moonshotai/kimi-k2.5", "qwen/qwen3.5-397b-a17b", "z-ai/glm-5"],
-      "hardware": "b200",
-      "basis": "DeepInfra serves flagship >=100B MoE checkpoints on NVIDIA B200 / H200 GPU pools.",
-      "sources": ["https://deepinfra.com/models"]
+      "basis": "Fireworks AI / AMD partnership page documents AMD Instinct MI300X deployments including Llama 3.1 405B.",
+      "sources": ["https://fireworks.ai/partners/amd"]
     }
   ],
   "provider_defaults": {
     "Together": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US open-model host with Hopper/Blackwell fleet.", "sources": ["https://www.together.ai/clusters"]},
-    "Fireworks": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US inference host running Blackwell/MI355X for large MoEs and Hopper for dense.", "sources": ["https://docs.fireworks.ai/"]},
-    "DeepInfra": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US GPU host running B200/H200/H100 fleets.", "sources": ["https://deepinfra.com/"]},
+    "Fireworks": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US inference host running Blackwell/AMD for large MoEs and Hopper for dense.", "sources": ["https://docs.fireworks.ai/", "https://fireworks.ai/partners/amd"]},
+    "DeepInfra": {"large_moe": {"b200": 0.50, "h200": 0.50}, "dense_or_small": "h200", "basis": "US GPU host serving flagship >=100B MoEs across mixed NVIDIA B200 and H200 pools (NVIDIA Dec 2025 blog documents Blackwell migration alongside Hopper).", "sources": ["https://deepinfra.com/models", "https://blogs.nvidia.com/blog/mixture-of-experts-frontier-models/"]},
     "Nebius": {"large_moe": "b200", "dense_or_small": "h200", "basis": "Nebius Token Factory runs H200 and B200 clusters in FI/FR/US.", "sources": ["https://nebius.com/services/token-factory/enterprise-grade-inference"]},
     "Crusoe": {"large_moe": "b200", "dense_or_small": "h200", "basis": "Crusoe Cloud operates H100/H200/GB200 AI factories.", "sources": ["https://docs.crusoe.ai/"]},
     "CoreWeave": {"large_moe": "b200", "dense_or_small": "h200", "basis": "CoreWeave operates H100/H200/GB200 GPU cloud clusters.", "sources": ["https://docs.coreweave.com/"]},

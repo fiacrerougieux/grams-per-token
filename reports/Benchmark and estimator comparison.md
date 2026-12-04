@@ -17,44 +17,49 @@
 
 ---
 
-## 2. Non-circular single-GPU comparison: Tier-4 parametric vs. InferenceX (`8k/1k`)
+## 2. Single-GPU comparison: Tier-4 parametric formula vs. InferenceX (`p50`)
 
-To avoid circular validation (comparing Tier-1 InferenceX lookup back to InferenceX), the table below compares our **pure parametric Tier-4 formula** (EcoLogits H100 decode + FLOP quadratic prefill + architecture-level `L_kv`, scaled by `data/provider_hardware.json` multipliers, active IT energy, no idle, no PUE) directly against single-GPU InferenceX rows evaluated at their **iso-interactivity Pareto operating point** (eliminating raw-median batch-size mixing; GPU-only rows normalized via `1.40×`):
+To avoid circular validation (comparing Tier-1 InferenceX lookup back to InferenceX), the table below compares the **pure parametric Tier-4 formula** (EcoLogits H100 `B=64` decode + FLOP quadratic prefill + architecture-level `L_kv`, scaled by `data/provider_hardware.json` multipliers, active IT energy, no idle, no PUE) directly against single-GPU InferenceX row medians (`p50`, GPU-only rows normalized via `1.40×`). `test_calibration.py` checks **all 62 datacenter GPU rows** across both `1k/1k` and `8k/1k` (including `GLM-5` and `gpt-oss-120b`).
 
-| Model | GPU · Prec | Basis | Tier-4 Parametric (IT J/out-tok) | InferenceX Iso-Op (IT J/out-tok) | Ratio `T4 / IX_op` | Within `1.5×`? |
-|---|---|---|---:|---:|---:|---|
-| `deepseek/deepseek-r1` | `b200` · `fp4` | native IT | 2.35 | 3.30 (`@55 tok/s`) | **0.71×** | Yes |
-| `deepseek/deepseek-r1` | `h200` · `fp8` | native IT | 6.63 | 4.86 (`@40 tok/s`) | **1.36×** | Yes |
-| `deepseek/deepseek-r1` | `mi355x` · `fp8` | native IT | 5.94 | 6.12 (`@54 tok/s`) | **0.97×** | Yes |
-| `deepseek/deepseek-r1` | `mi300x` · `fp8` | native IT | 11.87 | 13.00 (`@26 tok/s`) | **0.91×** | Yes |
-| `moonshotai/kimi-k2.5` | `b200` · `fp4` | native IT | 2.21 | 2.52 (`@34 tok/s`) | **0.88×** | Yes |
-| `moonshotai/kimi-k2.5` | `b300` · `fp4` | native IT | 2.11 | 2.61 (`@39 tok/s`) | **0.81×** | Yes |
-| `moonshotai/kimi-k2.5` | `mi355x` · `fp4` | `gpu × 1.40` | 2.95 | 3.53 (`@47 tok/s`) | **0.84×** | Yes |
-| `qwen/qwen3.5-397b-a17b` | `b200` · `fp8` | native IT | 1.64 | 1.88 | **0.87×** | Yes |
-| `qwen/qwen3.5-397b-a17b` | `b200` · `fp4` | native IT | 0.86 | 0.77 (`@18 tok/s`) | **1.12×** | Yes |
-| `qwen/qwen3.5-397b-a17b` | `b200` · `bf16` | `gpu × 1.40` | 3.28 | 2.87 (`@18 tok/s`) | **1.14×** | Yes |
-| `qwen/qwen3.5-397b-a17b` | `mi355x` · `fp8` | native IT | 2.18 | 2.64 | **0.83×** | Yes |
-| `minimax/minimax-m2.5` | `h100` · `fp8` | `gpu × 1.40` | 2.37 | 3.41 (`@48 tok/s`) | **0.69×** | Yes (`1.00×` vs `p10`) |
-| `minimax/minimax-m2.5` | `b200` · `fp8` | `gpu × 1.40` | 1.06 | 1.43 (`@41 tok/s`) | **0.74×** | Yes (`1.10×` vs `p10`) |
-| `z-ai/glm-5` | `b200` · `fp8` | `gpu × 1.40` | 4.59 | 9.02 (`@69 tok/s`) | **0.51×** | `0.88×` vs `p10`; low vs `@69 tok/s` |
-| `openai/gpt-oss-120b` | `b200` · `fp4` | `gpu × 1.40` | 0.19 | 0.46 (`@129 tok/s`) | **0.42×** | **No** (next research item) |
-| `openai/gpt-oss-120b` | `h200` · `fp4` | `gpu × 1.40` | 0.29 | 0.98 (`@77 tok/s`) | **0.30×** | **No** (next research item) |
+### Representative `8k/1k` rows (32 non-`gpt-oss` rows + `gpt-oss-120b`)
 
-**What this shows honestly:**
-- Across 19 standard single-GPU configs on `DeepSeek-R1`, `Kimi-K2.5`, `Qwen3.5-397B`, and `MiniMax-M2.5`, pure parametric Tier 4 lands within **`0.68×–1.45×`** (`≤1.5×`) of measured single-GPU iso-interactivity energy!
-- **Next research question (`openai/gpt-oss-120b` & `z-ai/glm-5`):** Extreme-sparsity MoEs like `gpt-oss-120b` (`5.1B` active / `117B` total, 128 experts, fits on 1 GPU in FP4) still read ~all `117B` expert weights across HBM when `B=64`, so EcoLogits' `active_b`-only decode formula underpredicts by `2.2–3.3×`. In production `token_carbon.py` uses **Tier-1 empirical InferenceX curves** for `gpt-oss-120b` and `glm-5`, while improving Tier-4 parametric sparse-MoE bandwidth modeling remains our next physics upgrade.
+| Model | GPU · Prec | Basis | Tier-4 Parametric (IT J/out-tok) | InferenceX `p50` (`p25–p75`) | Ratio `T4 / p50` |
+|---|---|---|---:|---:|---:|
+| `deepseek/deepseek-r1` | `b200` · `fp4` | native IT | 2.35 | 4.14 (2.25–7.32) | **0.57×** |
+| `deepseek/deepseek-r1` | `h200` · `fp8` | native IT | 6.63 | 7.75 (5.57–11.18) | **0.86×** |
+| `deepseek/deepseek-r1` | `mi355x` · `fp8` | native IT | 5.94 | 7.20 (5.18–11.63) | **0.83×** |
+| `deepseek/deepseek-r1` | `mi300x` · `fp8` | native IT | 11.87 | 14.76 (11.99–19.87) | **0.80×** |
+| `moonshotai/kimi-k2.5` | `b200` · `fp4` | native IT | 2.21 | 4.40 (2.73–11.15) | **0.50×** |
+| `moonshotai/kimi-k2.5` | `b300` · `fp4` | native IT | 2.11 | 3.15 (1.81–7.61) | **0.67×** |
+| `moonshotai/kimi-k2.5` | `mi355x` · `fp4` | `gpu × 1.40` | 2.95 | 4.47 (3.56–6.39) | **0.66×** |
+| `qwen/qwen3.5-397b-a17b` | `b200` · `fp8` | native IT | 1.64 | 1.88 (1.07–3.86) | **0.87×** |
+| `qwen/qwen3.5-397b-a17b` | `b200` · `fp4` | native IT | 0.86 | 1.16 (0.92–1.65) | **0.74×** |
+| `qwen/qwen3.5-397b-a17b` | `b200` · `bf16` | `gpu × 1.40` | 3.28 | 4.76 (3.47–6.63) | **0.69×** |
+| `qwen/qwen3.5-397b-a17b` | `mi355x` · `fp8` | native IT | 2.18 | 2.64 (1.79–4.05) | **0.83×** |
+| `z-ai/glm-5` | `b200` · `fp8` | `gpu × 1.40` | 4.59 | 8.56 (5.92–12.86) | **0.54×** |
+| `z-ai/glm-5` | `b200` · `fp4` | `gpu × 1.40` | 2.43 | 4.73 (3.18–7.88) | **0.51×** |
+| `minimax/minimax-m2.5` | `h100` · `fp8` | `gpu × 1.40` | 2.37 | 3.83 (2.96–5.16) | **0.62×** |
+| `minimax/minimax-m2.5` | `b200` · `fp8` | `gpu × 1.40` | 1.06 | 1.61 (1.20–2.60) | **0.66×** |
+| `minimax/minimax-m2.5` | `mi355x` · `fp4` | `gpu × 1.40` | 0.75 | 2.11 (1.65–2.84) | **0.36×** *(low outlier)* |
+| `openai/gpt-oss-120b` | `b200` · `fp4` | `gpu × 1.40` | 0.19 | 0.66 (0.45–0.99) | **0.29×** *(sparse-MoE gap)* |
+| `openai/gpt-oss-120b` | `h200` · `fp4` | `gpu × 1.40` | 0.29 | 1.25 (1.05–1.66) | **0.23×** *(sparse-MoE gap)* |
+
+**Full 62-row summary (`test_tier4_parametric_vs_inferencex_all_rows`):**
+- **32 non-`gpt-oss` `8k/1k` rows:** 31 of 32 sit within **`0.47×–1.45×`** of raw `p50` (typically `0.50–0.87×`, because EcoLogits is calibrated at `B=64` high batching whereas InferenceX sweeps include low-batch runs); `minimax/minimax-m2.5` `mi355x` `fp4` is `0.36×`.
+- **22 non-`gpt-oss` `1k/1k` rows:** `T4 / p50` ranges **`0.20×–0.84×`** because `1k/1k` sweeps target much higher per-user speeds (`80–160 tok/s`, lower batch) than `B=64`.
+- **8 `openai/gpt-oss-120b` rows:** `T4 / p50` ranges **`0.12×–0.29×`** because `5.1B` active / `117B` total on 1 GPU still reads ~all experts at `B=64`. Production lookups use **Tier-1/2 measured `p50` rows** for all 6 measured model families.
 
 ### Held-out cross-GPU validation (Tier-2 multiplier accuracy)
 
-Holding out measured GPUs and predicting them from another GPU via `data/provider_hardware.json` multipliers (`H100=1.00`, `H200=0.67`, `B200=0.45`, `B300=0.43`, `MI355X=0.60`, `MI300X/325X=1.20`) lands **all 11 held-out pairs within `0.78×–1.27×`** (guarded by `test_calibration.py`):
+Holding out measured GPUs and predicting them via `data/provider_hardware.json` multipliers using the exact same `_row_it_j` (`p50`) reader as the estimator lands **all 11 held-out pairs within `0.78×–1.27×`** (guarded by `test_calibration.py`):
 - `DeepSeek-R1` (`h200 → mi355x`: `0.96×`, `mi300x`: `0.94×`, `mi325x`: `0.94×`)
 - `Qwen-3.5-397B` (`b200 → mi355x`: `0.95×`, `b300`: `0.94×`)
 - `gpt-oss-120b` (`h200 → b200`: `1.27×`, `mi355x`: `1.26×`)
 - `MiniMax-M2.5` (`h100 → h200`: `0.95×`, `b200`: `1.07×`, `mi325x`: `1.03×`, `mi355x`: `0.78×`)
 
-### Out-of-sample context scaling (architecture-level `L_kv`)
+### Context scaling profiles (`L_kv`)
 
-Using 4 architecture-level `L_kv` constants (zero per-model fitting) predicts out-of-sample `8k/1k ÷ 1k/1k` ratios on held-out InferenceX iso-interactivity pairs (`Kimi-K2.5`, `GLM-5`, `gpt-oss-120b`, `MiniMax-M2.5`) and tracks TokenPowerBench dense 70B `2k → 10k` (`~3×`).
+Four architecture-level `L_kv` constants (dense `≥40B` `4.5k` anchored to TokenPowerBench dense 70B `2k → 10k ≈ 3×`, GQA MoE `5k`, MLA MoE `9k`, hybrid/small-dense `12k`) are checked for consistency against InferenceX `8k/1k` vs `1k/1k` scaling and TokenPowerBench dense 70B (`test_context_scaling_profiles`). Note that `MiniMax-M2.5` is the sole `gqa_moe` model in InferenceX, so it serves as a consistency check rather than an independent held-out test for that class.
 
 ---
 
@@ -67,6 +72,6 @@ Figures below come from `token_carbon.footprint()` using log-RSS uncertainty ban
 | **ML.ENERGY Benchmark v3** | Llama 3.1 8B (H100, GPU-only) | `0.12–0.20 J/tok` (down to `~0.05` on B200) | **`0.18 J/out-tok`** GPU (`0.036 / 0.041 / 0.072 Wh` meter for 500/500 on H100) | Tight match on H100; `--hardware b200` scales dense models to `0.62×` |
 | **Google (Aug 2025 paper)** | Median Gemini text prompt (58% TPU, 25% host, 10% idle, 8% PUE) | **`0.24 Wh`**, `0.03 g CO₂e` (market-based) | 70B FP16 (500/500, H200): **`0.24 / 0.28 / 0.58 Wh`** (`2.4×` band) | Matches closely; our CO₂ uses location-based grid intensity |
 | **Epoch AI (Feb 2025)** / **OpenAI** | Typical ChatGPT / GPT-4o prompt (~500 out) | **`0.30–0.34 Wh`** | 70B FP16 H200: **`0.28 Wh`** (H100: `0.33 Wh`); GPT-4o user-est (200B, ERCOT BTM): `0.69 / 1.08 / 2.43 Wh` (`[estimated size]`) | Open-weight 70B matches closely; closed models carry explicit `[estimated size]` widening |
-| **Jegham et al. (2025)** (*"How Hungry is AI?"*) | GPT-4o short (`0.42 Wh`); DeepSeek R1 long reasoning (`29–33+ Wh`) | `0.42 Wh` short; `29–33+ Wh` long CoT | DeepSeek R1 (2k/4k): **`6.8 Wh`** (`2.8–35.7 Wh`) on DeepSeek H800 vs **`2–4 Wh`** on Blackwell B200 (operating-point dependent) | Hardware-aware: H800 1P reaches `~20–30 Wh` on long reasoning chains while Blackwell cuts energy ~2–3× |
+| **Jegham et al. (2025)** (*"How Hungry is AI?"*) | GPT-4o short (`0.42 Wh`); DeepSeek R1 long reasoning (`29–33+ Wh`) | `0.42 Wh` short; `29–33+ Wh` long CoT | DeepSeek R1 (2k/4k): **`12.1 Wh`** (`6.9–30.0 Wh`) on DeepSeek H800; **`5.3 Wh`** (`3.2–12.0 Wh`) on DeepInfra B200/H200; **`4.0 Wh`** (`1.1–12.0 Wh`) on Together GB200 | Hardware-aware: H800 reaches `~30 Wh` on long reasoning chains while Blackwell cuts energy ~2–3× |
 | **Mistral AI LCA (2025)** | Mistral Large 2 (123B, 400 tokens, cradle-to-grave) | **`1.14 g CO₂e`**, `~1.8 Wh`, `45 mL` water | 123B FP16 (100/400, FR): **`0.22 / 0.28 / 0.62 Wh`**, **`0.009–0.026 g`** usage | **Boundary difference:** Mistral amortizes training, DC construction, and full hardware lifecycle; we cover inference operational + amortized inference server only |
-| **HuggingFace `gpt-oss` blog** | `gpt-oss-120b` single-GPU low-batch long reasoning | `1.84 Wh/query` | `gpt-oss-120b` (500/500, Bedrock H200/B200): **`~0.09 Wh`** mid (up from old `0.038 Wh` undercount) | Tier-1 InferenceX fixed the old 4× EcoLogits undercount; HF blog ran longer low-batch reasoning |
+| **HuggingFace `gpt-oss` blog** | `gpt-oss-120b` single-GPU low-batch long reasoning | `1.84 Wh/query` | `gpt-oss-120b` (500/500, Bedrock H200/B200): **`0.097 Wh`** (`0.055–0.261 Wh`) | Tier-1 InferenceX fixed the old 4× EcoLogits undercount; HF blog ran longer low-batch reasoning |

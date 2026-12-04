@@ -161,12 +161,12 @@ footer{font-size:13px;color:var(--mute)}
    <h2>Energy &amp; context scaling</h2>
    <div class="eq">E<sub>pre</sub> = e<sub>lin</sub>·[U + ((C+U)²−C²)/L*] + e<sub>read</sub>·C</div>
    <div class="eq">E<sub>dec</sub> = O·e<sub>dec,0</sub>·(1 + (C + U + O/2)/L<sub>kv</sub>)</div>
-   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode scales with KV-cache length <code>L<sub>kv</sub></code> by architecture. Where single-GPU InferenceX curves exist, active IT energy is read at the selected decode speed and transferred to <code>(U, C, O)</code>; independent uncertainty factors combine in log space via root-sum-square.</p>
+   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode scales with KV-cache length <code>L<sub>kv</sub></code> by architecture. Where single-GPU InferenceX sweeps exist, active IT energy uses the row median (<code>p50</code>, with <code>p25–p75</code> spread) transferred to <code>(U, C, O)</code>; independent uncertainty factors combine in log space via root-sum-square.</p>
    <table class="mini">
     <thead><tr><th>Tier</th><th>Energy basis</th><th>Used for</th></tr></thead>
     <tbody>
-     <tr><td>Tier 1</td><td>Measured single-GPU InferenceX curve on target GPU</td><td>DeepSeek-R1/V3, Kimi-K2.5, Qwen3.5, GLM-5, gpt-oss-120b, MiniMax-M2.5</td></tr>
-     <tr><td>Tier 2</td><td>Same-model InferenceX curve scaled by GPU ratio</td><td>Measured models running on another GPU family (e.g. H800, GB200)</td></tr>
+     <tr><td>Tier 1</td><td>Measured single-GPU InferenceX median on target GPU</td><td>DeepSeek-R1/V3, Kimi-K2.5, Qwen3.5, GLM-5, gpt-oss-120b, MiniMax-M2.5</td></tr>
+     <tr><td>Tier 2</td><td>Nearest measured GPU median scaled by GPU ratio</td><td>Measured models running on another GPU family (e.g. H800, GB200)</td></tr>
      <tr><td>Tier 3</td><td>Same-architecture MoE anchor from InferenceX</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
      <tr><td>Tier 4</td><td>EcoLogits H100 decode + FLOP prefill × GPU multiplier</td><td>Dense models (Llama 3.1/3.3, Mistral, Gemma)</td></tr>
      <tr><td>Tier 5</td><td>Widened H100 proxy (<code>0.5–2.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova, Tenstorrent)</td></tr>
@@ -184,11 +184,11 @@ footer{font-size:13px;color:var(--mute)}
  <div class="wrap two">
   <div>
    <h2>InferenceX check (8k in / 1k out)</h2>
-   <p>Compares the pure parametric Tier-4 formula (teal dot) against SemiAnalysis InferenceX single-GPU sweeps (claret bar = p10 to p90; vertical tick = mid operating point on the Pareto curve, normalized to whole-node IT power via <code>1.40×</code> where GPU-only, excluding idle and PUE). See <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Benchmark%20and%20estimator%20comparison.md">Benchmark comparison</a> and <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Accuracy%20deep%20research.md">Accuracy deep research</a>.</p>
+   <p>Compares the pure parametric Tier-4 formula (teal dot) against SemiAnalysis InferenceX single-GPU sweeps (claret bar = p25 to p75; vertical tick = p50 median, normalized to whole-node IT power via <code>1.40×</code> where GPU-only, excluding idle and PUE). See <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Benchmark%20and%20estimator%20comparison.md">Benchmark comparison</a> and <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Accuracy%20deep%20research.md">Accuracy deep research</a>.</p>
    <p class="small mute" id="ixp"></p>
   </div>
   <div>
-   <div class="row hd"><span>Model · GPU</span><span id="ixaxis">Whole-node IT J/out-tok (log 0.15–25)</span><span class="val">mid</span></div>
+   <div class="row hd"><span>Model · GPU</span><span id="ixaxis">Whole-node IT J/out-tok (log 0.15–25)</span><span class="val">p50</span></div>
    <div class="rows" id="ix"></div>
   </div>
  </div>
@@ -313,16 +313,16 @@ const DIRECT_Z=new Set(Object.keys(ZI).filter(z=>/^(US|CA|AU)-/.test(z)));
 const CLOUD={"aws:us-east-1":"US-MIDA-PJM","aws:us-east-2":"US-MIDA-PJM","aws:us-west-2":"US-NW-PACW","aws:eu-west-1":"IE","gcp:us-central1":"US-MIDW-MISO","gcp:us-east5":"US-MIDA-PJM","gcp:europe-west1":"BE","azure:swedencentral":"SE-SE3","azure:eastus":"US-MIDA-PJM","azure:eastus2":"US-MIDA-PJM"};
 const GR={US:["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","US-SE-SOCO"],GLOBAL:["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","IE","DE","SE-SE3","FR","GB","SG"]};
 const HW={
- h100:{lbl:"NVIDIA H100",moe:[1.00,1.00,1.00],dense:[1.00,1.00,1.00]},
- h800:{lbl:"NVIDIA H800",moe:[0.95,1.00,1.15],dense:[0.95,1.00,1.10]},
- h200:{lbl:"NVIDIA H200",moe:[0.65,0.67,0.90],dense:[0.80,0.85,0.95]},
- b200:{lbl:"NVIDIA B200",moe:[0.30,0.45,0.65],dense:[0.45,0.62,0.75]},
- b300:{lbl:"NVIDIA B300",moe:[0.24,0.43,0.60],dense:[0.40,0.56,0.70]},
- gb200:{lbl:"NVIDIA GB200",moe:[0.20,0.45,0.65],dense:[0.35,0.55,0.70]},
- gb300:{lbl:"NVIDIA GB300",moe:[0.18,0.40,0.60],dense:[0.32,0.52,0.68]},
- mi355x:{lbl:"AMD MI355X",moe:[0.45,0.60,0.85],dense:[0.55,0.72,0.90]},
- mi300x:{lbl:"AMD MI300X",moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]},
- mi325x:{lbl:"AMD MI325X",moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]}
+ h100:{lbl:"NVIDIA H100",fp4:false,moe:[1.00,1.00,1.00],dense:[1.00,1.00,1.00]},
+ h800:{lbl:"NVIDIA H800",fp4:false,moe:[0.95,1.00,1.15],dense:[0.95,1.00,1.10]},
+ h200:{lbl:"NVIDIA H200",fp4:false,moe:[0.65,0.67,0.90],dense:[0.80,0.85,0.95]},
+ b200:{lbl:"NVIDIA B200",fp4:true,moe:[0.30,0.45,0.65],dense:[0.45,0.62,0.75]},
+ b300:{lbl:"NVIDIA B300",fp4:true,moe:[0.24,0.43,0.60],dense:[0.40,0.56,0.70]},
+ gb200:{lbl:"NVIDIA GB200",fp4:true,moe:[0.20,0.45,0.65],dense:[0.35,0.55,0.70]},
+ gb300:{lbl:"NVIDIA GB300",fp4:true,moe:[0.18,0.40,0.60],dense:[0.32,0.52,0.68]},
+ mi355x:{lbl:"AMD MI355X",fp4:true,moe:[0.45,0.60,0.85],dense:[0.55,0.72,0.90]},
+ mi300x:{lbl:"AMD MI300X",fp4:false,moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]},
+ mi325x:{lbl:"AMD MI325X",fp4:false,moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]}
 };
 // [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv]
 const MODELS=[
@@ -339,8 +339,8 @@ const MODELS=[
  ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,5000],
  ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,12000]
 ];
-// Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p10, p50, p90, nPoints, paretoCurve]
-const IX_ROWS={"deepseek/deepseek-r1":[["b200",4,"1k/1k","gpu",0.5785,2.2264,7.5596,18,[[37.13,0.4228],[52.89,0.6023],[67.6,0.9],[84.85,1.3325],[141.01,2.8347],[180.25,4.073],[231.96,5.6383],[269.52,7.9014]]],["mi355x",4,"1k/1k","gpu",1.7463,3.226,6.6756,10,[[38.25,1.389],[51.93,1.7859],[68.54,2.6074],[70.07,2.8134],[88.83,3.6387],[89.41,4.0298],[103.65,6.3533],[116.15,9.5762]]],["mi355x",8,"1k/1k","gpu",1.3608,3.8549,9.6851,13,[[28.24,0.9568],[40.42,1.2508],[54.52,1.8006],[81.63,2.5697],[102.33,3.8549],[124.31,5.7128],[163.44,7.6817]]],["b200",4,"8k/1k","it",1.6452,4.1385,12.1098,18,[[15.89,1.3563],[23.86,1.7174],[35.83,2.247],[51.67,3.1765],[108.03,5.2684],[138.61,7.315],[165.0,10.811],[189.73,17.3049]]],["mi355x",4,"8k/1k","it",2.5861,4.6866,9.7599,30,[[8.95,2.1784],[15.28,2.4925],[25.92,2.9606],[54.23,3.6627],[72.46,4.2748],[107.43,5.4805],[157.41,7.0154],[223.47,9.3479]]],["h200",8,"8k/1k","it",4.0862,7.7463,12.8888,22,[[12.85,2.4375],[21.3,3.0416],[31.82,4.0065],[43.01,5.1525],[60.96,7.1175],[90.54,9.7183],[125.75,12.4178]]],["mi300x",8,"8k/1k","it",10.9321,14.7561,25.9274,5,[[12.26,10.2265],[21.14,11.9905],[33.89,14.7561],[45.38,19.8673],[54.21,29.9675]]],["mi325x",8,"8k/1k","it",10.5508,14.7113,22.4735,10,[[20.34,9.9302],[28.85,10.6198],[46.33,12.9627],[72.92,15.9187],[100.11,20.127]]],["mi355x",8,"8k/1k","it",4.3969,7.1956,15.4004,18,[[19.14,4.0916],[33.79,4.4229],[50.25,5.8304],[72.08,7.732],[99.42,10.3821],[149.67,13.687]]]],"moonshotai/kimi-k2.5":[["b200",4,"1k/1k","gpu",1.3155,5.0087,12.6813,11,[[34.48,0.9097],[45.96,1.3155],[61.72,1.8525],[79.99,2.421],[127.04,5.0087],[145.74,7.2866],[160.9,11.5189],[169.38,19.8676]]],["b300",4,"1k/1k","gpu",1.1296,3.1768,10.4939,11,[[34.38,0.8668],[45.35,1.1296],[113.08,1.1599],[136.19,1.8545],[149.01,3.1768],[162.47,4.9184],[169.0,8.85],[172.67,16.9547]]],["mi355x",4,"1k/1k","gpu",1.4761,3.1364,6.6703,16,[[29.43,1.0099],[41.98,1.3508],[58.62,1.8615],[81.7,2.5057],[109.65,3.3244],[128.59,4.9715]]],["b200",4,"8k/1k","it",2.6392,4.4048,19.8612,42,[[6.6,1.1753],[32.51,2.4755],[49.22,3.2258],[70.34,4.2641],[95.56,5.606],[141.72,11.951],[160.13,19.7638],[170.62,34.921]]],["b300",4,"8k/1k","it",1.6601,3.1481,19.8944,25,[[8.82,1.0653],[19.77,1.8134],[33.63,2.3529],[50.29,3.1481],[73.21,4.0519],[122.54,7.6013],[147.41,19.832],[173.27,32.6226]]],["mi355x",4,"8k/1k","gpu",1.9517,3.1906,5.9949,18,[[19.16,1.722],[31.05,2.0391],[47.58,2.5306],[69.92,3.1422],[97.71,4.0587],[114.77,5.7338],[116.43,5.8591]]]],"qwen/qwen3.5-397b-a17b":[["b200",4,"1k/1k","gpu",0.2255,0.7814,2.4319,30,[[41.86,0.1724]]],["b300",4,"1k/1k","gpu",0.345,0.7578,1.7142,24,[[15.57,0.2671],[21.94,0.3409]]],["mi355x",4,"1k/1k","gpu",0.4935,1.2904,2.6525,19,[[54.12,0.3814]]],["b200",8,"1k/1k","gpu",0.4641,1.3501,3.8357,16,[[23.36,0.3558],[31.01,0.4645]]],["mi355x",8,"1k/1k","gpu",0.638,1.3259,3.4056,14,[[36.46,0.5385],[39.82,0.5958]]],["b200",16,"1k/1k","gpu",1.5952,3.0215,5.1323,10,[[9.72,1.1074],[15.85,1.71]]],["b200",4,"8k/1k","it",0.7796,1.1642,2.2406,27,[[16.96,0.7624],[18.53,0.7839]]],["b300",4,"8k/1k","it",0.7552,1.2118,2.07,24,[[26.04,0.6294]]],["gb300",4,"8k/1k","gpu",0.1579,0.5176,1.9638,10,[[51.61,0.1481],[53.32,0.159]]],["mi355x",4,"8k/1k","it",0.993,2.0691,3.5578,19,[[89.83,0.8614]]],["b200",8,"8k/1k","it",0.9574,1.8787,7.5192,24,[[101.97,0.9038]]],["b300",8,"8k/1k","it",1.1405,1.9066,3.5685,14,[[44.91,1.0417],[52.88,1.1586]]],["gb200",8,"8k/1k","gpu",0.223,0.8084,3.4191,21,[[29.66,0.1972]]],["gb300",8,"8k/1k","gpu",0.4819,1.1129,3.7067,9,[[27.95,0.3863]]],["mi355x",8,"8k/1k","it",1.4774,2.6357,6.3743,35,[[134.88,1.2258]]],["b200",16,"8k/1k","gpu",2.1975,3.4021,5.2216,10,[[15.52,1.8102],[20.97,2.3249]]]],"z-ai/glm-5":[["b200",4,"1k/1k","gpu",0.7714,2.2116,7.0567,16,[[16.52,0.6682],[22.01,0.6721],[29.77,0.9817],[40.0,1.1398],[58.6,1.632],[80.41,2.3412],[143.16,4.6078],[157.07,6.9542]]],["mi355x",4,"1k/1k","gpu",1.0215,3.3105,6.4633,10,[[9.03,0.7691],[13.56,1.0495],[19.18,1.4847],[26.19,2.0713],[44.38,3.7448],[44.82,4.1127],[55.7,5.5201],[62.83,8.8847]]],["b200",8,"1k/1k","gpu",1.4782,3.9633,8.2263,13,[[15.52,1.2546],[17.85,1.3549],[25.27,1.9712],[35.59,2.1259],[54.4,3.0135],[76.72,4.114],[102.49,6.0091],[136.28,8.2758]]],["b200",4,"8k/1k","gpu",2.1878,3.3752,8.5767,16,[[17.79,2.1031],[20.98,2.1756],[27.1,2.2918],[43.72,2.738],[66.83,3.5028],[96.59,4.3974],[134.74,5.6051],[142.08,8.707]]],["mi355x",4,"8k/1k","gpu",2.5454,4.8618,8.1382,10,[[8.34,2.5261],[8.43,2.5475],[10.84,2.7844],[17.13,3.3058],[33.84,5.522],[35.93,5.5956],[46.11,7.3514],[54.52,11.1619]]],["b200",8,"8k/1k","gpu",3.8626,6.1159,11.6429,15,[[13.27,3.7195],[15.2,3.7674],[25.88,4.2255],[42.58,5.0824],[65.04,6.1804],[90.39,8.0293],[121.45,10.3391],[355.34,12.2595]]],["mi355x",8,"8k/1k","gpu",3.6987,3.8539,8.5494,7,[[28.4,3.6934],[30.36,5.2261],[37.05,7.1394],[41.47,10.6644]]]],"openai/gpt-oss-120b":[["b200",4,"1k/1k","gpu",0.1504,0.3907,1.1603,19,[[78.66,0.1008],[123.97,0.1258],[159.81,0.1852],[206.15,0.2218],[310.93,0.4697],[356.24,0.7494],[392.13,1.1577],[415.56,1.8996]]],["h200",4,"1k/1k","gpu",0.3547,0.7508,1.2378,16,[[68.05,0.3009],[103.67,0.3171],[139.66,0.3923],[177.14,0.5629],[211.52,0.8021],[214.8,0.8657],[249.21,1.2061],[270.23,1.8857]]],["mi325x",4,"1k/1k","gpu",0.7776,1.7668,4.464,20,[[29.18,0.5403],[46.32,0.6588],[70.25,0.7908],[78.7,1.1961],[95.42,1.7748],[101.5,1.7952],[111.37,2.7356],[113.59,4.7419]]],["mi355x",4,"1k/1k","gpu",0.1723,0.7977,1.6373,11,[[70.04,0.1242],[97.35,0.1723],[128.38,0.245],[157.88,0.3496],[195.93,0.5012],[290.37,0.7977],[299.93,1.4818],[317.97,1.6373]]],["b200",4,"8k/1k","gpu",0.237,0.4744,1.0761,18,[[42.67,0.1852],[104.0,0.2881],[140.0,0.3522],[199.44,0.4532],[212.19,0.4987],[274.42,0.6526],[327.16,0.8544],[388.31,2.1363]]],["h200",4,"8k/1k","gpu",0.5572,0.8943,1.664,19,[[23.25,0.473],[39.24,0.5591],[60.23,0.6273],[95.48,0.7807],[139.52,0.8943],[189.53,1.1276],[222.44,1.4847],[255.65,2.2331]]],["mi325x",4,"8k/1k","gpu",1.0992,3.0609,5.6111,12,[[20.5,0.7741],[29.63,1.0546],[41.53,1.5007],[60.86,1.9841],[83.8,3.3629],[88.32,3.3936],[101.78,5.0938],[107.03,8.897]]],["mi355x",4,"8k/1k","gpu",0.2857,0.6341,2.0283,9,[[37.53,0.2597],[62.36,0.2922],[93.08,0.3633],[127.68,0.4795],[171.71,0.6341],[217.62,0.9242],[279.51,1.7002],[305.21,1.8088]]]],"minimax/minimax-m2.5":[["b200",4,"1k/1k","gpu",0.1483,0.703,2.5376,26,[[21.35,0.0938],[48.54,0.1303],[76.71,0.2671],[93.4,0.3955],[115.66,0.7691],[145.22,1.0319],[180.35,2.2985],[197.95,3.8629]]],["b300",4,"1k/1k","gpu",0.0928,0.3104,2.2831,24,[[14.27,0.0785],[34.94,0.1005],[63.97,0.1577],[79.78,0.2826],[93.66,0.3381],[116.58,0.8002],[164.97,1.3829],[198.68,3.5076]]],["mi355x",4,"1k/1k","gpu",0.5716,1.0285,2.3102,14,[[54.23,0.4578],[67.45,0.6711],[83.61,0.9829],[87.3,1.0463],[105.89,1.6014],[107.54,2.3013],[113.01,2.3141],[130.67,3.2514]]],["b200",8,"1k/1k","gpu",0.2129,0.6748,2.255,9,[[21.32,0.1926],[31.54,0.2179],[44.32,0.3069],[57.04,0.471],[85.92,1.0022],[106.6,1.4305],[125.7,2.0331],[140.46,3.1425]]],["h100",8,"1k/1k","gpu",0.9749,1.8372,3.7163,6,[[40.42,0.8274],[51.08,1.1225],[65.94,1.6259],[82.31,2.0485],[100.25,2.9606],[117.33,4.4719]]],["h200",8,"1k/1k","gpu",0.4245,2.1014,4.7081,9,[[24.65,0.3595],[41.33,0.4407],[45.68,0.7532],[58.73,1.0727],[97.6,2.1014],[116.99,2.7621],[125.93,4.1952],[134.45,6.76]]],["mi325x",8,"1k/1k","gpu",0.7594,1.8128,4.614,13,[[26.08,0.5417],[37.15,0.6982],[48.24,1.004],[60.37,1.4494],[73.41,2.0792],[84.59,3.166],[97.08,4.8993],[104.88,8.3175]]],["mi355x",8,"1k/1k","gpu",0.3508,1.1761,4.2308,17,[[15.83,0.2153],[30.34,0.3817],[30.63,0.4442],[52.94,0.8102],[55.81,0.8911],[82.78,1.7448],[86.75,1.7987],[119.26,3.9354]]],["b200",4,"8k/1k","gpu",0.4782,0.8453,3.1457,21,[[18.27,0.4508],[21.3,0.4782],[45.69,0.6927],[70.24,0.8453],[99.97,1.0867],[130.06,1.4726],[168.8,2.9395],[184.0,4.4703]]],["b300",4,"8k/1k","gpu",0.4354,0.8227,2.9156,20,[[14.75,0.4152],[19.55,0.4666],[30.34,0.4894],[46.58,0.6668],[70.21,0.8109],[132.69,1.3549],[147.11,1.7403],[185.55,4.0519]]],["mi355x",4,"8k/1k","gpu",1.0015,1.5053,2.7474,14,[[36.55,0.9301],[52.52,1.1289],[73.1,1.4272],[85.51,1.8904],[97.18,1.9275],[103.17,2.7106],[122.38,3.7728]]],["b200",8,"8k/1k","gpu",0.7886,1.149,2.6338,16,[[13.01,0.6924],[20.39,0.7367],[32.85,0.8943],[47.88,1.1215],[67.65,1.4228],[91.1,1.8562],[113.97,2.5529],[131.44,3.6052]]],["h100",8,"8k/1k","gpu",1.8418,2.7377,4.6591,6,[[20.97,1.687],[33.12,1.9965],[49.59,2.4765],[69.27,2.9989],[90.83,3.9185],[111.18,5.3997]]],["h200",8,"8k/1k","gpu",1.12,1.9387,5.4293,9,[[10.76,0.9752],[17.93,1.1563],[27.6,1.3062],[41.8,1.6457],[85.87,2.6882],[105.92,3.3671],[118.3,4.926],[131.59,7.4425]]],["mi325x",8,"8k/1k","gpu",2.2913,3.1908,6.1992,12,[[13.79,2.1966],[21.5,2.5134],[35.6,2.8305],[37.08,2.9825],[54.93,3.6685],[68.83,4.5911],[86.72,6.3562],[99.75,9.2599]]],["mi355x",8,"8k/1k","gpu",0.9694,2.1113,10.4213,24,[[8.41,0.8046],[14.63,0.9572],[23.21,1.1687],[34.37,1.4215],[53.39,1.7971],[53.82,1.8282],[94.31,3.2298],[110.64,4.6039]]]]};
+// Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p25, p50, p75, nPoints]
+const IX_ROWS={"deepseek/deepseek-r1":[["b200",4,"1k/1k","gpu",0.9453,2.2264,4.7203,18],["mi355x",4,"1k/1k","gpu",2.0947,3.226,5.4782,10],["mi355x",8,"1k/1k","gpu",2.4521,3.8549,6.7773,13],["b200",4,"8k/1k","it",2.247,4.1385,7.315,18],["mi355x",4,"8k/1k","it",3.6627,4.6866,7.0154,30],["h200",8,"8k/1k","it",5.5656,7.7463,11.1751,22],["mi300x",8,"8k/1k","it",11.9905,14.7561,19.8673,5],["mi325x",8,"8k/1k","it",11.813,14.7113,19.0914,10],["mi355x",8,"8k/1k","it",5.1838,7.1956,11.6327,18]],"moonshotai/kimi-k2.5":[["b200",4,"1k/1k","gpu",2.1367,5.0087,9.4046,11],["b300",4,"1k/1k","gpu",1.4146,3.1768,7.3142,11],["mi355x",4,"1k/1k","gpu",2.1426,3.1364,4.5414,16],["b200",4,"8k/1k","it",2.7346,4.4048,11.147,42],["b300",4,"8k/1k","it",1.8134,3.1481,7.607,25],["mi355x",4,"8k/1k","gpu",2.546,3.1906,4.5622,18]],"qwen/qwen3.5-397b-a17b":[["b200",4,"1k/1k","gpu",0.4028,0.7814,1.5793,30],["b300",4,"1k/1k","gpu",0.469,0.7578,1.2336,24],["mi355x",4,"1k/1k","gpu",0.7028,1.2904,1.8687,19],["b200",8,"1k/1k","gpu",0.6716,1.3501,2.6714,16],["mi355x",8,"1k/1k","gpu",0.7929,1.3259,2.292,14],["b200",16,"1k/1k","gpu",1.8581,3.0215,4.5059,10],["b200",4,"8k/1k","it",0.9174,1.1642,1.6461,27],["b300",4,"8k/1k","it",0.9191,1.2118,1.6485,24],["gb300",4,"8k/1k","gpu",0.2267,0.5176,1.0262,10],["mi355x",4,"8k/1k","it",1.2319,2.0691,2.8093,19],["b200",8,"8k/1k","it",1.0724,1.8787,3.8584,24],["b300",8,"8k/1k","it",1.3743,1.9066,2.6434,14],["gb200",8,"8k/1k","gpu",0.3745,0.8084,1.5595,21],["gb300",8,"8k/1k","gpu",0.6509,1.1129,2.1426,9],["mi355x",8,"8k/1k","it",1.7904,2.6357,4.0474,35],["b200",16,"8k/1k","gpu",2.4804,3.4021,4.7351,10]],"z-ai/glm-5":[["b200",4,"1k/1k","gpu",1.1003,2.2116,4.5445,16],["mi355x",4,"1k/1k","gpu",1.6313,3.3105,5.1682,10],["b200",8,"1k/1k","gpu",2.1259,3.9633,6.0091,13],["b200",4,"8k/1k","gpu",2.2726,3.3752,5.6299,16],["mi355x",4,"8k/1k","gpu",2.9148,4.8618,6.9125,10],["b200",8,"8k/1k","gpu",4.2264,6.1159,9.1842,15],["mi355x",8,"8k/1k","gpu",3.709,3.8539,6.1827,7]],"openai/gpt-oss-120b":[["b200",4,"1k/1k","gpu",0.2264,0.3907,0.6985,19],["h200",4,"1k/1k","gpu",0.4301,0.7508,0.9038,16],["mi325x",4,"1k/1k","gpu",1.1416,1.7668,2.7741,20],["mi355x",4,"1k/1k","gpu",0.2973,0.7977,1.2705,11],["b200",4,"8k/1k","gpu",0.3227,0.4744,0.7091,18],["h200",4,"8k/1k","gpu",0.7489,0.8943,1.1861,19],["mi325x",4,"8k/1k","gpu",1.8633,3.0609,4.0395,12],["mi355x",4,"8k/1k","gpu",0.3633,0.6341,1.7002,9]],"minimax/minimax-m2.5":[["b200",4,"1k/1k","gpu",0.2038,0.703,1.4633,26],["b300",4,"1k/1k","gpu",0.1221,0.3104,1.1975,24],["mi355x",4,"1k/1k","gpu",0.7101,1.0285,1.5716,14],["b200",8,"1k/1k","gpu",0.3069,0.6748,1.4305,9],["h100",8,"1k/1k","gpu",1.2483,1.8372,2.7326,6],["h200",8,"1k/1k","gpu",0.7532,2.1014,3.46,9],["mi325x",8,"1k/1k","gpu",1.0212,1.8128,3.166,13],["mi355x",8,"1k/1k","gpu",0.5558,1.1761,2.623,17],["b200",4,"8k/1k","gpu",0.5038,0.8453,1.565,21],["b300",4,"8k/1k","gpu",0.4847,0.8227,1.4973,20],["mi355x",4,"8k/1k","gpu",1.1757,1.5053,2.0274,14],["b200",8,"8k/1k","gpu",0.8601,1.149,1.8571,16],["h100",8,"8k/1k","gpu",2.1165,2.7377,3.6886,6],["h200",8,"8k/1k","gpu",1.3062,1.9387,3.3671,9],["mi325x",8,"8k/1k","gpu",2.5271,3.1908,4.6399,12],["mi355x",8,"8k/1k","gpu",1.3583,2.1113,4.286,24]]};
 const IX_SHOW=[
  ["openai/gpt-oss-120b","b200",4],["openai/gpt-oss-120b","h200",4],
  ["deepseek/deepseek-r1","b200",4],["deepseek/deepseek-r1","h200",8],
@@ -361,7 +361,7 @@ const PROV=[
  ["Amazon Bedrock · us","amazon-bedrock/us","official",1.14,"hyperscaler",["aws:us-east-1","aws:us-east-2","aws:us-west-2"],{h200:.5,b200:.5},{h100:.6,h200:.4}],
  ["Crusoe","crusoe","official",null,"ai_factory",["US-TEX-ERCO","US-MIDA-PJM","US-NW-NEVP","IS","NO"],{b200:1},{h200:1}],
  ["CoreWeave","coreweave","official",null,"ai_factory",["US-NY-NYIS","US-MIDA-PJM","US-SE-SOCO","US-MIDW-MISO","US-TEX-ERCO","US-CENT-SWPP","US-NW-NEVP","US-NW-BPAT"],{b200:1},{h200:1}],
- ["DeepInfra","deepinfra","reported",null,"neocloud_colo",["US-CAL-CISO","US-NW-BPAT","US-NW-PACW","US-NW-PACE","US-SE-SOCO","CA-ON"],{b200:1},{h200:1}],
+ ["DeepInfra","deepinfra","reported",null,"neocloud_colo",["US-CAL-CISO","US-NW-BPAT","US-NW-PACW","US-NW-PACE","US-SE-SOCO","CA-ON"],{b200:.5,h200:.5},{h200:1}],
  ["Fireworks · us","fireworks/us","reported",null,"neocloud_colo",["US-MIDW-MISO","US-MIDA-PJM","US-CAL-CISO","US-NW-BPAT","US-SE-SOCO","US-SW-AZPS"],{b200:1},{h200:1}],
  ["Together · us","together/us","inferred",null,"neocloud_colo",["@US"],{b200:1},{h200:1}],
  ["OpenAI (US + ERCOT BTM)","openai","inferred",null,"neocloud_colo",["azure:eastus","azure:eastus2","US-TEX-ERCO"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_OAI],
@@ -412,38 +412,36 @@ function combineLogRss(mid,factors){
  }
  return[mid*Math.exp(-Math.sqrt(sL)),mid*Math.exp(Math.sqrt(sH))];
 }
-function interpCurve(cv,tps){
- if(cv.length===1||tps<=cv[0][0])return cv[0][1];
- if(tps>=cv[cv.length-1][0])return cv[cv.length-1][1];
- for(let i=0;i<cv.length-1;i++){
-  const[x0,y0]=cv[i],[x1,y1]=cv[i+1];
-  if(x0<=tps&&tps<=x1)return y0+(tps-x0)/Math.max(x1-x0,1e-9)*(y1-y0);
- }
- return cv[cv.length-1][1];
+function rowItJ(r){
+ const useIt=r[3]==="it",mult=useIt?1:IT_RATIO[1];
+ const p25=r[4]*mult,p50=r[5]*mult,p75=r[6]*mult;
+ return[Math.min(p25,p50),p50,Math.max(p75,p50),useIt?"it_modeled":"gpu_measured_x1.40"];
 }
-function rowItJ(r,targetTps=null){
- const useIt=r[3]==="it",mult=useIt?1:IT_RATIO[1],cv=r[8]||[];
- const p10=r[4]*mult,p50=r[5]*mult,p90=r[6]*mult;
- let mid=p50,opTps=null;
- if(cv.length>=2){
-  opTps=(targetTps&&targetTps>0)?Math.max(cv[0][0],Math.min(cv[cv.length-1][0],targetTps)):Math.sqrt(cv[0][0]*cv[cv.length-1][0]);
-  mid=interpCurve(cv,opTps)*mult;
- }
- return[Math.min(p10,mid),mid,Math.max(p90,mid),useIt?"it_modeled":"gpu_measured_x1.40",opTps];
-}
-function pickRow(rows,gpu,scen,qBits){
+function pickRow(rows,gpu,scen,qBits,targetHwMid=null,targetFp4=null,isMoe=true){
  let c=gpu?rows.filter(r=>r[0]===gpu):rows;
  if(!c.length)return null;
  const sc=c.filter(r=>r[2]===scen);if(sc.length)c=sc;
- const pm=c.filter(r=>r[1]===qBits);if(pm.length)c=pm;
- return [...c].sort((a,b)=>(!!HW[b[0]]-!!HW[a[0]])||((b[3]==="it")-(a[3]==="it"))||(b[7]-a[7]))[0];
+ const pm=c.filter(r=>r[1]===qBits);
+ if(gpu&&pm.length)c=pm;
+ else if(targetFp4===false&&pm.length)c=pm;
+ const key=r=>{
+  const g=r[0],known=HW[g]?1:0,hasIt=r[3]==="it"?1:0,ex=r[1]===qBits?1:0;
+  if(targetHwMid!==null&&known){
+   const sm=(isMoe?HW[g].moe:HW[g].dense)[1];
+   const prox=Math.round(-Math.abs(Math.log(Math.max(sm,1e-6)/Math.max(targetHwMid,1e-6)))*1e4)/1e4;
+   const fp4Ok=(targetFp4===null||targetFp4||r[1]>=8)?1:0;
+   return[known,fp4Ok,prox,ex,hasIt,r[7]];
+  }
+  return[known,ex,hasIt,r[7]];
+ };
+ const cmp=(a,b)=>{const ka=key(a),kb=key(b);for(let i=0;i<ka.length;i++)if(kb[i]!==ka[i])return kb[i]-ka[i];return 0};
+ return[...c].sort(cmp)[0];
 }
 function hwWeights(m,p,hwSel){
  const isMoe=m[3]<0.99*m[2],isLarge=isMoe&&m[2]>=100;
  if(hwSel!=="auto")return{w:{[hwSel]:1},cls:hwSel,src:"user",nonGpu:false};
  if(p.chip)return{w:{h100:1},cls:"non_gpu",src:"non_gpu_proxy",nonGpu:true};
  if(p.tag==="together/us"&&m[1]==="deepseek/deepseek-r1")return{w:{gb200:1},cls:"gb200",src:"provider_model_override",nonGpu:false};
- if(p.tag==="fireworks/us"&&m[1]==="openai/gpt-oss-120b")return{w:{mi355x:1},cls:"mi355x",src:"provider_model_override",nonGpu:false};
  if(p.tag==="fireworks/us"&&m[1]==="meta-llama/llama-3.1-405b-instruct")return{w:{mi300x:1},cls:"mi300x",src:"provider_model_override",nonGpu:false};
  const w=isLarge?p.hwMoe:p.hwDen;const ks=Object.keys(w);
  return{w,cls:ks.length===1?ks[0]:"mix:"+ks.sort().join("+"),src:"provider_default",nonGpu:false};
@@ -454,37 +452,36 @@ function multBand(hw,isMoe){
  for(const[g,wt]of Object.entries(hw.w)){const a=isMoe?HW[g].moe:HW[g].dense;lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
 }
-function estimateIT(m,p,out,u,c,gen,hwSel,obsTps=null){
+function estimateIT(m,p,out,u,c,gen,hwSel){
  const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe);
  const pLo=physH100(m,out,u,c,gen,64,MFU[0],CREAD[0]),pMid=physH100(m,out,u,c,gen,64,MFU[1],CREAD[1]),pB8=physH100(m,out,u,c,gen,8,MFU[2],CREAD[2]);
  const p16=m[4]<16?physH100(m,out,u,c,gen,64,MFU[2],CREAD[2],16):null;
  const embHi=Math.max(pB8.emb,p16?p16.emb:0);
  const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
- let tier=hw.nonGpu?5:4,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null,opTps=null;
+ const ks=Object.keys(hw.w),targetFp4=ks.length?ks.every(g=>HW[g]&&HW[g].fp4):null;
+ let tier=hw.nonGpu?5:4,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
  const rss=[];
  if(rows&&!hw.nonGpu){
-  const ks=Object.keys(hw.w);const hits={};
-  for(const g of ks){const r=pickRow(rows,g,scen,m[4]);if(r)hits[g]=r}
+  const hits={};
+  for(const g of ks){const r=pickRow(rows,g,scen,m[4],null,null,isMoe);if(r)hits[g]=r}
   if(Object.keys(hits).length===ks.length){
    tier=1;
-   const tpsArg=(obsTps&&ks.length===1)?obsTps:null;
    let hasGpu=false;
    for(const[g,wt]of Object.entries(hw.w)){
     const r=hits[g],uR=r[2]==="1k/1k"?1000:8000,oR=1000;
     const gR=predDur(m[3],oR,uR,0,r[1],m[6]);
     const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,r[1]);
     const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j10,j50,j90,bl,ot]=rowItJ(r,tpsArg);
+    const[j25,j50,j75,bl]=rowItJ(r);
     if(bl.includes("gpu"))hasGpu=true;
-    if(opTps===null&&ot!==null)opTps=ot;
-    lo+=wt*(j10*oR/3600)*tr;md+=wt*(j50*oR/3600)*tr;hi+=wt*(j90*oR/3600)*tr;
+    lo+=wt*(j25*oR/3600)*tr;md+=wt*(j50*oR/3600)*tr;hi+=wt*(j75*oR/3600)*tr;
    }
    ixHit=hits[ks[0]];
    rss.push([lo,md,hi]);
    if(hasGpu)rss.push(IT_RATIO);
   }else{
-   const sr=pickRow(rows,null,scen,m[4]);
+   const sr=pickRow(rows,null,scen,m[4],mb[1],targetFp4,isMoe);
    if(sr&&HW[sr[0]]){
     tier=2;ixHit=sr;
     const sm=isMoe?HW[sr[0]].moe:HW[sr[0]].dense;
@@ -492,19 +489,18 @@ function estimateIT(m,p,out,u,c,gen,hwSel,obsTps=null){
     const uR=sr[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,sr[1],m[6]);
     const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,sr[1]);
     const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j10,j50,j90,bl,ot]=rowItJ(sr,null);
-    opTps=ot;
-    lo=(j10*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j90*oR/3600)*tr*rM;
+    const[j25,j50,j75,bl]=rowItJ(sr);
+    lo=(j25*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j75*oR/3600)*tr*rM;
     rss.push([lo,md,hi],mb,sm);
     if(bl.includes("gpu"))rss.push(IT_RATIO);
    }
   }
  }
  if(tier>=4&&!hw.nonGpu&&isMoe){
-  const ancs=[];const firstGpu=Object.keys(hw.w)[0];
+  const ancs=[];const firstGpu=ks[0];
   for(const am of MODELS){
    const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
-   const ar=pickRow(aRows,firstGpu,scen,m[4])||pickRow(aRows,null,scen,m[4]);
+   const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
    if(ar&&HW[ar[0]]){
     const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
     ancs.push([dist,am,ar]);
@@ -520,9 +516,8 @@ function estimateIT(m,p,out,u,c,gen,hwSel,obsTps=null){
    const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,ar[1]);
    const tr=eR.server>0?eA.server/eR.server:out/oR;
-   const[j10,j50,j90,bl,ot]=rowItJ(ar,null);
-   opTps=ot;
-   lo=(j10*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j90*oR/3600)*tr*sM;
+   const[j25,j50,j75,bl]=rowItJ(ar);
+   lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
    rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
    if(bl.includes("gpu"))rss.push(IT_RATIO);
   }
@@ -541,7 +536,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel,obsTps=null){
  }
  itLo=Math.min(itLo,itMid);itHi=Math.max(itHi,itMid);
  const activeMid=itMid/IDLE[1];
- return{tier,hw,mb,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,emb:pMid.emb,embLo:pLo.emb,embHi,ixHit,opTps};
+ return{tier,hw,mb,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,emb:pMid.emb,embLo:pLo.emb,embHi,ixHit};
 }
 const S={m:7,p:9,hw:"auto",out:500,inp:1500,cac:0,tps:40};
 $("model").innerHTML=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
@@ -549,7 +544,7 @@ $("prov").innerHTML=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option
 $("hw").innerHTML=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
 function calc(){
  const m=MODELS[S.m],p=PROV[S.p],gen=S.out/S.tps;
- const e=estimateIT(m,p,S.out,S.inp,S.cac,gen,S.hw,S.tps);
+ const e=estimateIT(m,p,S.out,S.inp,S.cac,gen,S.hw);
  const meter=p.pueBand[1]*e.itMid;
  const[meterLo,meterHi]=combineLogRss(meter,[[e.itLo,e.itMid,e.itHi],p.pueBand]);
  const zs=p.zones.map(z=>{const[lo,md,hi]=blendZone(z,p.btm);return{z,raw:ZI[z],lo,md,hi,blended:!!(p.btm&&p.btm.zones.has(z))}});
@@ -602,17 +597,17 @@ function render(){
  $("zonecap").textContent=`Claret = ${p.name} candidates.`;
  for(const el of $("rank").children)el.classList.toggle("sel",+el.dataset.p===S.p);
 }
-// Single-GPU InferenceX check (8k/1k, whole-node IT J/out-tok, no idle, no PUE; Tier-4 parametric dot vs measured curve)
+// Single-GPU InferenceX check (8k/1k, whole-node IT J/out-tok, no idle, no PUE; Tier-4 parametric dot vs p25-p50-p75)
 {const xs=IX_SHOW.map(([id,gpu,qb])=>{
   const m=MODELS.find(x=>x[1]===id);const r=IX_ROWS[id].find(x=>x[0]===gpu&&x[1]===qb&&x[2]==="8k/1k");
-  const[p10,p50,p90,bl]=rowItJ(r,null);
+  const[p25,p50,p75,bl]=rowItJ(r);
   const p4=physH100(m,1000,8000,0,predDur(m[3],1000,8000,0,qb,m[6]),64,0.50,0.05,qb);
   const t4J=p4.server*HW[gpu].moe[1]*3.6;
-  return{m,gpu,qb,p10,p50,p90,bl,estJ:t4J};
+  return{m,gpu,qb,p25,p50,p75,bl,estJ:t4J};
  });
  const L=v=>Math.log10(v),lo=L(.15),hi=L(25),X=v=>Math.max(0,Math.min(100,((L(v)-lo)/(hi-lo)*100))).toFixed(1);
- $("ix").innerHTML=xs.map(x=>`<div class="row"><span class="n">${esc(x.m[0])} · ${x.gpu.toUpperCase()}<small>${x.qb}b · ${x.bl==="it_modeled"?"IT measured":"GPU × 1.40"}</small></span><span class="track"><span class="ln" style="left:${X(x.p10)}%;width:${Math.max(.5,X(x.p90)-X(x.p10))}%"></span><span class="lo" style="left:${X(x.p10)}%"></span><span class="hi" style="left:${X(x.p90)}%"></span><span class="m" style="left:${X(x.p50)}%"></span><span class="e" style="left:${X(x.estJ)}%" title="Tier-4 parametric: ${sig(x.estJ,2)} J vs measured mid ${sig(x.p50,2)} J"></span></span><span class="val">${sig(x.p50,2)} J</span></div>`).join("");
- $("ixp").textContent="The parametric formula lands within 0.68–1.45× of measured single-GPU sweeps on DeepSeek-R1, Kimi-K2.5, Qwen3.5, and MiniMax-M2.5. On gpt-oss-120b (5.1B active of 117B total), active-parameter scaling underpredicts by ~2.5×; production lookups use the measured Tier-1 curve instead.";}
+ $("ix").innerHTML=xs.map(x=>`<div class="row"><span class="n">${esc(x.m[0])} · ${x.gpu.toUpperCase()}<small>${x.qb}b · ${x.bl==="it_modeled"?"IT measured":"GPU × 1.40"}</small></span><span class="track"><span class="ln" style="left:${X(x.p25)}%;width:${Math.max(.5,X(x.p75)-X(x.p25))}%"></span><span class="lo" style="left:${X(x.p25)}%"></span><span class="hi" style="left:${X(x.p75)}%"></span><span class="m" style="left:${X(x.p50)}%"></span><span class="e" style="left:${X(x.estJ)}%" title="Tier-4 parametric: ${sig(x.estJ,2)} J vs measured p50 ${sig(x.p50,2)} J"></span></span><span class="val">${sig(x.p50,2)} J</span></div>`).join("");
+ $("ixp").textContent="Because EcoLogits is fitted at batch 64 while InferenceX sweeps include low-batch interactive configs, the Tier-4 formula sits around 0.5–0.9× of raw p50 across 8k/1k rows (and ~0.25× on extreme-sparsity gpt-oss-120b). Measured models use Tier-1/2 p50 rows directly.";}
 $("units").innerHTML=CONF.flatMap(([k,n,c])=>Array(n).fill(`<i style="background:${c}" title="${k}"></i>`)).join("");
 $("unitleg").innerHTML=CONF.map(([k,n,c])=>`<span><i style="background:${c}"></i>${k} ${n}</span>`).join("");
 function zones(){const cand=new Set(PROV[S.p].zones),X=v=>Math.min(100,v/720*100);

@@ -194,16 +194,27 @@ class TokenCarbonTests(unittest.TestCase):
 
     @mock.patch("grid.intensity", return_value=None)
     def test_hardware_tiers_and_provenance(self, *_):
-        # Tier 1: DeepInfra DeepSeek-R1 -> B200 exact empirical match
+        # Tier 1: DeepInfra DeepSeek-R1 -> 50/50 B200+H200 exact empirical match
         fp_t1 = tc.footprint({
             "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
             "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000,
         }, zones=["FR"])
         self.assertEqual(fp_t1.provenance["energy_tier"], 1)
-        self.assertEqual(fp_t1.provenance["hardware_class"], "b200")
-        self.assertEqual(fp_t1.provenance["hardware_source"], "provider_model_override")
+        self.assertEqual(fp_t1.provenance["hardware_class"], "mix:b200+h200")
+        self.assertEqual(fp_t1.provenance["hardware_source"], "provider_default")
         self.assertIsNotNone(fp_t1.provenance["inferencex_run_id"])
         self.assertEqual(fp_t1.provenance["inferencex_scenario"], "8k/1k")
+        # Measured Tier-1 band should stay centered and tight (not a 16x bottom-heavy sweep)
+        self.assertLess(fp_t1.energy_wh_high / fp_t1.energy_wh_low, 5.0)
+
+        # Tier 2: Together GB200 (scaled from B200) must never score worse than DeepInfra B200/H200
+        fp_gb = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "Together",
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000,
+        }, zones=["FR"])
+        self.assertEqual(fp_gb.provenance["energy_tier"], 2)
+        self.assertEqual(fp_gb.provenance["hardware_class"], "gb200")
+        self.assertLess(fp_gb.energy_wh, fp_t1.energy_wh)
 
         # Tier 2: DeepSeek 1P -> H800 scaled from H200 empirical
         fp_t2 = tc.footprint({
@@ -212,7 +223,7 @@ class TokenCarbonTests(unittest.TestCase):
         }, zones=["CN"])
         self.assertEqual(fp_t2.provenance["energy_tier"], 2)
         self.assertEqual(fp_t2.provenance["hardware_class"], "h800")
-        # H800 should use substantially more energy per token than B200!
+        # H800 should use substantially more energy per token than B200/H200 and GB200
         self.assertGreater(fp_t2.energy_wh, 1.5 * fp_t1.energy_wh)
 
         # Tier 3: Unlisted MoE (qwen3-235b-a22b) -> same-arch gqa_moe interpolation
@@ -322,16 +333,60 @@ class TokenCarbonTests(unittest.TestCase):
         fp_r1 = tc.footprint(gen_r1, zones=["CN"])
         self.assertLess(fp_r1.energy_wh_high / fp_r1.energy_wh_low, 15.0)
 
-        # Tier-1 iso-interactivity operating point moves monotonically with observed decode speed on same GPU.
+        # Single-request speed must not swing the estimate by 3x or make congested calls look greener.
         slow = tc.footprint({
             "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
-            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 25000,  # 40 tok/s
-        }, zones=["FR"], hardware="b200")
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 40000,  # 25 tok/s
+        }, zones=["FR"], hardware="h200")
         fast = tc.footprint({
             "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
-            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 6250,   # 160 tok/s
-        }, zones=["FR"], hardware="b200")
-        self.assertGreater(fast.energy_wh, slow.energy_wh)
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 7937,   # 126 tok/s
+        }, zones=["FR"], hardware="h200")
+        self.assertLess(abs(slow.energy_wh - fast.energy_wh) / fast.energy_wh, 0.20)
+        self.assertGreaterEqual(slow.energy_wh, fast.energy_wh)
+        self.assertIsNone(slow.provenance["streamed_speed_sensitivity_j"])
+        self.assertIsNone(fast.provenance["streamed_speed_sensitivity_j"])
+
+        # Streamed calls report informational speed sensitivity without shifting the core estimate.
+        str_slow = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra", "streamed": True, "latency": 400,
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 40000,
+        }, zones=["FR"], hardware="h200")
+        str_fast = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra", "streamed": True, "latency": 400,
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 7937,
+        }, zones=["FR"], hardware="h200")
+        self.assertIsNotNone(str_slow.provenance["streamed_speed_sensitivity_j"])
+        self.assertIsNotNone(str_fast.provenance["streamed_speed_sensitivity_j"])
+        self.assertGreater(str_fast.provenance["streamed_speed_sensitivity_j"],
+                           str_slow.provenance["streamed_speed_sensitivity_j"])
+
+        # Precision monotonicity on Qwen3.5 B200 (fp4 < fp8 < bf16)
+        q4 = tc.footprint({"model": "qwen/qwen3.5-397b-a17b", "provider_name": "DeepInfra",
+                           "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000},
+                          zones=["FR"], hardware="b200", quantization="fp4")
+        q8 = tc.footprint({"model": "qwen/qwen3.5-397b-a17b", "provider_name": "DeepInfra",
+                           "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000},
+                          zones=["FR"], hardware="b200", quantization="fp8")
+        q16 = tc.footprint({"model": "qwen/qwen3.5-397b-a17b", "provider_name": "DeepInfra",
+                            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000},
+                           zones=["FR"], hardware="b200", quantization="bf16")
+        self.assertLess(q4.energy_wh, q8.energy_wh)
+        self.assertLess(q8.energy_wh, q16.energy_wh)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_footprint_zones_deduplicated(self, *_):
+        fake_dcs = {
+            "azure-eastus": {"zoneKey": "US-MIDA-PJM"},
+            "azure-eastus2": {"zoneKey": "US-MIDA-PJM"},
+        }
+        with mock.patch("grid.data_centers", return_value=fake_dcs):
+            fp = tc.footprint({
+                "model": "meta-llama/llama-3.3-70b-instruct", "provider_name": "OpenAI",
+                "native_tokens_prompt": 1000, "native_tokens_completion": 500, "generation_time": 10000,
+            })
+        z_keys = [z["zone"] for z in fp.zones]
+        self.assertEqual(z_keys, ["US-MIDA-PJM", "US-TEX-ERCO"])
 
 
 if __name__ == "__main__":

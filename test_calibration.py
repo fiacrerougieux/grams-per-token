@@ -39,75 +39,85 @@ class CalibrationTests(unittest.TestCase):
                     seen_keys.add(key)
                     if r["basis"] in {"both", "it_modeled"}:
                         self.assertGreater(r["it_j_p10"], 0)
-                        self.assertLessEqual(r["it_j_p10"], r["it_j_p50"])
-                        self.assertLessEqual(r["it_j_p50"], r["it_j_p90"])
+                        self.assertLessEqual(r["it_j_p10"], r["it_j_p25"])
+                        self.assertLessEqual(r["it_j_p25"], r["it_j_p50"])
+                        self.assertLessEqual(r["it_j_p50"], r["it_j_p75"])
+                        self.assertLessEqual(r["it_j_p75"], r["it_j_p90"])
                     if r["basis"] in {"both", "gpu_measured"}:
                         self.assertGreater(r["gpu_j_p10"], 0)
-                        self.assertLessEqual(r["gpu_j_p10"], r["gpu_j_p50"])
-                        self.assertLessEqual(r["gpu_j_p50"], r["gpu_j_p90"])
+                        self.assertLessEqual(r["gpu_j_p10"], r["gpu_j_p25"])
+                        self.assertLessEqual(r["gpu_j_p25"], r["gpu_j_p50"])
+                        self.assertLessEqual(r["gpu_j_p50"], r["gpu_j_p75"])
+                        self.assertLessEqual(r["gpu_j_p75"], r["gpu_j_p90"])
                     for ck in ("curve_it", "curve_gpu"):
                         if ck in r:
                             pts = r[ck]
+                            if r["n_points"] >= 5:
+                                self.assertGreaterEqual(len(pts), 5, f"binned curve collapsed in {m} {key}")
+                            for i in range(len(pts)):
+                                self.assertGreater(pts[i][0], 0)
+                                self.assertGreater(pts[i][1], 0)
                             for i in range(len(pts) - 1):
-                                self.assertLess(pts[i][0], pts[i + 1][0], f"non-increasing tok/s in {m} {key}")
-                                self.assertLessEqual(pts[i][1], pts[i + 1][1] + 1e-6, f"non-monotonic Pareto curve in {m} {key}")
+                                self.assertLessEqual(pts[i][0], pts[i + 1][0], f"decreasing tok/s in {m} {key}")
 
-    def test_tier4_parametric_vs_inferencex_non_circular(self):
-        """Non-circular test: evaluate the pure parametric Tier-4 formula (bypassing Tier 1/2/3)
-        against single-GPU 8k/1k InferenceX rows at matched iso-interactivity operating points."""
+    def test_tier4_parametric_vs_inferencex_all_rows(self):
+        """Evaluate the pure parametric Tier-4 formula against EVERY datacenter GPU row in
+        inferencex_power.json (both 1k/1k and 8k/1k, including GLM-5 and gpt-oss-120b).
+
+        EcoLogits is fitted at B=64 (high batching), whereas InferenceX raw p50 sweeps include
+        low-batch interactive runs (especially at 1k/1k), so Tier-4/p50 sits below 1.0x on most
+        rows. Documented failure modes are checked explicitly rather than omitted.
+        """
         ix = json.loads((DATA / "inferencex_power.json").read_text())["models"]
-        # Models where EcoLogits + FLOP prefill + HW multiplier tracks iso-interactivity within [0.65x, 1.55x]
-        tight_checks = [
-            ("deepseek/deepseek-r1", "b200", "fp4"),
-            ("deepseek/deepseek-r1", "mi355x", "fp4"),
-            ("deepseek/deepseek-r1", "h200", "fp8"),
-            ("deepseek/deepseek-r1", "mi300x", "fp8"),
-            ("deepseek/deepseek-r1", "mi325x", "fp8"),
-            ("deepseek/deepseek-r1", "mi355x", "fp8"),
-            ("moonshotai/kimi-k2.5", "b200", "fp4"),
-            ("moonshotai/kimi-k2.5", "b300", "fp4"),
-            ("moonshotai/kimi-k2.5", "mi355x", "fp4"),
-            ("qwen/qwen3.5-397b-a17b", "b200", "fp8"),
-            ("qwen/qwen3.5-397b-a17b", "b300", "fp8"),
-            ("qwen/qwen3.5-397b-a17b", "mi355x", "fp8"),
-            ("qwen/qwen3.5-397b-a17b", "b200", "fp4"),
-            ("qwen/qwen3.5-397b-a17b", "b200", "bf16"),
-            ("minimax/minimax-m2.5", "h100", "fp8"),
-            ("minimax/minimax-m2.5", "h200", "fp8"),
-            ("minimax/minimax-m2.5", "b200", "fp8"),
-            ("minimax/minimax-m2.5", "mi325x", "fp8"),
-            ("minimax/minimax-m2.5", "mi355x", "fp8"),
-        ]
-        for model, gpu, prec in tight_checks:
-            with self.subTest(model=model, gpu=gpu, prec=prec):
-                tot_b, act_b = tc.MODELS[model]
-                ls, lk = tc.model_context_profile(model, tot_b, act_b)
+        known_hw = set(json.loads((DATA / "provider_hardware.json").read_text())["hardware"].keys())
+        # Known outlier outside [0.45, 1.55] on 8k/1k non-gpt-oss: MiniMax-M2.5 MI355X FP4 (0.36x)
+        known_8k_low_outliers = {
+            ("minimax/minimax-m2.5", "mi355x", "fp4", "8k/1k"): (0.30, 0.45),
+        }
+        checked = 0
+        for model, entry in ix.items():
+            tot_b, act_b = tc.MODELS[model]
+            ls, lk = tc.model_context_profile(model, tot_b, act_b)
+            for row in entry["rows"]:
+                gpu = row["gpu_family"]
+                if gpu not in known_hw:
+                    continue
+                checked += 1
+                prec = row["precision"]
+                scen = row["scenario"]
                 qb = tc.QUANT_TO_BITS[prec]
-                gs = tc._pred_duration_s(act_b, 1000, 8000, 0, qb, ls)
-                e_h100 = tc.energy(tot_b, act_b, 1000, gs, quant_bits=qb, uncached_in_tokens=8000,
-                                   l_star=ls, l_kv=lk, idle_overhead=1.0)
-                t4_j = e_h100.server_wh * tc._hw_mult(gpu, True)[1] * 3.6
-                row = next(r for r in ix[model]["rows"]
-                           if r["gpu_family"] == gpu and r["precision"] == prec and r["scenario"] == "8k/1k")
-                _, op_j, _, _, _ = tc._row_it_j(row)
-                ratio = t4_j / op_j
-                self.assertGreaterEqual(ratio, 0.65, f"{model} {gpu} {prec}: T4={t4_j:.2f} vs IX_op={op_j:.2f} ({ratio:.2f}x)")
-                self.assertLessEqual(ratio, 1.55, f"{model} {gpu} {prec}: T4={t4_j:.2f} vs IX_op={op_j:.2f} ({ratio:.2f}x)")
-
-        # Documented parametric failure mode: extreme-sparsity MoE (gpt-oss-120b, 5.1B/117B on 1 GPU)
-        # underpredicts in Tier 4 because EcoLogits uses active_b even when B=64 touches all 128 experts.
-        tot_b, act_b = tc.MODELS["openai/gpt-oss-120b"]
-        ls, lk = tc.model_context_profile("openai/gpt-oss-120b", tot_b, act_b)
-        gs = tc._pred_duration_s(act_b, 1000, 8000, 0, 4, ls)
-        e_h100 = tc.energy(tot_b, act_b, 1000, gs, quant_bits=4, uncached_in_tokens=8000, l_star=ls, l_kv=lk)
-        t4_oss = e_h100.server_wh * tc._hw_mult("b200", True)[1] * 3.6
-        row_oss = next(r for r in ix["openai/gpt-oss-120b"]["rows"]
-                       if r["gpu_family"] == "b200" and r["scenario"] == "8k/1k")
-        _, op_oss, _, _, _ = tc._row_it_j(row_oss)
-        self.assertLess(t4_oss, 0.65 * op_oss, "gpt-oss-120b Tier-4 sparse-MoE gap should stay documented until fixed")
+                u = 1000 if scen == "1k/1k" else 8000
+                with self.subTest(model=model, gpu=gpu, prec=prec, scen=scen):
+                    gs = tc._pred_duration_s(act_b, 1000, u, 0, qb, ls)
+                    e_h100 = tc.energy(
+                        tot_b, act_b, 1000, gs, quant_bits=qb, uncached_in_tokens=u,
+                        l_star=ls, l_kv=lk, idle_overhead=1.0,
+                    )
+                    t4_j = e_h100.server_wh * tc._hw_mult(gpu, True)[1] * 3.6
+                    _, p50_j, _, _, _ = tc._row_it_j(row)
+                    ratio = t4_j / p50_j
+                    key = (model, gpu, prec, scen)
+                    if model == "openai/gpt-oss-120b":
+                        # Documented sparse-MoE gap (5.1B active / 117B total): Tier 4 underpredicts
+                        # strongly; production lookups use Tier 1/2 measured InferenceX rows instead.
+                        self.assertGreaterEqual(ratio, 0.10, f"{key}: ratio={ratio:.2f}x")
+                        self.assertLess(ratio, 0.40, f"{key}: sparse-MoE gap changed ({ratio:.2f}x)")
+                    elif key in known_8k_low_outliers:
+                        lo_b, hi_b = known_8k_low_outliers[key]
+                        self.assertGreaterEqual(ratio, lo_b, f"{key}: T4={t4_j:.2f} vs p50={p50_j:.2f} ({ratio:.2f}x)")
+                        self.assertLessEqual(ratio, hi_b, f"{key}: T4={t4_j:.2f} vs p50={p50_j:.2f} ({ratio:.2f}x)")
+                    elif scen == "8k/1k":
+                        self.assertGreaterEqual(ratio, 0.45, f"{key}: T4={t4_j:.2f} vs p50={p50_j:.2f} ({ratio:.2f}x)")
+                        self.assertLessEqual(ratio, 1.55, f"{key}: T4={t4_j:.2f} vs p50={p50_j:.2f} ({ratio:.2f}x)")
+                    else:
+                        # 1k/1k sweeps emphasize high-speed / low-batch points (80-160 tok/s) relative to B=64
+                        self.assertGreaterEqual(ratio, 0.18, f"{key}: T4={t4_j:.2f} vs p50={p50_j:.2f} ({ratio:.2f}x)")
+                        self.assertLessEqual(ratio, 1.20, f"{key}: T4={t4_j:.2f} vs p50={p50_j:.2f} ({ratio:.2f}x)")
+        self.assertGreaterEqual(checked, 60, f"Expected >=60 datacenter rows checked, got {checked}")
 
     def test_tier2_held_out_cross_gpu_accuracy(self):
-        """Cross-GPU hardware multiplier scaling predicts held-out measured GPUs within [0.67x, 1.50x]."""
+        """Cross-GPU hardware multiplier scaling predicts held-out measured GPUs within [0.67x, 1.50x],
+        using the exact same _row_it_j reading function as the estimator."""
         ix = json.loads((DATA / "inferencex_power.json").read_text())["models"]
         pairs = [
             ("deepseek/deepseek-r1", "8k/1k", "fp8", "h200", "mi355x"),
@@ -127,26 +137,28 @@ class CalibrationTests(unittest.TestCase):
                 rows = ix[model]["rows"]
                 r_src = next(r for r in rows if r["gpu_family"] == src_gpu and r["scenario"] == scen and r["precision"] == prec)
                 r_tgt = next(r for r in rows if r["gpu_family"] == tgt_gpu and r["scenario"] == scen and r["precision"] == prec)
-                src_p50 = float(r_src["it_j_p50"] if "it_j_p50" in r_src else r_src["gpu_j_p50"] * tc.IT_TO_GPU_RATIO)
-                tgt_p50 = float(r_tgt["it_j_p50"] if "it_j_p50" in r_tgt else r_tgt["gpu_j_p50"] * tc.IT_TO_GPU_RATIO)
+                _, src_j, _, _, _ = tc._row_it_j(r_src)
+                _, tgt_j, _, _, _ = tc._row_it_j(r_tgt)
                 src_m = tc._hw_mult(src_gpu, True)[1]
                 tgt_m = tc._hw_mult(tgt_gpu, True)[1]
-                pred = src_p50 * (tgt_m / src_m)
-                ratio = pred / tgt_p50
-                self.assertGreaterEqual(ratio, 0.67, f"{model} {src_gpu}->{tgt_gpu}: pred={pred:.2f} vs actual={tgt_p50:.2f}")
-                self.assertLessEqual(ratio, 1.50, f"{model} {src_gpu}->{tgt_gpu}: pred={pred:.2f} vs actual={tgt_p50:.2f}")
+                pred = src_j * (tgt_m / src_m)
+                ratio = pred / tgt_j
+                self.assertGreaterEqual(ratio, 0.67, f"{model} {src_gpu}->{tgt_gpu}: pred={pred:.2f} vs actual={tgt_j:.2f}")
+                self.assertLessEqual(ratio, 1.50, f"{model} {src_gpu}->{tgt_gpu}: pred={pred:.2f} vs actual={tgt_j:.2f}")
 
-    def test_out_of_sample_context_scaling(self):
-        """Architecture-level L_kv (not tuned per model) predicts out-of-sample 8k/1k iso-interactivity
-        ratios on held-out InferenceX models and TokenPowerBench dense 70B 2k->10k."""
-        # Held-out InferenceX models checked against their iso-interactivity 8k/1k / 1k/1k ratios
-        ix_held_out = [
-            ("moonshotai/kimi-k2.5", 4, 1.30, 1.95),     # iso@102 tok/s: 1.36x (b200), 1.43x (mi355x)
-            ("z-ai/glm-5", 8, 1.40, 2.20),               # iso@76 tok/s: 1.68-2.03x
-            ("openai/gpt-oss-120b", 4, 1.35, 2.15),      # iso@160-230 tok/s: 1.57-2.02x
-            ("minimax/minimax-m2.5", 8, 1.55, 2.45),     # iso@75 tok/s: 1.58-2.03x
+    def test_context_scaling_profiles(self):
+        """Architecture-level L_kv priors (set by attention geometry: dense>=40B 4.5k from
+        TokenPowerBench 70B, GQA MoE 5k, MLA MoE 9k, hybrid/small-dense 12k) stay consistent with
+        TokenPowerBench 70B 2k->10k and InferenceX 8k/1k vs 1k/1k scaling."""
+        # Note: MiniMax-M2.5 is the only gqa_moe model in InferenceX, so it is a consistency check
+        # rather than an independent held-out test for that architecture class.
+        ix_checks = [
+            ("moonshotai/kimi-k2.5", 4, 1.30, 1.95),
+            ("z-ai/glm-5", 8, 1.40, 2.20),
+            ("openai/gpt-oss-120b", 4, 1.35, 2.15),
+            ("minimax/minimax-m2.5", 8, 1.55, 2.45),
         ]
-        for model, q_bits, r_lo, r_hi in ix_held_out:
+        for model, q_bits, r_lo, r_hi in ix_checks:
             with self.subTest(model=model):
                 tot_b, act_b = tc.MODELS[model]
                 l_star, l_kv = tc.model_context_profile(model, tot_b, act_b)

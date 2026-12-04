@@ -109,7 +109,7 @@ Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resol
 
 - **Provider locations:** OpenRouter names the provider, not the facility. Unpinned providers (OpenAI, Anthropic, Google AI Studio, untagged Mistral/Fireworks, brokers, and decentralised pools) produce wide ranges.
 - **Non-GPU accelerators:** Groq, Cerebras, SambaNova, and Tenstorrent have no audited batched `J/tok` benchmarks and fall back to a widened H100 proxy (`0.5–2.0×`).
-- **Sparse MoEs without measured rows:** The pure parametric fallback underpredicts extreme-sparsity MoEs (`openai/gpt-oss-120b`, 5.1B active of 117B total) by roughly 2.5× because it scales decode by active parameters even when large batches touch all experts. Models in `inferencex_power.json` use measured curves instead.
+- **Dense models and sparse MoEs without measured rows:** InferenceX covers 6 large MoE families and publishes no dense model rows, so every dense model (Llama 3.1/3.3, Mistral, Gemma) relies on the parametric Tier-4 formula. The parametric fallback also underpredicts extreme-sparsity MoEs (`openai/gpt-oss-120b`, 5.1B active of 117B total) because it scales decode by active parameters even when large batches touch all experts; models in `inferencex_power.json` use measured `p50` rows instead.
 - **Grid mix basis and lag:** Free feeds (ENTSO-E, EIA, NESO) report local generation rather than consumption-based cross-border flows. EIA lags by roughly 15–18 hours. Annual fallbacks mix lifecycle (Ember) and direct (eGRID, NIR, NGA) factors; mixed ranges are flagged, and on-site gas blends match each zone's basis.
 
 ## References

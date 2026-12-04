@@ -494,40 +494,45 @@ def _canonical_ix_model(model: str) -> str | None:
     return target if target in INFERENCEX_POWER else None
 
 
-def _row_it_j(row: dict, target_tps: float | None = None) -> tuple[float, float, float, str, float | None]:
-    """Return (lo, mid, hi, basis_label, operating_tps) in IT J/out-tok (no PUE, no idle).
+def _row_it_j(row: dict) -> tuple[float, float, float, str, float | None]:
+    """Return (lo, mid, hi, basis_label, median_tps) in IT J/out-tok (no PUE, no idle).
 
-    When the row includes a Pareto speed-vs-energy curve (curve_it / curve_gpu), evaluates mid
-    at target_tps (observed decode speed on a matched GPU) or at the curve's geometric-midpoint
-    interactivity instead of a batch-skewed raw median.
+    Reads every measured row consistently at p50 with p25-p75 interquartile spread
+    (falling back to p10/p90 only if p25/p75 are absent). Using the same reading point
+    across Tier 1, Tier 2, and Tier 3 avoids Pareto-frontier collapse, single-call
+    latency swings, and cross-tier ranking inversions.
     """
     basis = row["basis"]
     use_it = basis in {"both", "it_modeled"} and row.get("it_j_p50") is not None
-    curve = row.get("curve_it") if use_it else row.get("curve_gpu")
     mult_mid = 1.0 if use_it else IT_TO_GPU_RATIO
-    p10 = float(row["it_j_p10"] if use_it else row["gpu_j_p10"]) * mult_mid
-    p50 = float(row["it_j_p50"] if use_it else row["gpu_j_p50"]) * mult_mid
-    p90 = float(row["it_j_p90"] if use_it else row["gpu_j_p90"]) * mult_mid
+    pref = "it_j_" if use_it else "gpu_j_"
+    p50 = float(row[f"{pref}p50"]) * mult_mid
+    p25 = float(row.get(f"{pref}p25", row[f"{pref}p10"])) * mult_mid
+    p75 = float(row.get(f"{pref}p75", row[f"{pref}p90"])) * mult_mid
     basis_label = basis if use_it else "gpu_measured_x1.40"
+    med_tps = row.get("interactivity_tok_s_p50")
+    return (min(p25, p50), p50, max(p75, p50), basis_label, round(float(med_tps), 1) if med_tps else None)
 
-    op_tps: float | None = None
-    mid = p50
-    if curve and len(curve) >= 2:
-        if target_tps is not None and target_tps > 0:
-            op_tps = max(float(curve[0][0]), min(float(curve[-1][0]), float(target_tps)))
-        else:
-            op_tps = math.sqrt(float(curve[0][0]) * float(curve[-1][0]))
-        mid = _interp_curve(curve, op_tps) * mult_mid
-        lo = min(p10, mid)
-        hi = max(p90, mid)
-    else:
-        lo = min(p10, mid)
-        hi = max(p90, mid)
-    return (lo, mid, hi, basis_label, round(op_tps, 1) if op_tps is not None else None)
+
+def _streamed_speed_sensitivity_j(row: dict, streamed_tps: float | None) -> float | None:
+    """Optional informational IT J/out-tok from the binned median curve for streamed calls only."""
+    if not streamed_tps or streamed_tps <= 0:
+        return None
+    basis = row["basis"]
+    use_it = basis in {"both", "it_modeled"} and row.get("it_j_p50") is not None
+    curve = row.get("curve_it") if use_it else row.get("curve_gpu")
+    if not curve or len(curve) < 2:
+        return None
+    mult = 1.0 if use_it else IT_TO_GPU_RATIO
+    clamped = max(float(curve[0][0]), min(float(curve[-1][0]), float(streamed_tps)))
+    return round(_interp_curve(curve, clamped) * mult, 3)
 
 
 def _pick_ix_row(rows: list[dict], gpu_family: str | None, scenario: str,
-                 q_bits: int, strict_precision: bool) -> dict | None:
+                 q_bits: int, strict_precision: bool, *,
+                 target_hw_mid: float | None = None,
+                 target_fp4: bool | None = None,
+                 is_moe: bool = True) -> dict | None:
     """Pick the best single-GPU InferenceX row matching gpu_family (if given), scenario, and precision."""
     cands = rows
     if gpu_family is not None:
@@ -538,20 +543,33 @@ def _pick_ix_row(rows: list[dict], gpu_family: str | None, scenario: str,
     sc_cands = [r for r in cands if r["scenario"] == scenario]
     cands = sc_cands or cands
 
-    # Precision matching
+    # Precision matching: exact if user/OpenRouter reported precision; otherwise prefer exact
+    # precision except in Tier-2 transfer to an FP4-native GPU where nearest GPU family wins.
     prec_match = [r for r in cands if QUANT_TO_BITS.get(r["precision"], 16) == q_bits]
     if strict_precision:
         if not prec_match:
             return None
         cands = prec_match
-    elif prec_match:
+    elif gpu_family is not None and prec_match:
+        cands = prec_match
+    elif target_fp4 is False and prec_match:
         cands = prec_match
 
-    # Prefer rows with native IT-modeled data, then more sample points
+    hw_table = PROVIDER_HARDWARE.get("hardware", {})
+
     def rank_key(r: dict):
+        g = r["gpu_family"]
+        known_gpu = 1 if g in hw_table else 0
         has_it = 1 if r["basis"] in {"both", "it_modeled"} else 0
-        known_gpu = 1 if r["gpu_family"] in PROVIDER_HARDWARE.get("hardware", {}) else 0
-        return (known_gpu, has_it, r.get("n_points", 0))
+        row_bits = QUANT_TO_BITS.get(r["precision"], 16)
+        exact_p = 1 if row_bits == q_bits else 0
+        if target_hw_mid is not None and known_gpu:
+            src_mid = _hw_mult(g, is_moe)[1]
+            # Prefer nearest hardware efficiency class so e.g. GB200 transfers from B200, H800 from H200
+            prox = -abs(math.log(max(src_mid, 1e-6) / max(target_hw_mid, 1e-6)))
+            fp4_ok = 1 if (target_fp4 is None or target_fp4 or row_bits >= 8) else 0
+            return (known_gpu, fp4_ok, round(prox, 4), exact_p, has_it, r.get("n_points", 0))
+        return (known_gpu, exact_p, has_it, r.get("n_points", 0))
 
     return max(cands, key=rank_key)
 
@@ -637,11 +655,10 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                             req_tot_b: float, req_act_b: float,
                             l_star: float, l_kv: float,
                             t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
-                            scale_mid: float,
-                            target_tps: float | None = None) -> tuple[float, float, float, float, str, float | None]:
+                            scale_mid: float) -> tuple[float, float, float, float, str, float | None]:
     """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O) request.
 
-    Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, operating_tps) in Wh (no idle/PUE).
+    Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, median_tps) in Wh (no idle/PUE).
     """
     u_ref, o_ref = (1000, 1000) if row["scenario"] == "1k/1k" else (8000, 1000)
     row_q_bits = QUANT_TO_BITS.get(row["precision"], 8)
@@ -655,7 +672,7 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                    l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
     transfer = (e_act.server_wh / e_ref.server_wh) if e_ref.server_wh > 0 else (max(t_out, 1) / o_ref)
 
-    j_lo, j_mid, j_hi, basis_label, op_tps = _row_it_j(row, target_tps=target_tps)
+    j_lo, j_mid, j_hi, basis_label, op_tps = _row_it_j(row)
     act_lo = (j_lo * o_ref / 3600.0) * transfer * scale_mid
     act_mid = (j_mid * o_ref / 3600.0) * transfer * scale_mid
     act_hi = (j_hi * o_ref / 3600.0) * transfer * scale_mid
@@ -667,7 +684,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
                        q_bits: int, quant_source: str, widen_quant: bool,
                        *, user_sized: bool = False, hardware: str | None = None,
-                       apply_idle: bool = True, observed_tps: float | None = None,
+                       apply_idle: bool = True, streamed_tps: float | None = None,
                        is_unlisted_model: bool = False) -> dict:
     """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty."""
     l_star, l_kv = model_context_profile(model, total_b, active_b)
@@ -712,18 +729,21 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     energy_basis = "parametric_it"
     matched_row: dict | None = None
     operating_tps: float | None = None
+    streamed_sens_j: float | None = None
     act_lo = act_mid = act_hi = prefill_act_mid = 0.0
     rss_factors: list[tuple[float, float, float]] = []
 
     # --- Tier 1 & Tier 2: same-model empirical InferenceX lookup ------------
     canon = _canonical_ix_model(model)
+    hw_table = PROVIDER_HARDWARE.get("hardware", {})
+    target_fp4 = all(bool((hw_table.get(g) or {}).get("fp4_native")) for g in weights) if weights else None
     if canon and not hw["is_non_gpu"]:
         ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
         ix_entry = INFERENCEX_POWER[canon]
         rows = ix_entry.get("rows", [])
         exact_hits: dict[str, dict] = {}
         for g in weights:
-            hit = _pick_ix_row(rows, g, target_scenario, q_bits, strict_prec)
+            hit = _pick_ix_row(rows, g, target_scenario, q_bits, strict_prec, is_moe=is_moe)
             if hit:
                 exact_hits[g] = hit
 
@@ -731,13 +751,11 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             tier = 1
             energy_source = "tier1_empirical_exact"
             bases = set()
-            # Map observed decode speed onto the GPU's Pareto curve only when GPU family is exact (Tier 1)
-            tps_arg = observed_tps if (observed_tps and len(weights) == 1) else None
             for g, w in weights.items():
                 r = exact_hits[g]
                 lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
                     r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, 1.0, target_tps=tps_arg,
+                    t_out, t_in_uncached, t_cached, gen_s, 1.0,
                 )
                 act_lo += w * lo_g
                 act_mid += w * mid_g
@@ -749,24 +767,31 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             energy_basis = next(iter(bases)) if len(bases) == 1 else "mixed_it_and_gpu_x1.40"
             top_g = max(weights, key=lambda k: weights[k])
             matched_row = {**exact_hits[top_g], "ix_model": ix_entry["ix_model"]}
+            if len(weights) == 1 and streamed_tps:
+                streamed_sens_j = _streamed_speed_sensitivity_j(exact_hits[top_g], streamed_tps)
             rss_factors.append((act_lo, act_mid, act_hi))
             if any("gpu_measured" in b for b in bases):
                 rss_factors.append(IT_TO_GPU_RATIO_BAND)
         else:
-            src_row = _pick_ix_row(rows, None, target_scenario, q_bits, strict_prec)
+            src_row = _pick_ix_row(
+                rows, None, target_scenario, q_bits, strict_prec,
+                target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=is_moe,
+            )
             if not src_row and strict_prec:
-                src_row = _pick_ix_row(rows, None, target_scenario, q_bits, False)
-            if src_row and src_row["gpu_family"] in PROVIDER_HARDWARE.get("hardware", {}):
+                src_row = _pick_ix_row(
+                    rows, None, target_scenario, q_bits, False,
+                    target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=is_moe,
+                )
+            if src_row and src_row["gpu_family"] in hw_table:
                 tier = 2
                 energy_source = "tier2_empirical_scaled"
                 src_m_lo, src_m_mid, src_m_hi = _hw_mult(src_row["gpu_family"], is_moe)
                 r_mid = hw_mid / src_m_mid
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, r_mid, target_tps=None,
+                    t_out, t_in_uncached, t_cached, gen_s, r_mid,
                 )
                 matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
-                # Combine operating-point spread, target HW band, and source HW band via RSS (no worst-corner stacking)
                 rss_factors.append((act_lo, act_mid, act_hi))
                 rss_factors.append((hw_lo, hw_mid, hw_hi))
                 rss_factors.append((src_m_lo, src_m_mid, src_m_hi))
@@ -783,10 +808,13 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             a_tot, a_act = MODELS[anc_m]
             if model_arch(anc_m, a_tot, a_act) != arch:
                 continue
-            anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False)
+            anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False, is_moe=True)
             if not anc_row:
-                anc_row = _pick_ix_row(anc_entry.get("rows", []), None, target_scenario, q_bits, False)
-            if anc_row and anc_row["gpu_family"] in PROVIDER_HARDWARE.get("hardware", {}):
+                anc_row = _pick_ix_row(
+                    anc_entry.get("rows", []), None, target_scenario, q_bits, False,
+                    target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
+                )
+            if anc_row and anc_row["gpu_family"] in hw_table:
                 dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
                 arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
         if arch_anchors:
@@ -799,7 +827,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             scale_mid = param_scale * (hw_mid / src_m_mid)
             act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                 anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
-                t_out, t_in_uncached, t_cached, gen_s, scale_mid, target_tps=None,
+                t_out, t_in_uncached, t_cached, gen_s, scale_mid,
             )
             matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
             rss_factors.append((act_lo, act_mid, act_hi))
@@ -857,6 +885,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "inferencex_run_id": matched_row.get("run_id") if matched_row else None,
         "inferencex_scenario": matched_row.get("scenario") if matched_row else None,
         "operating_tps": operating_tps,
+        "streamed_speed_sensitivity_j": streamed_sens_j,
         "context_prefill_mult": round(e_mid_h100.context_prefill_mult, 3),
         "context_decode_mult": round(e_mid_h100.context_decode_mult, 3),
     }
@@ -902,11 +931,12 @@ class Footprint:
         ix_line = ""
         if self.inferencex_benchmark:
             ix = self.inferencex_benchmark
-            p10, p_op, p90, b_lbl, op_tps = _row_it_j(ix, target_tps=self.provenance.get("operating_tps"))
-            tps_s = f" @{op_tps:.0f} tok/s" if op_tps else ""
+            p25, p50, p75, b_lbl, _ = _row_it_j(ix)
+            sens_j = self.provenance.get("streamed_speed_sensitivity_j")
+            sens_s = f", streamed-speed sens {sens_j:.2f}" if sens_j else ""
             ix_line = (f"\n  PowerX empirical ({ix['ix_model']}, {ix['gpu_family']} {ix['precision']}, "
                        f"{ix['scenario']}, {b_lbl}): "
-                       f"{p10:.2f}–{p90:.2f} J/out-tok (op {p_op:.2f}{tps_s}, n={ix['n_points']})")
+                       f"{p25:.2f}–{p75:.2f} J/out-tok (p50 {p50:.2f}{sens_s}, n={ix['n_points']})")
         est_tag = " [estimated size]" if self.provenance.get("model_size_source") == "user_estimated" else ""
         prov_line = ""
         if self.provenance:
@@ -984,23 +1014,23 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     l_star, _ = model_context_profile(model, total_b, active_b)
     lat_ms = gen.get("latency") or 0
     gen_ms = gen.get("generation_time") or 0
-    decode_s = (gen_ms / 1000.0) if (gen.get("streamed") is True and gen_ms > 0) else (
-        max(gen_ms, lat_ms) / 1000.0 if (gen_ms or lat_ms) else 0.0
-    )
-    if gen.get("streamed") is True and lat_ms and gen_ms:
+    is_streamed = gen.get("streamed") is True
+    if is_streamed and lat_ms and gen_ms:
         gen_s = (lat_ms + gen_ms) / 1000
     else:
         gen_s = max(gen_ms, lat_ms) / 1000 if (gen_ms or lat_ms) else 0
     pred_s = _pred_duration_s(active_b, t_out, t_in_uncached, t_cached, q_bits, l_star)
-    obs_tps: float | None = None
+    # Observed decode speed is only meaningful on streamed calls (where generation_time excludes TTFT/queueing)
+    # and is reported purely as sensitivity in provenance rather than shifting the core estimate.
+    streamed_tps: float | None = None
     if not gen_s:
         gen_s = pred_s
         notes.append("no generation_time from OpenRouter; used EcoLogits fallback fit")
     elif pred_s > 0 and gen_s > pred_s:
         notes.append(f"measured duration ({gen_s:.2f} s) capped at EcoLogits bound ({pred_s:.2f} s) to exclude queue stall")
         gen_s = pred_s
-    elif t_out >= 16 and decode_s > 0:
-        obs_tps = t_out / decode_s
+    elif is_streamed and gen_ms > 0 and t_out >= 16:
+        streamed_tps = t_out / (gen_ms / 1000.0)
     if gen.get("native_tokens_reasoning"):
         notes.append(f"{gen['native_tokens_reasoning']} reasoning tokens reported (verified included in native_tokens_completion)")
 
@@ -1013,7 +1043,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     est = estimate_it_energy(
         model, provider, total_b, active_b, t_out, t_in_uncached, t_cached, gen_s,
         q_bits, quant_source, widen_quant, user_sized=user_sized, hardware=hardware,
-        observed_tps=obs_tps, is_unlisted_model=is_unlisted_model,
+        streamed_tps=streamed_tps, is_unlisted_model=is_unlisted_model,
     )
 
     # Combine IT energy band and PUE band in log space via root-sum-square (prevents worst-corner stacking)
@@ -1031,7 +1061,19 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     else:
         zones, conf = DEFAULT_CANDIDATES, "unknown – range over default candidates"
     at = gen.get("created_at")
-    grid_vals = [grid_intensity(z, at) for z in zones]
+    raw_grid_vals = [grid_intensity(z, at) for z in zones]
+    # Deduplicate resolved grid zones (e.g. azure:eastus and azure:eastus2 both resolve to US-MIDA-PJM)
+    grid_vals: list[dict] = []
+    seen_z: dict[str, int] = {}
+    for g in raw_grid_vals:
+        zk = g["zone"]
+        if zk in seen_z:
+            idx = seen_z[zk]
+            if grid_vals[idx]["carbonIntensity"] is None and g["carbonIntensity"] is not None:
+                grid_vals[idx] = g
+        else:
+            seen_z[zk] = len(grid_vals)
+            grid_vals.append(g)
     valid_grid = [g for g in grid_vals if g["carbonIntensity"] is not None]
     missing = [g["zone"] for g in grid_vals if g["carbonIntensity"] is None]
     if missing:
@@ -1039,18 +1081,14 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     if not valid_grid:
         raise RuntimeError("No grid intensity available for any candidate zone.")
 
-    # Zone-scoped behind-the-meter gas blend (deduplicate resolved grid zones so e.g. eastus+eastus2 don't double-weight PJM)
+    # Zone-scoped behind-the-meter gas blend
     btm_spec = provider_btm_spec(provider)
     btm_zones_set = set((btm_spec or {}).get("zones") or [])
     blended_lows: list[float] = []
     blended_mids: list[float] = []
     blended_highs: list[float] = []
     btm_applied_zones: list[str] = []
-    seen_resolved: set[str] = set()
     for g in valid_grid:
-        if g["zone"] in seen_resolved:
-            continue
-        seen_resolved.add(g["zone"])
         z_lo, z_mid, z_hi = blend_zone_intensity(g, btm_spec)
         blended_lows.append(z_lo)
         blended_mids.append(z_mid)
@@ -1126,6 +1164,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "inferencex_run_id": est["inferencex_run_id"],
         "inferencex_scenario": est["inferencex_scenario"],
         "operating_tps": est["operating_tps"],
+        "streamed_speed_sensitivity_j": est["streamed_speed_sensitivity_j"],
         "model_size_source": model_size_source,
         "context_prefill_mult": est["context_prefill_mult"],
         "context_decode_mult": est["context_decode_mult"],
