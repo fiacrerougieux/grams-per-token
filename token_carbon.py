@@ -1,0 +1,1227 @@
+"""token_carbon: carbon per token for OpenRouter calls.
+
+Wraps an OpenRouter chat completion, reads back what OpenRouter measured
+(provider, tokens, generation time), estimates IT energy via a 5-tier
+empirical-to-parametric hardware model (InferenceX single-GPU benchmarks +
+EcoLogits decode + FLOP-based quadratic prefill & KV-cache decode scaling),
+applies provider PUE classes and zone-scoped behind-the-meter gas blends,
+and multiplies by grid carbon intensity for the provider's candidate zones.
+
+Standard library only. Keys come from the macOS keychain first
+(services "openrouter-api-key", "electricitymaps-api-key"), then env vars
+OPENROUTER_API_KEY / ELECTRICITYMAPS_API_KEY. Without a live backend key,
+a sourced annual-average table (data/annual_intensity.json) is used.
+"""
+from __future__ import annotations
+
+import json
+import math
+import statistics
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import grid
+from grid import secret
+
+__version__ = "0.2.0"
+
+OPENROUTER = "https://openrouter.ai/api/v1"
+DATA = Path(__file__).parent / "data"
+
+# --- Core energy model constants --------------------------------------------
+# EcoLogits H100 decode fit (ecologits.ai, LLM inference methodology)
+ALPHA, BETA, GAMMA, BATCH = 1.17e-6, -1.12e-2, 4.05e-5, 64
+BATCH_LOW_CONCURRENCY = 8        # interactive / low-batch sensitivity bound
+
+# First-principles H100 BF16 compute-bound prefill energy per active B params per token:
+#   2 * 1e9 FLOPs / (0.50 MFU * 989e12 FLOP/s) * 700 W / 3600 s/h = 7.86e-7 ~= 7.9e-7 Wh
+# Compute-bound prefill is invariant to GPU count (fixes 5-8x MoE prefill inflation).
+PREFILL_WH_PER_B_ACTIVE_BF16 = 7.9e-7
+PREFILL_MFU_BAND = (0.65, 0.50, 0.35)      # (low energy, mid, high energy) MFU
+CACHE_READ_FRACTION_BAND = (0.02, 0.05, 0.10)  # cached KV read energy as fraction of e_lin
+DEFAULT_L_STAR = 35_000.0                  # Krupp et al. (arXiv:2610.39621) quadratic crossover
+DEFAULT_L_KV = 12_000.0                    # fallback KV-cache decode scaling length
+
+# Whole-node IT / GPU-only ratio for normalizing gpu_measured InferenceX rows
+IT_TO_GPU_RATIO_BAND = (1.30, 1.40, 1.50)
+IT_TO_GPU_RATIO = IT_TO_GPU_RATIO_BAND[1]
+
+# Idle provisioned capacity overhead (applied once at the end, never stacked on B=8)
+IDLE_OVERHEAD_LOW = 1.00         # busy saturated cluster (matches active benchmarks)
+IDLE_OVERHEAD_MID = 1.11         # Google Aug 2025: 10% provisioned idle share (1 / 0.90)
+IDLE_OVERHEAD_HIGH_B64 = 1.25    # conservative B=64 fleet headroom (never stacked on B=8)
+
+GPU_MEM_GB, QUANT_BITS, MEM_OVERHEAD = 80, 16, 1.2
+SERVER_NON_GPU_W = 1200          # per 8-GPU server
+SERVER_EMBODIED_KG = 5700        # server without GPUs
+GPU_EMBODIED_KG = 273            # per H100
+LIFETIME_S = 3 * 365 * 24 * 3600
+
+# Legacy constant retained for callers importing it directly (dense short-context approx)
+PREFILL_RATIO_BAND = (0.10, 0.12, 0.30)
+PREFILL_TO_DECODE_RATIO = PREFILL_RATIO_BAND[1]
+
+# --- Model sizes (billions: total_b, active_b). Only published figures;
+# closed models are absent on purpose. Pass total_b/active_b yourself for
+# anything not listed.
+MODELS: dict[str, tuple[float, float]] = {
+    "meta-llama/llama-3.1-8b-instruct": (8, 8),
+    "meta-llama/llama-3.1-70b-instruct": (70, 70),
+    "meta-llama/llama-3.1-405b-instruct": (405, 405),
+    "meta-llama/llama-3.3-70b-instruct": (70, 70),
+    "meta-llama/llama-4-scout": (109, 17),
+    "meta-llama/llama-4-maverick": (400, 17),
+    "mistralai/mixtral-8x7b-instruct": (46.7, 12.9),
+    "mistralai/mixtral-8x22b-instruct": (141, 39),
+    "mistralai/mistral-small-3.1-24b-instruct": (24, 24),
+    "mistralai/mistral-large-2411": (123, 123),
+    "deepseek/deepseek-chat": (671, 37),          # DeepSeek V3
+    "deepseek/deepseek-chat-v3": (671, 37),       # returned by OpenRouter /generation for deepseek-chat
+    "deepseek/deepseek-chat-v3-0324": (671, 37),
+    "deepseek/deepseek-v3.1": (671, 37),
+    "deepseek/deepseek-r1": (671, 37),
+    "deepseek/deepseek-r1-0528": (671, 37),
+    "qwen/qwen-2.5-72b-instruct": (72.7, 72.7),
+    "qwen/qwen3-32b": (32.8, 32.8),
+    "qwen/qwen3-30b-a3b": (30.5, 3.3),
+    "qwen/qwen3-235b-a22b": (235, 22),
+    "qwen/qwen3.5-397b-a17b": (397, 17),
+    "google/gemma-2-27b-it": (27.2, 27.2),
+    "google/gemma-3-27b-it": (27.4, 27.4),
+    "openai/gpt-oss-120b": (117, 5.1),
+    "openai/gpt-oss-20b": (21, 3.6),
+    "moonshotai/kimi-k2": (1000, 32),
+    "moonshotai/kimi-k2.5": (1000, 32),
+    "z-ai/glm-4.5": (355, 32),
+    "z-ai/glm-5": (744, 40),
+    "minimax/minimax-m2.5": (230, 10),
+}
+
+# Architecture family for Tier-3 empirical interpolation & context scaling.
+MODEL_ARCH: dict[str, str] = {
+    "deepseek/deepseek-chat": "mla_moe",
+    "deepseek/deepseek-chat-v3": "mla_moe",
+    "deepseek/deepseek-chat-v3-0324": "mla_moe",
+    "deepseek/deepseek-v3.1": "mla_moe",
+    "deepseek/deepseek-r1": "mla_moe",
+    "deepseek/deepseek-r1-0528": "mla_moe",
+    "moonshotai/kimi-k2": "mla_moe",
+    "moonshotai/kimi-k2.5": "mla_moe",
+    "z-ai/glm-5": "mla_moe",
+    "qwen/qwen3.5-397b-a17b": "hybrid_moe",
+    "openai/gpt-oss-120b": "hybrid_moe",
+    "openai/gpt-oss-20b": "hybrid_moe",
+    "meta-llama/llama-4-scout": "gqa_moe",
+    "meta-llama/llama-4-maverick": "gqa_moe",
+    "mistralai/mixtral-8x7b-instruct": "gqa_moe",
+    "mistralai/mixtral-8x22b-instruct": "gqa_moe",
+    "qwen/qwen3-30b-a3b": "gqa_moe",
+    "qwen/qwen3-235b-a22b": "gqa_moe",
+    "z-ai/glm-4.5": "gqa_moe",
+    "minimax/minimax-m2.5": "gqa_moe",
+}
+
+# Per-model quadratic prefill crossover L_star from published attention/FFN layer geometry
+# (Krupp et al. arXiv:2610.39621). Decode KV scaling L_kv is strictly architecture-level
+# (never tuned per model) to keep InferenceX 8k/1k vs 1k/1k validation out-of-sample.
+MODEL_L_STAR: dict[str, float] = {
+    "deepseek/deepseek-chat": 30_000.0,
+    "deepseek/deepseek-chat-v3": 30_000.0,
+    "deepseek/deepseek-chat-v3-0324": 30_000.0,
+    "deepseek/deepseek-v3.1": 30_000.0,
+    "deepseek/deepseek-r1": 30_000.0,
+    "deepseek/deepseek-r1-0528": 30_000.0,
+    "moonshotai/kimi-k2": 30_000.0,
+    "moonshotai/kimi-k2.5": 30_000.0,
+    "z-ai/glm-5": 30_000.0,
+    "qwen/qwen3.5-397b-a17b": 138_000.0,
+    "openai/gpt-oss-120b": 69_000.0,
+    "openai/gpt-oss-20b": 69_000.0,
+    "minimax/minimax-m2.5": 45_000.0,
+    "meta-llama/llama-3.1-8b-instruct": 61_000.0,
+    "meta-llama/llama-3.1-70b-instruct": 108_000.0,
+    "meta-llama/llama-3.3-70b-instruct": 108_000.0,
+    "qwen/qwen-2.5-72b-instruct": 108_000.0,
+    "meta-llama/llama-3.1-405b-instruct": 120_000.0,
+    "google/gemma-3-27b-it": 669_000.0,
+}
+
+# Architecture-level defaults: (L_star, L_kv).
+# Dense >=40B L_kv=4_500 anchored to TokenPowerBench dense 70B 2k->10k (~3x);
+# MLA/Hybrid/GQA MoE L_kv reflect KV-cache footprint per token by attention type.
+ARCH_DEFAULT_CONTEXT: dict[str, tuple[float, float]] = {
+    "mla_moe": (30_000.0, 9_000.0),
+    "hybrid_moe": (80_000.0, 12_000.0),
+    "gqa_moe": (45_000.0, 5_000.0),
+    "dense": (35_000.0, 12_000.0),
+}
+DENSE_LARGE_L_KV = 4_500.0  # dense models >= 40B active params (TokenPowerBench 70B)
+
+# Backward-compatible mapping of (L_star, L_kv) for known models.
+MODEL_CONTEXT_PROFILE: dict[str, tuple[float, float]] = {
+    m: (
+        MODEL_L_STAR.get(m, ARCH_DEFAULT_CONTEXT[MODEL_ARCH.get(m, "dense" if a >= 0.99 * t else "gqa_moe")][0]),
+        DENSE_LARGE_L_KV if (MODEL_ARCH.get(m, "dense" if a >= 0.99 * t else "gqa_moe") == "dense" and a >= 40.0)
+        else ARCH_DEFAULT_CONTEXT[MODEL_ARCH.get(m, "dense" if a >= 0.99 * t else "gqa_moe")][1],
+    )
+    for m, (t, a) in MODELS.items()
+}
+
+# Models trained/released natively at lower precision (avoids 32-GPU FP16 inflation).
+MODEL_NATIVE_QUANT: dict[str, str] = {
+    "deepseek/deepseek-chat": "fp8",
+    "deepseek/deepseek-chat-v3": "fp8",
+    "deepseek/deepseek-chat-v3-0324": "fp8",
+    "deepseek/deepseek-v3.1": "fp8",
+    "deepseek/deepseek-r1": "fp8",
+    "deepseek/deepseek-r1-0528": "fp8",
+    "moonshotai/kimi-k2": "fp8",
+    "moonshotai/kimi-k2.5": "int4",      # Native QAT INT4 checkpoint; InferenceX runs FP4
+    "z-ai/glm-5": "fp8",
+    "qwen/qwen3.5-397b-a17b": "fp8",
+    "minimax/minimax-m2.5": "fp8",
+    "openai/gpt-oss-120b": "fp4",
+    "openai/gpt-oss-20b": "fp4",
+}
+
+QUANT_TO_BITS: dict[str, int] = {
+    "fp4": 4, "int4": 4, "nvfp4": 4, "mxfp4": 4,
+    "fp6": 6,
+    "fp8": 8, "int8": 8,
+    "fp16": 16, "bf16": 16,
+    "fp32": 32,
+}
+
+# Providers running custom non-GPU accelerators where GPU curves do not apply.
+NON_GPU_PROVIDERS: dict[str, str] = {
+    "Groq": "Groq LPU",
+    "Cerebras": "Cerebras WSE",
+    "SambaNova": "SambaNova RDU",
+    "Tenstorrent": "Tenstorrent accelerator",
+}
+
+# --- External JSON reference tables -----------------------------------------
+_DB = json.loads((DATA / "provider_zones.json").read_text())
+PROVIDER_ZONES: dict[str, dict] = _DB["providers"]
+
+_ANNUAL_DB = json.loads((DATA / "annual_intensity.json").read_text())
+ANNUAL_INTENSITY: dict[str, dict] = _ANNUAL_DB["zones"]
+FALLBACK_INTENSITY: dict[str, float] = {z: e["intensity"] for z, e in ANNUAL_INTENSITY.items()}
+
+_IX_PATH = DATA / "inferencex_power.json"
+_IX_DB = json.loads(_IX_PATH.read_text()) if _IX_PATH.exists() else {}
+INFERENCEX_POWER: dict[str, dict] = _IX_DB.get("models", {})
+INFERENCEX_ALIASES: dict[str, str] = _IX_DB.get("aliases", {})
+
+_HW_PATH = DATA / "provider_hardware.json"
+PROVIDER_HARDWARE: dict = json.loads(_HW_PATH.read_text()) if _HW_PATH.exists() else {}
+
+DEFAULT_CANDIDATES = ["US-CAL-CISO", "US-MIDA-PJM", "US-TEX-ERCO", "US-NW-BPAT", "US-MIDW-MISO",
+                      "IE", "DE", "SE-SE3", "FR", "GB"]
+
+# Facility-class PUE bands when provider fleet PUE is not explicitly published.
+PUE_CLASS_BANDS: dict[str, tuple[float, float, float]] = {
+    "hyperscaler": (1.06, 1.12, 1.20),
+    "ai_factory": (1.10, 1.18, 1.30),
+    "neocloud_colo": (1.15, 1.25, 1.40),
+    "chinese_hyperscale": (1.18, 1.22, 1.26),
+    "retail_colo": (1.30, 1.45, 1.60),
+}
+DEFAULT_PUE_BAND = (1.10, 1.25, 1.56)  # (low, mid, high) for unknown / decentralized providers
+DEFAULT_PUE = DEFAULT_PUE_BAND[1]
+
+
+def model_arch(model: str, total_b: float, active_b: float) -> str:
+    """Return architecture class: 'dense', 'mla_moe', 'hybrid_moe', or 'gqa_moe'."""
+    if model in MODEL_ARCH:
+        return MODEL_ARCH[model]
+    return "dense" if active_b >= 0.99 * total_b else "gqa_moe"
+
+
+def model_context_profile(model: str, total_b: float, active_b: float) -> tuple[float, float]:
+    """Return (L_star, L_kv) context scaling lengths for a model."""
+    arch = model_arch(model, total_b, active_b)
+    l_star = MODEL_L_STAR.get(model, ARCH_DEFAULT_CONTEXT[arch][0])
+    l_kv = DENSE_LARGE_L_KV if (arch == "dense" and active_b >= 40.0) else ARCH_DEFAULT_CONTEXT[arch][1]
+    return (l_star, l_kv)
+
+
+def _combine_log_rss(mid: float, factors: list[tuple[float, float, float]]) -> tuple[float, float]:
+    """Combine independent asymmetric uncertainty factors in log space via root-sum-square.
+
+    Reduces to the exact bound when only one factor has spread; prevents multiplying
+    every worst-case corner simultaneously into unrealistically wide bands.
+    """
+    if mid <= 0:
+        return (0.0, 0.0)
+    s_lo = 0.0
+    s_hi = 0.0
+    for lo, m, hi in factors:
+        if m > 0 and lo > 0 and lo < m:
+            s_lo += math.log(m / lo) ** 2
+        if m > 0 and hi > m:
+            s_hi += math.log(hi / m) ** 2
+    return (mid * math.exp(-math.sqrt(s_lo)), mid * math.exp(math.sqrt(s_hi)))
+
+
+def _interp_curve(curve: list[list[float]], target_tps: float) -> float:
+    """Linear interpolation on a sorted Pareto curve [[tok_s, j_per_out], ...], clamped to endpoints."""
+    if len(curve) == 1 or target_tps <= curve[0][0]:
+        return float(curve[0][1])
+    if target_tps >= curve[-1][0]:
+        return float(curve[-1][1])
+    for i in range(len(curve) - 1):
+        x0, y0 = curve[i]
+        x1, y1 = curve[i + 1]
+        if x0 <= target_tps <= x1:
+            t = (target_tps - x0) / max(x1 - x0, 1e-9)
+            return float(y0 + t * (y1 - y0))
+    return float(curve[-1][1])
+
+
+def provider_pue_band(provider: str | None) -> tuple[tuple[float, float, float], str]:
+    """Return ((low, mid, high), source) PUE band for a provider."""
+    e = PROVIDER_ZONES.get(provider or "")
+    if e and e.get("pue") is not None:
+        p = float(e["pue"])
+        return (p, p, p), "published"
+    if e and e.get("pue_class") in PUE_CLASS_BANDS:
+        cls = e["pue_class"]
+        return PUE_CLASS_BANDS[cls], f"class:{cls}"
+    return DEFAULT_PUE_BAND, "default_band"
+
+
+def provider_pue(provider: str | None) -> float:
+    """Published or class-mid fleet PUE for a provider, else DEFAULT_PUE."""
+    return provider_pue_band(provider)[0][1]
+
+
+def provider_btm_spec(provider: str | None) -> dict | None:
+    """Return structured zone-scoped behind-the-meter gas blend config if reported."""
+    e = PROVIDER_ZONES.get(provider or "")
+    if not e:
+        return None
+    if e.get("btm"):
+        return e["btm"]
+    return None
+
+
+def provider_btm(provider: str | None) -> bool:
+    """True if behind-the-meter fossil power is reported for this provider."""
+    e = PROVIDER_ZONES.get(provider or "")
+    return bool(e and (e.get("btm") or e.get("btm_power")))
+
+
+def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None) -> tuple[float, float, float]:
+    """Return (low, mid, high) gCO2e/kWh for a single grid zone, applying BTM gas blend if scoped to this zone."""
+    i_grid = float(grid_entry["carbonIntensity"])
+    if not btm_spec or grid_entry.get("zone") not in set(btm_spec.get("zones") or []):
+        return (i_grid, i_grid, i_grid)
+    basis_s = grid_entry.get("basis") or ""
+    is_direct = "direct" in basis_s or "NESO" in basis_s
+    ef_lo, ef_mid, ef_hi = btm_spec["ef_direct"] if is_direct else btm_spec["ef_lifecycle"]
+    f_lo, f_hi = btm_spec["f_btm"]
+    f_mid = 0.5 * (f_lo + f_hi)
+    c_lo = f_lo * ef_lo + (1.0 - f_lo) * i_grid
+    c_mid = f_mid * ef_mid + (1.0 - f_mid) * i_grid
+    c_hi = f_hi * ef_hi + (1.0 - f_hi) * i_grid
+    return (min(c_lo, c_mid, c_hi), c_mid, max(c_lo, c_mid, c_hi))
+
+
+def _expand(zones: list[str]) -> list[str]:
+    out: list[str] = []
+    for z in zones:
+        for x in (_DB["groups"][z[1:]] if z.startswith("@") else [z]):
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def _quant_from_tag(endpoint_tag: str | None) -> str | None:
+    if not endpoint_tag or "/" not in endpoint_tag:
+        return None
+    for seg in endpoint_tag.split("/")[1:]:
+        if seg.lower() in QUANT_TO_BITS:
+            return seg.lower()
+    return None
+
+
+def provider_zones(provider: str | None, endpoint_tag: str | None = None,
+                   data_region: str | None = None) -> tuple[list[str], str] | None:
+    """Candidate zones and confidence for a provider."""
+    e = PROVIDER_ZONES.get(provider or "")
+    if not e:
+        return None
+    tags = e.get("tags", {})
+    if endpoint_tag and "/" in endpoint_tag:
+        segs = [s.lower() for s in endpoint_tag.split("/")[1:]]
+        hits = [s for s in segs if s in tags]
+        if hits:
+            chosen = next((h for h in hits if h != "global"), hits[0])
+            raw_z = tags[chosen]
+            base_conf = "unknown" if raw_z == ["@GLOBAL"] else e["confidence"]
+            return _expand(raw_z), f"{base_conf} (endpoint tag {endpoint_tag})"
+    if data_region in e.get("data_region", {}):
+        raw_z = e["data_region"][data_region]
+        base_conf = "unknown" if raw_z == ["@GLOBAL"] else e["confidence"]
+        return _expand(raw_z), f"{base_conf} (data_region {data_region})"
+    raw_z = e["zones"]
+    base_conf = "unknown" if raw_z == ["@GLOBAL"] else e["confidence"]
+    return _expand(raw_z), base_conf
+
+
+def _http(url: str, headers: dict, body: dict | None = None, timeout=60) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers={**headers, "Content-Type": "application/json"},
+                                 method="POST" if body is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def grid_intensity(zone: str, at_iso: str | None = None) -> dict:
+    """gCO2e/kWh for a zone (or cloud region) at at_iso: live backends first, then sourced annual fallback."""
+    try:
+        resolved = grid.resolve_zone(zone)
+    except KeyError:
+        return {"zone": zone, "carbonIntensity": None, "basis": None,
+                "source": "unresolved-cloud-region", "datetime": None}
+    live = grid.intensity(resolved, at_iso)
+    if live:
+        return live
+    ann = ANNUAL_INTENSITY.get(resolved)
+    if ann:
+        return {"zone": resolved, "carbonIntensity": ann["intensity"], "basis": ann["basis"],
+                "source": f"fallback-{ann['source']}-{ann['year']}", "datetime": None}
+    return {"zone": resolved, "carbonIntensity": None, "basis": None,
+            "source": "fallback-missing", "datetime": None}
+
+
+# --- Hardware resolution & 5-tier empirical-to-parametric energy lookup ------
+def _hw_mult(gpu_family: str, is_moe: bool) -> tuple[float, float, float]:
+    spec = PROVIDER_HARDWARE.get("hardware", {}).get(gpu_family)
+    if not spec:
+        return (1.0, 1.0, 1.0)
+    arr = spec["mult_moe"] if is_moe else spec["mult_dense"]
+    return (float(arr[0]), float(arr[1]), float(arr[2]))
+
+
+def _weights_from_spec(spec: str | dict[str, float]) -> dict[str, float]:
+    if isinstance(spec, str):
+        return {spec.lower(): 1.0}
+    tot = sum(spec.values()) or 1.0
+    return {k.lower(): float(v) / tot for k, v in spec.items()}
+
+
+def resolve_hardware(provider: str | None, model: str, total_b: float, active_b: float,
+                     hardware: str | None = None) -> dict:
+    """Resolve target GPU family (or weighted fleet mix) and H100-relative multiplier band."""
+    is_moe = active_b < 0.99 * total_b
+    is_large_moe = is_moe and total_b >= 100.0
+    hw_specs = PROVIDER_HARDWARE.get("hardware", {})
+
+    if hardware:
+        g = hardware.lower().strip()
+        if g not in hw_specs:
+            raise ValueError(f"Unknown hardware {hardware!r}; expected one of {sorted(hw_specs)}")
+        mult = _hw_mult(g, is_moe)
+        return {
+            "hardware_class": g,
+            "weights": {g: 1.0},
+            "mult_band": mult,
+            "hardware_source": "user",
+            "is_non_gpu": False,
+        }
+
+    if provider in NON_GPU_PROVIDERS:
+        return {
+            "hardware_class": "non_gpu",
+            "weights": {"h100": 1.0},
+            "mult_band": (0.50, 1.00, 2.00),
+            "hardware_source": "non_gpu_h100_proxy",
+            "is_non_gpu": True,
+        }
+
+    # Evidenced (provider, model) override
+    for ov in PROVIDER_HARDWARE.get("provider_model_overrides", []):
+        if ov.get("provider") == provider and model in ov.get("models", []):
+            weights = _weights_from_spec(ov["hardware"])
+            return _pack_hw(weights, is_moe, "provider_model_override")
+
+    # Provider-class default
+    pdef = PROVIDER_HARDWARE.get("provider_defaults", {}).get(provider or "")
+    if pdef:
+        spec = pdef["large_moe"] if is_large_moe else pdef["dense_or_small"]
+        weights = _weights_from_spec(spec)
+        return _pack_hw(weights, is_moe, "provider_default")
+
+    # Dated global fallback blend
+    gf = PROVIDER_HARDWARE.get("global_fallback", {})
+    spec = (gf.get("large_moe") if is_large_moe else gf.get("dense_or_small")) or "h100"
+    as_of = gf.get("as_of", "2026-12-04")
+    weights = _weights_from_spec(spec)
+    return _pack_hw(weights, is_moe, f"global_blend_{as_of}")
+
+
+def _pack_hw(weights: dict[str, float], is_moe: bool, source: str) -> dict:
+    if len(weights) == 1:
+        g = next(iter(weights))
+        cls = g
+        mult = _hw_mult(g, is_moe)
+    else:
+        cls = "mix:" + "+".join(sorted(weights))
+        lo = sum(w * _hw_mult(g, is_moe)[0] for g, w in weights.items())
+        mid = sum(w * _hw_mult(g, is_moe)[1] for g, w in weights.items())
+        hi = sum(w * _hw_mult(g, is_moe)[2] for g, w in weights.items())
+        mult = (round(lo, 4), round(mid, 4), round(hi, 4))
+    return {
+        "hardware_class": cls,
+        "weights": weights,
+        "mult_band": mult,
+        "hardware_source": source,
+        "is_non_gpu": False,
+    }
+
+
+def _canonical_ix_model(model: str) -> str | None:
+    if model in INFERENCEX_POWER:
+        return model
+    target = INFERENCEX_ALIASES.get(model)
+    return target if target in INFERENCEX_POWER else None
+
+
+def _row_it_j(row: dict, target_tps: float | None = None) -> tuple[float, float, float, str, float | None]:
+    """Return (lo, mid, hi, basis_label, operating_tps) in IT J/out-tok (no PUE, no idle).
+
+    When the row includes a Pareto speed-vs-energy curve (curve_it / curve_gpu), evaluates mid
+    at target_tps (observed decode speed on a matched GPU) or at the curve's geometric-midpoint
+    interactivity instead of a batch-skewed raw median.
+    """
+    basis = row["basis"]
+    use_it = basis in {"both", "it_modeled"} and row.get("it_j_p50") is not None
+    curve = row.get("curve_it") if use_it else row.get("curve_gpu")
+    mult_mid = 1.0 if use_it else IT_TO_GPU_RATIO
+    p10 = float(row["it_j_p10"] if use_it else row["gpu_j_p10"]) * mult_mid
+    p50 = float(row["it_j_p50"] if use_it else row["gpu_j_p50"]) * mult_mid
+    p90 = float(row["it_j_p90"] if use_it else row["gpu_j_p90"]) * mult_mid
+    basis_label = basis if use_it else "gpu_measured_x1.40"
+
+    op_tps: float | None = None
+    mid = p50
+    if curve and len(curve) >= 2:
+        if target_tps is not None and target_tps > 0:
+            op_tps = max(float(curve[0][0]), min(float(curve[-1][0]), float(target_tps)))
+        else:
+            op_tps = math.sqrt(float(curve[0][0]) * float(curve[-1][0]))
+        mid = _interp_curve(curve, op_tps) * mult_mid
+        lo = min(p10, mid)
+        hi = max(p90, mid)
+    else:
+        lo = min(p10, mid)
+        hi = max(p90, mid)
+    return (lo, mid, hi, basis_label, round(op_tps, 1) if op_tps is not None else None)
+
+
+def _pick_ix_row(rows: list[dict], gpu_family: str | None, scenario: str,
+                 q_bits: int, strict_precision: bool) -> dict | None:
+    """Pick the best single-GPU InferenceX row matching gpu_family (if given), scenario, and precision."""
+    cands = rows
+    if gpu_family is not None:
+        cands = [r for r in cands if r["gpu_family"] == gpu_family]
+        if not cands:
+            return None
+    # Prefer requested scenario, else fall back to the other scenario
+    sc_cands = [r for r in cands if r["scenario"] == scenario]
+    cands = sc_cands or cands
+
+    # Precision matching
+    prec_match = [r for r in cands if QUANT_TO_BITS.get(r["precision"], 16) == q_bits]
+    if strict_precision:
+        if not prec_match:
+            return None
+        cands = prec_match
+    elif prec_match:
+        cands = prec_match
+
+    # Prefer rows with native IT-modeled data, then more sample points
+    def rank_key(r: dict):
+        has_it = 1 if r["basis"] in {"both", "it_modeled"} else 0
+        known_gpu = 1 if r["gpu_family"] in PROVIDER_HARDWARE.get("hardware", {}) else 0
+        return (known_gpu, has_it, r.get("n_points", 0))
+
+    return max(cands, key=rank_key)
+
+
+def _pred_duration_s(active_b: float, out_tokens: int, uncached_in_tokens: int,
+                     cached_in_tokens: int, quant_bits: int, l_star: float) -> float:
+    """Conservative EcoLogits + FLOP-based prefill request duration bound (seconds)."""
+    dec_s = max(0, out_tokens) * (6.78e-4 * active_b + 3.12e-4 * BATCH + 1.94e-2)
+    u = max(0, uncached_in_tokens)
+    c = max(0, cached_in_tokens)
+    ctx_pre_mult = (1.0 + (2.0 * c + u) / l_star) if (u > 0 and l_star > 0) else 1.0
+    # Conservative single-GPU H100 prefill time at 35% MFU (prevents clipping real long-prefill calls)
+    prec_scale = 1.0 if quant_bits >= 16 else 0.5
+    pre_s = u * ctx_pre_mult * (2.0 * active_b * 1e9 * prec_scale) / (PREFILL_MFU_BAND[2] * 989e12)
+    return dec_s + pre_s
+
+
+# ----------------------------------------------------------------------------
+@dataclass
+class Energy:
+    gpus: int
+    active_b: float
+    gen_time_s: float
+    gpu_wh: float
+    server_wh: float
+    embodied_g: float
+    quant_bits: int = QUANT_BITS
+    prefill_wh: float = 0.0
+    decode_wh: float = 0.0
+    batch: int = BATCH
+    idle_overhead: float = 1.0
+    cache_read_wh: float = 0.0
+    context_prefill_mult: float = 1.0
+    context_decode_mult: float = 1.0
+
+
+def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
+           quant_bits: int = QUANT_BITS, uncached_in_tokens: int = 0,
+           cached_in_tokens: int = 0, batch: int = BATCH,
+           prefill_mfu: float = PREFILL_MFU_BAND[1],
+           cache_read_fraction: float = CACHE_READ_FRACTION_BAND[1],
+           l_star: float = DEFAULT_L_STAR, l_kv: float = DEFAULT_L_KV,
+           idle_overhead: float = 1.0) -> Energy:
+    """H100 baseline energy: EcoLogits decode (KV-scaled) + FLOP quadratic prefill + cache read + host."""
+    u = max(0, uncached_in_tokens)
+    c = max(0, cached_in_tokens)
+    o = max(0, out_tokens)
+
+    # Context scaling multipliers
+    ctx_pre_mult = (1.0 + (2.0 * c + u) / l_star) if (u > 0 and l_star > 0) else 1.0
+    ctx_dec_mult = (1.0 + (c + u + 0.5 * o) / l_kv) if l_kv > 0 else 1.0
+
+    # GPU count from total weights (H100 80 GB baseline)
+    mem = MEM_OVERHEAD * total_b * quant_bits / 8
+    gpus = 2 ** math.ceil(math.log2(max(1, math.ceil(mem / GPU_MEM_GB))))
+
+    # Memory-bandwidth-bound decode (scales with gpus via EcoLogits fit)
+    f_e = ALPHA * math.exp(BETA * batch) * active_b + GAMMA          # Wh/decode-token/GPU
+    e_decode_total = gpus * o * f_e * ctx_dec_mult
+
+    # Compute-bound FLOP prefill + cache read (invariant to GPU count)
+    prec_scale = 1.0 if quant_bits >= 16 else 0.5
+    mfu_scale = PREFILL_MFU_BAND[1] / max(prefill_mfu, 1e-6)
+    e_lin = PREFILL_WH_PER_B_ACTIVE_BF16 * active_b * prec_scale * mfu_scale
+    e_pre_compute = e_lin * u * ctx_pre_mult
+    e_cache_read = e_lin * cache_read_fraction * c
+    e_prefill_total = e_pre_compute + e_cache_read
+
+    e_gpu_total = e_decode_total + e_prefill_total
+    e_rest = (gen_time_s / 3600) * SERVER_NON_GPU_W * (gpus / 8) / batch
+    e_server = (e_rest + e_gpu_total) * idle_overhead
+    embodied_kg = (gpus / 8) * SERVER_EMBODIED_KG + gpus * GPU_EMBODIED_KG
+    emb_g = gen_time_s / (batch * LIFETIME_S) * embodied_kg * 1000
+    return Energy(
+        gpus, active_b, gen_time_s, e_gpu_total, e_server, emb_g, quant_bits,
+        prefill_wh=e_prefill_total, decode_wh=e_decode_total, batch=batch,
+        idle_overhead=idle_overhead, cache_read_wh=e_cache_read,
+        context_prefill_mult=ctx_pre_mult, context_decode_mult=ctx_dec_mult,
+    )
+
+
+def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
+                            req_tot_b: float, req_act_b: float,
+                            l_star: float, l_kv: float,
+                            t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
+                            scale_mid: float,
+                            target_tps: float | None = None) -> tuple[float, float, float, float, str, float | None]:
+    """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O) request.
+
+    Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, operating_tps) in Wh (no idle/PUE).
+    """
+    u_ref, o_ref = (1000, 1000) if row["scenario"] == "1k/1k" else (8000, 1000)
+    row_q_bits = QUANT_TO_BITS.get(row["precision"], 8)
+    ref_gen_s = _pred_duration_s(ref_act_b, o_ref, u_ref, 0, row_q_bits, l_star)
+
+    e_ref = energy(ref_tot_b, ref_act_b, o_ref, ref_gen_s, quant_bits=row_q_bits,
+                   uncached_in_tokens=u_ref, cached_in_tokens=0, batch=BATCH,
+                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+    e_act = energy(req_tot_b, req_act_b, t_out, gen_s, quant_bits=row_q_bits,
+                   uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached, batch=BATCH,
+                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+    transfer = (e_act.server_wh / e_ref.server_wh) if e_ref.server_wh > 0 else (max(t_out, 1) / o_ref)
+
+    j_lo, j_mid, j_hi, basis_label, op_tps = _row_it_j(row, target_tps=target_tps)
+    act_lo = (j_lo * o_ref / 3600.0) * transfer * scale_mid
+    act_mid = (j_mid * o_ref / 3600.0) * transfer * scale_mid
+    act_hi = (j_hi * o_ref / 3600.0) * transfer * scale_mid
+    prefill_share = (e_act.prefill_wh / e_act.server_wh) if e_act.server_wh > 0 else 0.0
+    return act_lo, act_mid, act_hi, act_mid * prefill_share, basis_label, op_tps
+
+
+def estimate_it_energy(model: str, provider: str | None, total_b: float, active_b: float,
+                       t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
+                       q_bits: int, quant_source: str, widen_quant: bool,
+                       *, user_sized: bool = False, hardware: str | None = None,
+                       apply_idle: bool = True, observed_tps: float | None = None,
+                       is_unlisted_model: bool = False) -> dict:
+    """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty."""
+    l_star, l_kv = model_context_profile(model, total_b, active_b)
+    hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware)
+    is_moe = active_b < 0.99 * total_b
+    hw_lo, hw_mid, hw_hi = hw["mult_band"]
+    weights = hw["weights"]
+
+    # Always compute H100 parametric baseline (gives embodied carbon, context multipliers, and Tier 4/5 fallback)
+    e_lo_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
+                       uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
+                       batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[0],
+                       cache_read_fraction=CACHE_READ_FRACTION_BAND[0],
+                       l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+    e_mid_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
+                        uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
+                        batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[1],
+                        cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
+                        l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+    e_hi_b8_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
+                          uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
+                          batch=BATCH_LOW_CONCURRENCY, prefill_mfu=PREFILL_MFU_BAND[2],
+                          cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
+                          l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+    e_hi_16b_h100 = (
+        energy(total_b, active_b, t_out, gen_s, quant_bits=QUANT_BITS,
+               uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
+               batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[2],
+               cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
+               l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+        if widen_quant else None
+    )
+    emb_lo = e_lo_h100.embodied_g
+    emb_mid = e_mid_h100.embodied_g
+    emb_hi = max(e_hi_b8_h100.embodied_g, e_hi_16b_h100.embodied_g if e_hi_16b_h100 else 0.0)
+
+    target_scenario = "1k/1k" if (t_in_uncached + t_cached) < 4000 else "8k/1k"
+    strict_prec = quant_source in {"user", "openrouter", "endpoint_tag"}
+
+    tier = 5 if hw["is_non_gpu"] else 4
+    energy_source = "tier5_parametric_h100_fallback" if hw["is_non_gpu"] else "tier4_parametric_hw"
+    energy_basis = "parametric_it"
+    matched_row: dict | None = None
+    operating_tps: float | None = None
+    act_lo = act_mid = act_hi = prefill_act_mid = 0.0
+    rss_factors: list[tuple[float, float, float]] = []
+
+    # --- Tier 1 & Tier 2: same-model empirical InferenceX lookup ------------
+    canon = _canonical_ix_model(model)
+    if canon and not hw["is_non_gpu"]:
+        ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
+        ix_entry = INFERENCEX_POWER[canon]
+        rows = ix_entry.get("rows", [])
+        exact_hits: dict[str, dict] = {}
+        for g in weights:
+            hit = _pick_ix_row(rows, g, target_scenario, q_bits, strict_prec)
+            if hit:
+                exact_hits[g] = hit
+
+        if len(exact_hits) == len(weights):
+            tier = 1
+            energy_source = "tier1_empirical_exact"
+            bases = set()
+            # Map observed decode speed onto the GPU's Pareto curve only when GPU family is exact (Tier 1)
+            tps_arg = observed_tps if (observed_tps and len(weights) == 1) else None
+            for g, w in weights.items():
+                r = exact_hits[g]
+                lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
+                    r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
+                    t_out, t_in_uncached, t_cached, gen_s, 1.0, target_tps=tps_arg,
+                )
+                act_lo += w * lo_g
+                act_mid += w * mid_g
+                act_hi += w * hi_g
+                prefill_act_mid += w * pre_g
+                bases.add(b_g)
+                if operating_tps is None and op_tps is not None:
+                    operating_tps = op_tps
+            energy_basis = next(iter(bases)) if len(bases) == 1 else "mixed_it_and_gpu_x1.40"
+            top_g = max(weights, key=lambda k: weights[k])
+            matched_row = {**exact_hits[top_g], "ix_model": ix_entry["ix_model"]}
+            rss_factors.append((act_lo, act_mid, act_hi))
+            if any("gpu_measured" in b for b in bases):
+                rss_factors.append(IT_TO_GPU_RATIO_BAND)
+        else:
+            src_row = _pick_ix_row(rows, None, target_scenario, q_bits, strict_prec)
+            if not src_row and strict_prec:
+                src_row = _pick_ix_row(rows, None, target_scenario, q_bits, False)
+            if src_row and src_row["gpu_family"] in PROVIDER_HARDWARE.get("hardware", {}):
+                tier = 2
+                energy_source = "tier2_empirical_scaled"
+                src_m_lo, src_m_mid, src_m_hi = _hw_mult(src_row["gpu_family"], is_moe)
+                r_mid = hw_mid / src_m_mid
+                act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
+                    src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
+                    t_out, t_in_uncached, t_cached, gen_s, r_mid, target_tps=None,
+                )
+                matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
+                # Combine operating-point spread, target HW band, and source HW band via RSS (no worst-corner stacking)
+                rss_factors.append((act_lo, act_mid, act_hi))
+                rss_factors.append((hw_lo, hw_mid, hw_hi))
+                rss_factors.append((src_m_lo, src_m_mid, src_m_hi))
+                if "gpu_measured" in energy_basis:
+                    rss_factors.append(IT_TO_GPU_RATIO_BAND)
+
+    # --- Tier 3: same-architecture MoE interpolation from InferenceX --------
+    if tier >= 4 and not user_sized and not hw["is_non_gpu"] and is_moe:
+        arch = model_arch(model, total_b, active_b)
+        arch_anchors = []
+        for anc_m, anc_entry in INFERENCEX_POWER.items():
+            if anc_m not in MODELS:
+                continue
+            a_tot, a_act = MODELS[anc_m]
+            if model_arch(anc_m, a_tot, a_act) != arch:
+                continue
+            anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False)
+            if not anc_row:
+                anc_row = _pick_ix_row(anc_entry.get("rows", []), None, target_scenario, q_bits, False)
+            if anc_row and anc_row["gpu_family"] in PROVIDER_HARDWARE.get("hardware", {}):
+                dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
+                arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
+        if arch_anchors:
+            arch_anchors.sort(key=lambda x: x[0])
+            _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
+            tier = 3
+            energy_source = "tier3_arch_interpolated"
+            param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
+            src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True)
+            scale_mid = param_scale * (hw_mid / src_m_mid)
+            act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
+                anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
+                t_out, t_in_uncached, t_cached, gen_s, scale_mid, target_tps=None,
+            )
+            matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
+            rss_factors.append((act_lo, act_mid, act_hi))
+            rss_factors.append((0.75, 1.00, 1.35))  # cross-model interpolation uncertainty
+            rss_factors.append((hw_lo, hw_mid, hw_hi))
+            if "gpu_measured" in energy_basis:
+                rss_factors.append(IT_TO_GPU_RATIO_BAND)
+
+    # --- Tier 4 & Tier 5: parametric EcoLogits + FLOP prefill ---------------
+    idle_mid = IDLE_OVERHEAD_MID if apply_idle else 1.0
+    if tier >= 4:
+        active_mid = e_mid_h100.server_wh * hw_mid
+        it_mid = active_mid * idle_mid
+        prefill_it_mid = e_mid_h100.prefill_wh * hw_mid * idle_mid
+        # Parametric operational spread (batch/MFU/quant) + hardware multiplier + idle + unlisted size via log-RSS
+        param_hi = max(e_hi_b8_h100.server_wh, e_hi_16b_h100.server_wh if e_hi_16b_h100 else 0.0)
+        rss_factors.append((e_lo_h100.server_wh, e_mid_h100.server_wh, param_hi))
+        rss_factors.append((hw_lo, hw_mid, hw_hi))
+        if apply_idle:
+            rss_factors.append((IDLE_OVERHEAD_LOW, IDLE_OVERHEAD_MID, IDLE_OVERHEAD_HIGH_B64))
+        if is_unlisted_model:
+            rss_factors.append((0.65, 1.00, 1.55))
+        it_lo, it_hi = _combine_log_rss(it_mid, rss_factors)
+    else:
+        it_mid = act_mid * idle_mid
+        prefill_it_mid = prefill_act_mid * idle_mid
+        if apply_idle:
+            rss_factors.append((IDLE_OVERHEAD_LOW, IDLE_OVERHEAD_MID, IDLE_OVERHEAD_HIGH_B64))
+        if widen_quant:
+            # Unreported serving precision on native <16-bit model widens high toward 16-bit via RSS
+            rss_factors.append((1.0, 1.0, 1.8 if q_bits >= 8 else 2.5))
+        if is_unlisted_model:
+            rss_factors.append((0.65, 1.00, 1.55))
+        it_lo, it_hi = _combine_log_rss(it_mid, rss_factors)
+
+    it_lo = min(it_lo, it_mid)
+    it_hi = max(it_hi, it_mid)
+
+    return {
+        "it_wh_low": it_lo,
+        "it_wh_mid": it_mid,
+        "it_wh_high": it_hi,
+        "prefill_it_wh": prefill_it_mid,
+        "embodied_g_low": emb_lo,
+        "embodied_g_mid": emb_mid,
+        "embodied_g_high": emb_hi,
+        "energy_tier": tier,
+        "energy_source": energy_source,
+        "energy_basis": energy_basis,
+        "hardware_class": hw["hardware_class"],
+        "hardware_source": hw["hardware_source"],
+        "hardware_multiplier": hw_mid,
+        "hardware_mult_band": hw["mult_band"],
+        "inferencex_row": matched_row,
+        "inferencex_run_id": matched_row.get("run_id") if matched_row else None,
+        "inferencex_scenario": matched_row.get("scenario") if matched_row else None,
+        "operating_tps": operating_tps,
+        "context_prefill_mult": round(e_mid_h100.context_prefill_mult, 3),
+        "context_decode_mult": round(e_mid_h100.context_decode_mult, 3),
+    }
+
+
+@dataclass
+class Footprint:
+    model: str
+    provider: str | None
+    tokens_in: int
+    tokens_out: int
+    energy_wh: float                      # central meter Wh (1.11x idle, mid PUE)
+    zones: list[dict] = field(default_factory=list)
+    usage_g_low: float = 0.0              # cleanest zone, low energy band
+    usage_g_high: float = 0.0             # dirtiest zone, high energy band
+    usage_g_mid: float = 0.0
+    embodied_g: float = 0.0
+    g_per_out_token_mid: float = 0.0
+    g_per_out_token_low: float = 0.0
+    g_per_out_token_high: float = 0.0
+    location_confidence: str = "unknown"
+    notes: list[str] = field(default_factory=list)
+    tokens_in_uncached: int = 0
+    tokens_in_cached: int = 0
+    tokens_in_cache_write: int = 0
+    pue: float = DEFAULT_PUE
+    energy_wh_low: float = 0.0            # busy saturated, 1.00x idle, low PUE
+    energy_wh_high: float = 0.0           # high concurrency/idle/quant candidate, high PUE
+    prefill_wh: float = 0.0               # meter-level prefill+cache-read share (incl. mid PUE & idle)
+    inferencex_benchmark: dict | None = None
+    pue_band: tuple[float, float, float] = DEFAULT_PUE_BAND
+    idle_overhead: float = IDLE_OVERHEAD_MID
+    provenance: dict = field(default_factory=dict)
+
+    def summary(self) -> str:
+        z = ", ".join(f"{x['zone']}={x['carbonIntensity']:.0f} ({x['source'].split()[0]})" for x in self.zones
+                      if x['carbonIntensity'] is not None)
+        cache_s = f" ({self.tokens_in_cached} cached)" if self.tokens_in_cached else ""
+        pue_s = (f"PUE {self.pue:.2f}" if self.pue_band[0] == self.pue_band[2]
+                 else f"PUE {self.pue_band[0]:.2f}–{self.pue_band[2]:.2f} (mid {self.pue:.2f})")
+        e_rng = (f" (band {self.energy_wh_low*1000:.2f}–{self.energy_wh_high*1000:.2f} mWh, {pue_s})"
+                 if self.energy_wh_high > self.energy_wh_low else f" ({pue_s})")
+        ix_line = ""
+        if self.inferencex_benchmark:
+            ix = self.inferencex_benchmark
+            p10, p_op, p90, b_lbl, op_tps = _row_it_j(ix, target_tps=self.provenance.get("operating_tps"))
+            tps_s = f" @{op_tps:.0f} tok/s" if op_tps else ""
+            ix_line = (f"\n  PowerX empirical ({ix['ix_model']}, {ix['gpu_family']} {ix['precision']}, "
+                       f"{ix['scenario']}, {b_lbl}): "
+                       f"{p10:.2f}–{p90:.2f} J/out-tok (op {p_op:.2f}{tps_s}, n={ix['n_points']})")
+        est_tag = " [estimated size]" if self.provenance.get("model_size_source") == "user_estimated" else ""
+        prov_line = ""
+        if self.provenance:
+            pr = self.provenance
+            pct = round(pr.get("grid_live_share", 0.0) * 100)
+            q_bits = pr.get("quant_bits", QUANT_BITS)
+            q_tag = f"{q_bits}b→16b high" if pr.get("quant_widened_to_16bit") else f"{q_bits}b"
+            hw_s = f"{pr.get('hardware_class', '?')} ({pr.get('hardware_source', '?')})"
+            ix_ref = " +PowerX ref" if pr.get("has_empirical_benchmark") else ""
+            prov_line = (f"\n  provenance: grid {pr.get('grid_live_zones', 0)}/{pr.get('grid_total_zones', 0)} "
+                         f"live ({pct}%), PUE {pr.get('pue_source')}, quant {pr.get('quant_source')} ({q_tag}), "
+                         f"hw {hw_s}, energy T{pr.get('energy_tier', '?')}:{pr.get('energy_source')}{ix_ref}")
+        return (f"{self.model}{est_tag} via {self.provider}: {self.tokens_out} out / {self.tokens_in} in{cache_s} tokens\n"
+                f"  energy {self.energy_wh*1000:.2f} mWh{e_rng}  |  grid gCO2e/kWh: {z}\n"
+                f"  usage {self.usage_g_low*1000:.3f}–{self.usage_g_high*1000:.3f} mg (mid {self.usage_g_mid*1000:.3f})"
+                f"  + embodied {self.embodied_g*1000:.3f} mg\n"
+                f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
+                f" (mid {self.g_per_out_token_mid*1e6:.2f})  [location: {self.location_confidence}]"
+                f"{prov_line}{ix_line}"
+                + "".join(f"\n  note: {n}" for n in self.notes))
+
+
+def footprint(gen: dict, total_b: float | None = None, active_b: float | None = None,
+              zones: list[str] | None = None, pue: float | None = None,
+              endpoint_tag: str | None = None, quantization: str | None = None,
+              usage: dict | None = None, hardware: str | None = None) -> Footprint:
+    """Build a footprint from an OpenRouter /generation record."""
+    model = gen["model"]
+    provider = gen.get("provider_name")
+    notes = []
+    is_unlisted_model = model not in MODELS
+    user_sized = (total_b is not None) or (active_b is not None)
+    model_size_source = "user_estimated" if is_unlisted_model else ("user_override" if user_sized else "published")
+    if total_b is None:
+        if is_unlisted_model:
+            raise ValueError(f"No parameter count for {model!r}; pass total_b= and active_b=.")
+        total_b, default_active = MODELS[model]
+        active_b = active_b or default_active
+    active_b = active_b or total_b
+    t_in = gen.get("native_tokens_prompt") or gen.get("tokens_prompt") or 0
+    t_out = gen.get("native_tokens_completion") or gen.get("tokens_completion") or 0
+    p_det = (usage or {}).get("prompt_tokens_details") or {}
+    t_cached = gen.get("native_tokens_cached")
+    if t_cached is None:
+        t_cached = p_det.get("cached_tokens") or 0
+    t_cache_write = p_det.get("cache_write_tokens") or 0
+    t_in_uncached = max(0, t_in - t_cached)
+
+    # Quantization: explicit > generation record > endpoint tag > model native default > 16-bit default.
+    gen_q = gen.get("quantization")
+    if gen_q and str(gen_q).lower() == "unknown":
+        gen_q = None
+    tag_q = _quant_from_tag(endpoint_tag)
+    nat_q = MODEL_NATIVE_QUANT.get(model)
+    if quantization:
+        q_str, quant_source = quantization, "user"
+    elif gen_q:
+        q_str, quant_source = str(gen_q), "openrouter"
+    elif tag_q:
+        q_str, quant_source = tag_q, "endpoint_tag"
+    elif nat_q:
+        q_str, quant_source = nat_q, "model_native"
+    else:
+        q_str, quant_source = None, "default_16bit"
+    q_bits = QUANT_TO_BITS.get((q_str or "").lower(), QUANT_BITS)
+    widen_quant = quant_source == "model_native" and q_bits < QUANT_BITS
+    if widen_quant:
+        notes.append(f"serving precision unreported; low/mid sized for native {q_str.upper()} ({q_bits}-bit), high allows 16-bit sizing")
+    elif q_bits != QUANT_BITS:
+        notes.append(f"GPU count sized for reported {q_str.upper()} ({q_bits}-bit) weights ({quant_source})")
+
+    # Empirical OpenRouter probes:
+    # - streamed=False: `latency == generation_time == total server ms` (never sum).
+    # - streamed=True:  `latency` is TTFT and `generation_time` is decode duration (sum them).
+    l_star, _ = model_context_profile(model, total_b, active_b)
+    lat_ms = gen.get("latency") or 0
+    gen_ms = gen.get("generation_time") or 0
+    decode_s = (gen_ms / 1000.0) if (gen.get("streamed") is True and gen_ms > 0) else (
+        max(gen_ms, lat_ms) / 1000.0 if (gen_ms or lat_ms) else 0.0
+    )
+    if gen.get("streamed") is True and lat_ms and gen_ms:
+        gen_s = (lat_ms + gen_ms) / 1000
+    else:
+        gen_s = max(gen_ms, lat_ms) / 1000 if (gen_ms or lat_ms) else 0
+    pred_s = _pred_duration_s(active_b, t_out, t_in_uncached, t_cached, q_bits, l_star)
+    obs_tps: float | None = None
+    if not gen_s:
+        gen_s = pred_s
+        notes.append("no generation_time from OpenRouter; used EcoLogits fallback fit")
+    elif pred_s > 0 and gen_s > pred_s:
+        notes.append(f"measured duration ({gen_s:.2f} s) capped at EcoLogits bound ({pred_s:.2f} s) to exclude queue stall")
+        gen_s = pred_s
+    elif t_out >= 16 and decode_s > 0:
+        obs_tps = t_out / decode_s
+    if gen.get("native_tokens_reasoning"):
+        notes.append(f"{gen['native_tokens_reasoning']} reasoning tokens reported (verified included in native_tokens_completion)")
+
+    if pue is not None:
+        pue_band, pue_source = (float(pue), float(pue), float(pue)), "user"
+    else:
+        pue_band, pue_source = provider_pue_band(provider)
+    pue_lo, used_pue, pue_hi = pue_band
+
+    est = estimate_it_energy(
+        model, provider, total_b, active_b, t_out, t_in_uncached, t_cached, gen_s,
+        q_bits, quant_source, widen_quant, user_sized=user_sized, hardware=hardware,
+        observed_tps=obs_tps, is_unlisted_model=is_unlisted_model,
+    )
+
+    # Combine IT energy band and PUE band in log space via root-sum-square (prevents worst-corner stacking)
+    e_req = used_pue * est["it_wh_mid"]
+    e_req_low, e_req_high = _combine_log_rss(e_req, [
+        (est["it_wh_low"], est["it_wh_mid"], est["it_wh_high"]),
+        (pue_lo, used_pue, pue_hi),
+    ])
+
+    if zones:
+        conf = "user-specified"
+    elif (hit := provider_zones(provider, endpoint_tag, gen.get("data_region"))):
+        zones, conf = hit
+        conf = f"provider table: {conf}"
+    else:
+        zones, conf = DEFAULT_CANDIDATES, "unknown – range over default candidates"
+    at = gen.get("created_at")
+    grid_vals = [grid_intensity(z, at) for z in zones]
+    valid_grid = [g for g in grid_vals if g["carbonIntensity"] is not None]
+    missing = [g["zone"] for g in grid_vals if g["carbonIntensity"] is None]
+    if missing:
+        notes.append(f"no data for {', '.join(missing)} (add an EIA/ENTSO-E key or cache data_centers.json); excluded from range")
+    if not valid_grid:
+        raise RuntimeError("No grid intensity available for any candidate zone.")
+
+    # Zone-scoped behind-the-meter gas blend (deduplicate resolved grid zones so e.g. eastus+eastus2 don't double-weight PJM)
+    btm_spec = provider_btm_spec(provider)
+    btm_zones_set = set((btm_spec or {}).get("zones") or [])
+    blended_lows: list[float] = []
+    blended_mids: list[float] = []
+    blended_highs: list[float] = []
+    btm_applied_zones: list[str] = []
+    seen_resolved: set[str] = set()
+    for g in valid_grid:
+        if g["zone"] in seen_resolved:
+            continue
+        seen_resolved.add(g["zone"])
+        z_lo, z_mid, z_hi = blend_zone_intensity(g, btm_spec)
+        blended_lows.append(z_lo)
+        blended_mids.append(z_mid)
+        blended_highs.append(z_hi)
+        if g["zone"] in btm_zones_set:
+            btm_applied_zones.append(g["zone"])
+
+    live_n = sum(1 for g in valid_grid if not g["source"].startswith("fallback"))
+    if live_n < len(valid_grid):
+        notes.append("some zones use annual-average fallback (data/annual_intensity.json), not live data")
+    bases = {("direct" if "direct" in (g.get("basis") or "") or "NESO" in (g.get("basis") or "")
+              else "lifecycle")
+             for g in valid_grid if g.get("basis")}
+    if len(bases) > 1:
+        notes.append("candidate zones mix lifecycle and direct/operational emission factors")
+    lags = [g["lag_minutes"] for g in valid_grid if g.get("lag_minutes") is not None]
+    if lags and max(lags) > 90:
+        notes.append(f"freshest grid data is up to {max(lags)} min older than the request")
+
+    i_lo = min(blended_lows)
+    i_mid = statistics.median(blended_mids)
+    i_hi = max(blended_highs)
+    mid = i_mid * e_req / 1000
+    # Combine meter-energy band and grid-intensity band in log space (reduces to exact single factor when 1 zone)
+    lo, hi = _combine_log_rss(mid, [
+        (e_req_low, e_req, e_req_high),
+        (i_lo, i_mid, i_hi),
+    ])
+    denom = max(t_out, 1)
+
+    if is_unlisted_model:
+        notes.append("closed/unlisted model: parameter counts are user-estimated (widened ±50% size band via log-RSS)")
+    if btm_applied_zones:
+        f_lo, f_hi = btm_spec["f_btm"]
+        notes.append(
+            f"{provider} has reported behind-the-meter gas generation ({btm_spec.get('fuel', 'gas')}); "
+            f"blended {int(f_lo*100)}–{int(f_hi*100)}% BTM intensity on {', '.join(sorted(set(btm_applied_zones)))}"
+        )
+    elif provider_btm(provider):
+        notes.append(f"{provider} has reported behind-the-meter gas generation on some sites (none of the selected candidate zones affected)")
+    if provider in NON_GPU_PROVIDERS:
+        notes.append(f"{provider} runs {NON_GPU_PROVIDERS[provider]}; GPU energy curves do not apply (widened H100 proxy)")
+    if active_b > 200 and est["energy_tier"] >= 4:
+        notes.append("active params >200B: outside EcoLogits fit range")
+    if t_cached:
+        notes.append(f"{t_cached}/{t_in} input tokens served from cache (KV read + cross-attention only; excluded from linear prefill)")
+    if est["context_prefill_mult"] > 1.25 or est["context_decode_mult"] > 1.25:
+        notes.append(
+            f"long-context scaling applied: prefill {est['context_prefill_mult']:.2f}x (quadratic attention), "
+            f"decode {est['context_decode_mult']:.2f}x (KV-cache footprint)"
+        )
+    notes.append(
+        f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized server embodied "
+        f"(excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
+    )
+
+    p_entry = PROVIDER_ZONES.get(provider or "") or {}
+    provenance = {
+        "grid_live_zones": live_n,
+        "grid_total_zones": len(valid_grid),
+        "grid_live_share": round(live_n / len(valid_grid), 3),
+        "pue_source": pue_source,
+        "pue_class": p_entry.get("pue_class"),
+        "quant_source": quant_source,
+        "quant_bits": q_bits,
+        "quant_widened_to_16bit": widen_quant,
+        "energy_tier": est["energy_tier"],
+        "energy_source": est["energy_source"],
+        "energy_basis": est["energy_basis"],
+        "hardware_class": est["hardware_class"],
+        "hardware_source": est["hardware_source"],
+        "hardware_multiplier": est["hardware_multiplier"],
+        "inferencex_run_id": est["inferencex_run_id"],
+        "inferencex_scenario": est["inferencex_scenario"],
+        "operating_tps": est["operating_tps"],
+        "model_size_source": model_size_source,
+        "context_prefill_mult": est["context_prefill_mult"],
+        "context_decode_mult": est["context_decode_mult"],
+        "uncertainty_method": "log_rss",
+        "btm_blended": bool(btm_applied_zones),
+        "has_empirical_benchmark": est["inferencex_row"] is not None,
+        "lca_scope": "inference_operational_and_server_embodied",
+    }
+
+    return Footprint(
+        model, provider, t_in, t_out, e_req, grid_vals, lo, hi, mid, est["embodied_g_mid"],
+        (mid + est["embodied_g_mid"]) / denom,
+        (lo + est["embodied_g_low"]) / denom,
+        (hi + est["embodied_g_high"]) / denom,
+        conf, notes,
+        tokens_in_uncached=t_in_uncached,
+        tokens_in_cached=t_cached,
+        tokens_in_cache_write=t_cache_write,
+        pue=used_pue,
+        energy_wh_low=e_req_low,
+        energy_wh_high=e_req_high,
+        prefill_wh=used_pue * est["prefill_it_wh"],
+        inferencex_benchmark=est["inferencex_row"],
+        pue_band=pue_band,
+        idle_overhead=IDLE_OVERHEAD_MID,
+        provenance=provenance,
+    )
+
+
+def _pinned_tag(provider_pref: dict | None) -> str | None:
+    """Return the single pinned '{slug}/{qualifier}' tag from an OpenRouter provider preference, if any."""
+    if not provider_pref:
+        return None
+    only = provider_pref.get("only") or []
+    if len(only) == 1 and "/" in only[0]:
+        return only[0]
+    order = provider_pref.get("order") or []
+    if len(order) == 1 and provider_pref.get("allow_fallbacks") is False and "/" in order[0]:
+        return order[0]
+    return None
+
+
+# ----------------------------------------------------------------------------
+class CarbonOpenRouter:
+    """Drop-in-ish wrapper: chat() returns (response, Footprint)."""
+
+    def __init__(self, api_key: str | None = None, pue: float | None = None):
+        self.key = api_key or secret("openrouter-api-key", "OPENROUTER_API_KEY")
+        if not self.key:
+            raise RuntimeError("No OpenRouter key in keychain (openrouter-api-key) or OPENROUTER_API_KEY")
+        self.pue = pue
+
+    def _h(self):
+        return {"Authorization": f"Bearer {self.key}"}
+
+    def generation(self, gen_id: str, retries: int = 20) -> dict:
+        # Stats land a moment after the response; poll briefly.
+        for i in range(retries):
+            try:
+                return _http(f"{OPENROUTER}/generation?id={gen_id}", self._h())["data"]
+            except urllib.error.HTTPError as e:
+                if e.code != 404 or i == retries - 1:
+                    raise
+                time.sleep(min(0.5 * (i + 1), 3))
+
+    def chat(self, model: str, messages: list[dict], zones: list[str] | None = None,
+             total_b: float | None = None, active_b: float | None = None,
+             quantization: str | None = None, hardware: str | None = None, **kw):
+        resp = _http(f"{OPENROUTER}/chat/completions", self._h(), {"model": model, "messages": messages, **kw})
+        gen = self.generation(resp["id"])
+        tag = _pinned_tag(kw.get("provider"))
+        return resp, footprint(gen, total_b, active_b, zones, self.pue,
+                               endpoint_tag=tag, quantization=quantization,
+                               usage=resp.get("usage"), hardware=hardware)
+
+
+if __name__ == "__main__":
+    import argparse
+    p = argparse.ArgumentParser(description="Carbon per token for one OpenRouter call")
+    p.add_argument("prompt")
+    p.add_argument("--model", default="meta-llama/llama-3.1-8b-instruct")
+    p.add_argument("--zones", help="comma-separated Electricity Maps zones, e.g. SE-SE3,FR")
+    p.add_argument("--max-tokens", type=int, default=200)
+    p.add_argument("--quantization", help="override weight precision, e.g. fp8, fp4, bf16")
+    p.add_argument("--hardware", help="override GPU hardware family, e.g. h100, h200, b200, gb200, mi355x")
+    p.add_argument("--provider", help="pin a single OpenRouter provider/region tag, e.g. amazon-bedrock/eu-west-1")
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    kw = {"max_tokens": a.max_tokens}
+    if a.provider:
+        kw["provider"] = {"only": [a.provider], "allow_fallbacks": False}
+    resp, fp = CarbonOpenRouter().chat(a.model, [{"role": "user", "content": a.prompt}],
+                                       zones=a.zones.split(",") if a.zones else None,
+                                       quantization=a.quantization, hardware=a.hardware, **kw)
+    if a.json:
+        print(json.dumps(asdict(fp), indent=2))
+    else:
+        print(resp["choices"][0]["message"]["content"].strip(), "\n", file=sys.stderr)
+        print(fp.summary())

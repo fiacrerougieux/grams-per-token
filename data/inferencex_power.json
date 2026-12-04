@@ -1,0 +1,3121 @@
+{
+  "_meta": {
+    "checked": "2026-12-04",
+    "source": "SemiAnalysis InferenceX public API (https://inferencex.semianalysis.com/api/v1/views/inference)",
+    "license": "Apache-2.0 (SemiAnalysis InferenceX benchmark data)",
+    "description": "Single-GPU-family, single-precision empirical energy per output token (J/out-tok, excl. PUE) across 1k/1k and 8k/1k scenarios from InferenceX sweeps (p10 = high-batch efficient frontier, p50 = median concurrency config, p90 = low-batch high-interactivity).",
+    "it_to_gpu_default_ratio": 1.4,
+    "caveat": "No cross-GPU pooling. Where only gpu_measured is available (no IT-modeled node power), callers normalize to whole-node IT energy via it_to_gpu_default_ratio (1.40x, band 1.30-1.50x)."
+  },
+  "aliases": {
+    "deepseek/deepseek-r1-0528": "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat": "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat-v3": "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat-v3-0324": "deepseek/deepseek-r1",
+    "deepseek/deepseek-v3.1": "deepseek/deepseek-r1"
+  },
+  "models": {
+    "deepseek/deepseek-r1": {
+      "ix_model": "DeepSeek-R1-0528",
+      "rows": [
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 18,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 95.41,
+          "run_id": "28536745888",
+          "date": "2026-07-02",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.5785,
+          "gpu_j_p50": 2.2264,
+          "gpu_j_p90": 7.5596,
+          "curve_gpu": [
+            [
+              37.13,
+              0.4228
+            ],
+            [
+              52.89,
+              0.6023
+            ],
+            [
+              67.6,
+              0.9
+            ],
+            [
+              84.85,
+              1.3325
+            ],
+            [
+              141.01,
+              2.8347
+            ],
+            [
+              180.25,
+              4.073
+            ],
+            [
+              231.96,
+              5.6383
+            ],
+            [
+              269.52,
+              7.9014
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 10,
+          "frameworks": [
+            "mi355x_sglang"
+          ],
+          "interactivity_tok_s_p50": 79.45,
+          "run_id": "27213443242",
+          "date": "2026-06-11",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.7463,
+          "gpu_j_p50": 3.226,
+          "gpu_j_p90": 6.6756,
+          "curve_gpu": [
+            [
+              38.25,
+              1.389
+            ],
+            [
+              51.93,
+              1.7859
+            ],
+            [
+              68.54,
+              2.6074
+            ],
+            [
+              70.07,
+              2.8134
+            ],
+            [
+              88.83,
+              3.6387
+            ],
+            [
+              89.41,
+              4.0298
+            ],
+            [
+              103.65,
+              6.3533
+            ],
+            [
+              116.15,
+              9.5762
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 13,
+          "frameworks": [
+            "mi355x_atom_mtp",
+            "mi355x_sglang"
+          ],
+          "interactivity_tok_s_p50": 75.44,
+          "run_id": "26829715287",
+          "date": "2026-06-02",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 1.3608,
+          "gpu_j_p50": 3.8549,
+          "gpu_j_p90": 9.6851,
+          "curve_gpu": [
+            [
+              28.24,
+              0.9568
+            ],
+            [
+              40.42,
+              1.2508
+            ],
+            [
+              54.52,
+              1.8006
+            ],
+            [
+              81.63,
+              2.5697
+            ],
+            [
+              102.33,
+              3.8549
+            ],
+            [
+              124.31,
+              5.7128
+            ],
+            [
+              163.44,
+              7.6817
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 18,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 81.13,
+          "run_id": "30952773184",
+          "date": "2026-09-16",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.115,
+          "gpu_j_p50": 2.9515,
+          "gpu_j_p90": 7.6835,
+          "curve_gpu": [
+            [
+              16.53,
+              0.9769
+            ],
+            [
+              25.65,
+              1.1602
+            ],
+            [
+              41.9,
+              1.4167
+            ],
+            [
+              56.7,
+              2.2455
+            ],
+            [
+              135.46,
+              3.3638
+            ],
+            [
+              194.36,
+              4.2584
+            ],
+            [
+              261.41,
+              5.6164
+            ],
+            [
+              298.38,
+              8.6049
+            ]
+          ],
+          "it_j_p10": 1.6452,
+          "it_j_p50": 4.1385,
+          "it_j_p90": 12.1098,
+          "curve_it": [
+            [
+              15.89,
+              1.3563
+            ],
+            [
+              23.86,
+              1.7174
+            ],
+            [
+              35.83,
+              2.247
+            ],
+            [
+              51.67,
+              3.1765
+            ],
+            [
+              108.03,
+              5.2684
+            ],
+            [
+              138.61,
+              7.315
+            ],
+            [
+              165.0,
+              10.811
+            ],
+            [
+              189.73,
+              17.3049
+            ]
+          ],
+          "it_to_gpu_ratio": 1.357
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 30,
+          "frameworks": [
+            "mi355x_atom",
+            "mi355x_mori-sglang",
+            "mi355x_sglang",
+            "mi355x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 72.94,
+          "run_id": "38998166839",
+          "date": "2026-10-22",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 2.0797,
+          "gpu_j_p50": 4.1542,
+          "gpu_j_p90": 10.3822,
+          "curve_gpu": [
+            [
+              8.95,
+              1.6887
+            ],
+            [
+              15.28,
+              1.9252
+            ],
+            [
+              56.11,
+              2.0191
+            ],
+            [
+              57.91,
+              2.0865
+            ],
+            [
+              107.43,
+              4.1951
+            ],
+            [
+              110.78,
+              4.6657
+            ],
+            [
+              157.41,
+              5.2713
+            ],
+            [
+              223.47,
+              6.8474
+            ]
+          ],
+          "it_j_p10": 2.5861,
+          "it_j_p50": 4.6866,
+          "it_j_p90": 9.7599,
+          "curve_it": [
+            [
+              8.95,
+              2.1784
+            ],
+            [
+              15.28,
+              2.4925
+            ],
+            [
+              25.92,
+              2.9606
+            ],
+            [
+              54.23,
+              3.6627
+            ],
+            [
+              72.46,
+              4.2748
+            ],
+            [
+              107.43,
+              5.4805
+            ],
+            [
+              157.41,
+              7.0154
+            ],
+            [
+              223.47,
+              9.3479
+            ]
+          ],
+          "it_to_gpu_ratio": 1.306
+        },
+        {
+          "gpu_family": "h200",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 22,
+          "frameworks": [
+            "h200_sglang",
+            "h200_sglang_mtp",
+            "h200_trt",
+            "h200_trt_mtp"
+          ],
+          "interactivity_tok_s_p50": 47.54,
+          "run_id": "39062136941",
+          "date": "2026-10-22",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 2.7257,
+          "gpu_j_p50": 5.2582,
+          "gpu_j_p90": 8.1533,
+          "curve_gpu": [
+            [
+              12.85,
+              1.6439
+            ],
+            [
+              21.3,
+              2.054
+            ],
+            [
+              31.82,
+              2.6775
+            ],
+            [
+              43.01,
+              3.4328
+            ],
+            [
+              60.96,
+              4.7037
+            ],
+            [
+              90.54,
+              6.4104
+            ],
+            [
+              125.75,
+              7.8405
+            ]
+          ],
+          "it_j_p10": 4.0862,
+          "it_j_p50": 7.7463,
+          "it_j_p90": 12.8888,
+          "curve_it": [
+            [
+              12.85,
+              2.4375
+            ],
+            [
+              21.3,
+              3.0416
+            ],
+            [
+              31.82,
+              4.0065
+            ],
+            [
+              43.01,
+              5.1525
+            ],
+            [
+              60.96,
+              7.1175
+            ],
+            [
+              90.54,
+              9.7183
+            ],
+            [
+              125.75,
+              12.4178
+            ]
+          ],
+          "it_to_gpu_ratio": 1.507
+        },
+        {
+          "gpu_family": "mi300x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 5,
+          "frameworks": [
+            "mi300x_sglang"
+          ],
+          "interactivity_tok_s_p50": 33.89,
+          "run_id": "41761449318",
+          "date": "2026-11-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 8.265,
+          "gpu_j_p50": 11.0894,
+          "gpu_j_p90": 18.8028,
+          "curve_gpu": [
+            [
+              12.26,
+              7.7352
+            ],
+            [
+              21.14,
+              9.0598
+            ],
+            [
+              33.89,
+              11.0894
+            ],
+            [
+              45.38,
+              14.6489
+            ],
+            [
+              54.21,
+              21.572
+            ]
+          ],
+          "it_j_p10": 10.9321,
+          "it_j_p50": 14.7561,
+          "it_j_p90": 25.9274,
+          "curve_it": [
+            [
+              12.26,
+              10.2265
+            ],
+            [
+              21.14,
+              11.9905
+            ],
+            [
+              33.89,
+              14.7561
+            ],
+            [
+              45.38,
+              19.8673
+            ],
+            [
+              54.21,
+              29.9675
+            ]
+          ],
+          "it_to_gpu_ratio": 1.331
+        },
+        {
+          "gpu_family": "mi325x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 10,
+          "frameworks": [
+            "mi325x_sglang",
+            "mi325x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 41.37,
+          "run_id": "39604953664",
+          "date": "2026-11-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 8.219,
+          "gpu_j_p50": 11.3879,
+          "gpu_j_p90": 16.7918,
+          "curve_gpu": [
+            [
+              20.34,
+              7.746
+            ],
+            [
+              28.85,
+              8.2715
+            ],
+            [
+              46.33,
+              10.0595
+            ],
+            [
+              72.92,
+              12.2953
+            ],
+            [
+              100.11,
+              15.1914
+            ]
+          ],
+          "it_j_p10": 10.5508,
+          "it_j_p50": 14.7113,
+          "it_j_p90": 22.4735,
+          "curve_it": [
+            [
+              20.34,
+              9.9302
+            ],
+            [
+              28.85,
+              10.6198
+            ],
+            [
+              46.33,
+              12.9627
+            ],
+            [
+              72.92,
+              15.9187
+            ],
+            [
+              100.11,
+              20.127
+            ]
+          ],
+          "it_to_gpu_ratio": 1.292
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 18,
+          "frameworks": [
+            "mi355x_atom",
+            "mi355x_sglang",
+            "mi355x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 57.08,
+          "run_id": "41761449318",
+          "date": "2026-11-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 3.37,
+          "gpu_j_p50": 5.4181,
+          "gpu_j_p90": 10.8332,
+          "curve_gpu": [
+            [
+              19.14,
+              3.1662
+            ],
+            [
+              33.79,
+              3.3761
+            ],
+            [
+              50.25,
+              4.431
+            ],
+            [
+              72.08,
+              5.7709
+            ],
+            [
+              99.42,
+              7.592
+            ],
+            [
+              149.67,
+              9.7653
+            ]
+          ],
+          "it_j_p10": 4.3969,
+          "it_j_p50": 7.1956,
+          "it_j_p90": 15.4004,
+          "curve_it": [
+            [
+              19.14,
+              4.0916
+            ],
+            [
+              33.79,
+              4.4229
+            ],
+            [
+              50.25,
+              5.8304
+            ],
+            [
+              72.08,
+              7.732
+            ],
+            [
+              99.42,
+              10.3821
+            ],
+            [
+              149.67,
+              13.687
+            ]
+          ],
+          "it_to_gpu_ratio": 1.327
+        }
+      ]
+    },
+    "moonshotai/kimi-k2.5": {
+      "ix_model": "Kimi-K2.5",
+      "rows": [
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 11,
+          "frameworks": [
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 127.04,
+          "run_id": "27046359129",
+          "date": "2026-06-07",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Kimi-K2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.3155,
+          "gpu_j_p50": 5.0087,
+          "gpu_j_p90": 12.6813,
+          "curve_gpu": [
+            [
+              34.48,
+              0.9097
+            ],
+            [
+              45.96,
+              1.3155
+            ],
+            [
+              61.72,
+              1.8525
+            ],
+            [
+              79.99,
+              2.421
+            ],
+            [
+              127.04,
+              5.0087
+            ],
+            [
+              145.74,
+              7.2866
+            ],
+            [
+              160.9,
+              11.5189
+            ],
+            [
+              169.38,
+              19.8676
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 11,
+          "frameworks": [
+            "b300_vllm"
+          ],
+          "interactivity_tok_s_p50": 149.01,
+          "run_id": "27045004683",
+          "date": "2026-06-07",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Kimi-K2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.1296,
+          "gpu_j_p50": 3.1768,
+          "gpu_j_p90": 10.4939,
+          "curve_gpu": [
+            [
+              34.38,
+              0.8668
+            ],
+            [
+              45.35,
+              1.1296
+            ],
+            [
+              113.08,
+              1.1599
+            ],
+            [
+              136.19,
+              1.8545
+            ],
+            [
+              149.01,
+              3.1768
+            ],
+            [
+              162.47,
+              4.9184
+            ],
+            [
+              169.0,
+              8.85
+            ],
+            [
+              172.67,
+              16.9547
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "mi355x_atom",
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 63.61,
+          "run_id": "29068018278",
+          "date": "2026-07-12",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Kimi-K2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.4761,
+          "gpu_j_p50": 3.1364,
+          "gpu_j_p90": 6.6703,
+          "curve_gpu": [
+            [
+              29.43,
+              1.0099
+            ],
+            [
+              41.98,
+              1.3508
+            ],
+            [
+              58.62,
+              1.8615
+            ],
+            [
+              81.7,
+              2.5057
+            ],
+            [
+              109.65,
+              3.3244
+            ],
+            [
+              128.59,
+              4.9715
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 42,
+          "frameworks": [
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 58.22,
+          "run_id": "31147925932",
+          "date": "2026-08-07",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Kimi-K2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.9559,
+          "gpu_j_p50": 3.1886,
+          "gpu_j_p90": 12.7481,
+          "curve_gpu": [
+            [
+              6.6,
+              0.8341
+            ],
+            [
+              32.51,
+              1.8412
+            ],
+            [
+              49.22,
+              2.3914
+            ],
+            [
+              70.34,
+              3.1243
+            ],
+            [
+              114.96,
+              5.6833
+            ],
+            [
+              141.72,
+              7.9336
+            ],
+            [
+              160.13,
+              12.7588
+            ],
+            [
+              170.62,
+              21.9747
+            ]
+          ],
+          "it_j_p10": 2.6392,
+          "it_j_p50": 4.4048,
+          "it_j_p90": 19.8612,
+          "curve_it": [
+            [
+              6.6,
+              1.1753
+            ],
+            [
+              32.51,
+              2.4755
+            ],
+            [
+              49.22,
+              3.2258
+            ],
+            [
+              70.34,
+              4.2641
+            ],
+            [
+              95.56,
+              5.606
+            ],
+            [
+              141.72,
+              11.951
+            ],
+            [
+              160.13,
+              19.7638
+            ],
+            [
+              170.62,
+              34.921
+            ]
+          ],
+          "it_to_gpu_ratio": 1.397
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 25,
+          "frameworks": [
+            "b300_vllm"
+          ],
+          "interactivity_tok_s_p50": 50.29,
+          "run_id": "31148296509",
+          "date": "2026-08-07",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Kimi-K2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.2336,
+          "gpu_j_p50": 2.2876,
+          "gpu_j_p90": 12.0724,
+          "curve_gpu": [
+            [
+              8.82,
+              0.7691
+            ],
+            [
+              19.77,
+              1.296
+            ],
+            [
+              49.68,
+              2.2512
+            ],
+            [
+              69.1,
+              2.8885
+            ],
+            [
+              99.96,
+              3.4432
+            ],
+            [
+              122.54,
+              5.0168
+            ],
+            [
+              154.23,
+              12.2169
+            ],
+            [
+              173.27,
+              19.1294
+            ]
+          ],
+          "it_j_p10": 1.6601,
+          "it_j_p50": 3.1481,
+          "it_j_p90": 19.8944,
+          "curve_it": [
+            [
+              8.82,
+              1.0653
+            ],
+            [
+              19.77,
+              1.8134
+            ],
+            [
+              33.63,
+              2.3529
+            ],
+            [
+              50.29,
+              3.1481
+            ],
+            [
+              73.21,
+              4.0519
+            ],
+            [
+              122.54,
+              7.6013
+            ],
+            [
+              147.41,
+              19.832
+            ],
+            [
+              173.27,
+              32.6226
+            ]
+          ],
+          "it_to_gpu_ratio": 1.399
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 18,
+          "frameworks": [
+            "mi355x_atom",
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 60.41,
+          "run_id": "29068018278",
+          "date": "2026-07-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Kimi-K2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.9517,
+          "gpu_j_p50": 3.1906,
+          "gpu_j_p90": 5.9949,
+          "curve_gpu": [
+            [
+              19.16,
+              1.722
+            ],
+            [
+              31.05,
+              2.0391
+            ],
+            [
+              47.58,
+              2.5306
+            ],
+            [
+              69.92,
+              3.1422
+            ],
+            [
+              97.71,
+              4.0587
+            ],
+            [
+              114.77,
+              5.7338
+            ],
+            [
+              116.43,
+              5.8591
+            ]
+          ]
+        }
+      ]
+    },
+    "qwen/qwen3.5-397b-a17b": {
+      "ix_model": "Qwen-3.5-397B-A17B",
+      "rows": [
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 30,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp",
+            "b200_trt",
+            "b200_trt_mtp"
+          ],
+          "interactivity_tok_s_p50": 8.92,
+          "run_id": "28051750810",
+          "date": "2026-07-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.2255,
+          "gpu_j_p50": 0.7814,
+          "gpu_j_p90": 2.4319,
+          "curve_gpu": [
+            [
+              41.86,
+              0.1724
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 24,
+          "frameworks": [
+            "b300_sglang",
+            "b300_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 8.02,
+          "run_id": "28719981652",
+          "date": "2026-07-04",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.345,
+          "gpu_j_p50": 0.7578,
+          "gpu_j_p90": 1.7142,
+          "curve_gpu": [
+            [
+              15.57,
+              0.2671
+            ],
+            [
+              21.94,
+              0.3409
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 19,
+          "frameworks": [
+            "mi355x_sglang",
+            "mi355x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 10.29,
+          "run_id": "29333759620",
+          "date": "2026-07-16",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.4935,
+          "gpu_j_p50": 1.2904,
+          "gpu_j_p90": 2.6525,
+          "curve_gpu": [
+            [
+              54.12,
+              0.3814
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 10.12,
+          "run_id": "28719983892",
+          "date": "2026-07-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.4641,
+          "gpu_j_p50": 1.3501,
+          "gpu_j_p90": 3.8357,
+          "curve_gpu": [
+            [
+              23.36,
+              0.3558
+            ],
+            [
+              31.01,
+              0.4645
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 14,
+          "frameworks": [
+            "mi355x_sglang",
+            "mi355x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 13.54,
+          "run_id": "28720003759",
+          "date": "2026-07-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.638,
+          "gpu_j_p50": 1.3259,
+          "gpu_j_p90": 3.4056,
+          "curve_gpu": [
+            [
+              36.46,
+              0.5385
+            ],
+            [
+              39.82,
+              0.5958
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "bf16",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 10,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 7.67,
+          "run_id": "28719974515",
+          "date": "2026-07-04",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=bf16&optimal=false&best=false",
+          "gpu_j_p10": 1.5952,
+          "gpu_j_p50": 3.0215,
+          "gpu_j_p90": 5.1323,
+          "curve_gpu": [
+            [
+              9.72,
+              1.1074
+            ],
+            [
+              15.85,
+              1.71
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 27,
+          "frameworks": [
+            "b200_sglang_mtp",
+            "b200_trt",
+            "b200_trt_mtp"
+          ],
+          "interactivity_tok_s_p50": 8.95,
+          "run_id": "28051750810",
+          "date": "2026-10-20",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.5567,
+          "gpu_j_p50": 0.9705,
+          "gpu_j_p90": 2.9598,
+          "curve_gpu": [
+            [
+              101.63,
+              0.4139
+            ]
+          ],
+          "it_j_p10": 0.7796,
+          "it_j_p50": 1.1642,
+          "it_j_p90": 2.2406,
+          "curve_it": [
+            [
+              16.96,
+              0.7624
+            ],
+            [
+              18.53,
+              0.7839
+            ]
+          ],
+          "it_to_gpu_ratio": 1.358
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 24,
+          "frameworks": [
+            "b300_sglang",
+            "b300_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 9.48,
+          "run_id": "30506346629",
+          "date": "2026-10-20",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.576,
+          "gpu_j_p50": 0.9278,
+          "gpu_j_p90": 1.8119,
+          "curve_gpu": [
+            [
+              26.04,
+              0.4682
+            ],
+            [
+              34.27,
+              0.5402
+            ]
+          ],
+          "it_j_p10": 0.7552,
+          "it_j_p50": 1.2118,
+          "it_j_p90": 2.07,
+          "curve_it": [
+            [
+              26.04,
+              0.6294
+            ]
+          ],
+          "it_to_gpu_ratio": 1.389
+        },
+        {
+          "gpu_family": "gb300",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 10,
+          "frameworks": [
+            "gb300_dynamo-sglang"
+          ],
+          "interactivity_tok_s_p50": 9.01,
+          "run_id": "37775115520",
+          "date": "2026-10-20",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.1579,
+          "gpu_j_p50": 0.5176,
+          "gpu_j_p90": 1.9638,
+          "curve_gpu": [
+            [
+              51.61,
+              0.1481
+            ],
+            [
+              53.32,
+              0.159
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 19,
+          "frameworks": [
+            "mi355x_sglang",
+            "mi355x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 9.62,
+          "run_id": "36507377618",
+          "date": "2026-09-29",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.7615,
+          "gpu_j_p50": 1.5384,
+          "gpu_j_p90": 2.5556,
+          "curve_gpu": [
+            [
+              89.83,
+              0.6596
+            ]
+          ],
+          "it_j_p10": 0.993,
+          "it_j_p50": 2.0691,
+          "it_j_p90": 3.5578,
+          "curve_it": [
+            [
+              89.83,
+              0.8614
+            ]
+          ],
+          "it_to_gpu_ratio": 1.345
+        },
+        {
+          "gpu_family": "rtx6000pro",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "rtx6000pro_sglang",
+            "rtx6000pro_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 22.35,
+          "run_id": "30252251058",
+          "date": "2026-07-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.8405,
+          "gpu_j_p50": 1.5105,
+          "gpu_j_p90": 4.9374,
+          "curve_gpu": [
+            [
+              76.38,
+              0.7606
+            ],
+            [
+              79.73,
+              0.8103
+            ],
+            [
+              86.96,
+              0.8707
+            ],
+            [
+              89.42,
+              0.9179
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 24,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 11.69,
+          "run_id": "35317727048",
+          "date": "2026-09-18",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.715,
+          "gpu_j_p50": 1.3827,
+          "gpu_j_p90": 4.7139,
+          "curve_gpu": [
+            [
+              101.97,
+              0.6755
+            ]
+          ],
+          "it_j_p10": 0.9574,
+          "it_j_p50": 1.8787,
+          "it_j_p90": 7.5192,
+          "curve_it": [
+            [
+              101.97,
+              0.9038
+            ]
+          ],
+          "it_to_gpu_ratio": 1.358
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 14,
+          "frameworks": [
+            "b300_sglang",
+            "b300_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 11.93,
+          "run_id": "38572671250",
+          "date": "2026-10-22",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.8359,
+          "gpu_j_p50": 1.3696,
+          "gpu_j_p90": 2.3827,
+          "curve_gpu": [
+            [
+              44.91,
+              0.7715
+            ],
+            [
+              52.88,
+              0.8497
+            ]
+          ],
+          "it_j_p10": 1.1405,
+          "it_j_p50": 1.9066,
+          "it_j_p90": 3.5685,
+          "curve_it": [
+            [
+              44.91,
+              1.0417
+            ],
+            [
+              52.88,
+              1.1586
+            ]
+          ],
+          "it_to_gpu_ratio": 1.399
+        },
+        {
+          "gpu_family": "gb200",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 21,
+          "frameworks": [
+            "gb200_dynamo-sglang",
+            "gb200_dynamo-sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 8.0,
+          "run_id": "37048766011",
+          "date": "2026-10-20",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.223,
+          "gpu_j_p50": 0.8084,
+          "gpu_j_p90": 3.4191,
+          "curve_gpu": [
+            [
+              29.66,
+              0.1972
+            ]
+          ]
+        },
+        {
+          "gpu_family": "gb300",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 9,
+          "frameworks": [
+            "gb300_dynamo-sglang"
+          ],
+          "interactivity_tok_s_p50": 7.9,
+          "run_id": "38888370330",
+          "date": "2026-10-20",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.4819,
+          "gpu_j_p50": 1.1129,
+          "gpu_j_p90": 3.7067,
+          "curve_gpu": [
+            [
+              27.95,
+              0.3863
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "both",
+          "n_points": 35,
+          "frameworks": [
+            "mi355x_atom",
+            "mi355x_sglang",
+            "mi355x_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 18.62,
+          "run_id": "39448470381",
+          "date": "2026-10-22",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 1.1328,
+          "gpu_j_p50": 1.9722,
+          "gpu_j_p90": 4.387,
+          "curve_gpu": [
+            [
+              134.88,
+              0.9289
+            ]
+          ],
+          "it_j_p10": 1.4774,
+          "it_j_p50": 2.6357,
+          "it_j_p90": 6.3743,
+          "curve_it": [
+            [
+              134.88,
+              1.2258
+            ]
+          ],
+          "it_to_gpu_ratio": 1.347
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "bf16",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 10,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 8.95,
+          "run_id": "28719974515",
+          "date": "2026-07-04",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=Qwen-3.5-397B-A17B&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=bf16&optimal=false&best=false",
+          "gpu_j_p10": 2.1975,
+          "gpu_j_p50": 3.4021,
+          "gpu_j_p90": 5.2216,
+          "curve_gpu": [
+            [
+              15.52,
+              1.8102
+            ],
+            [
+              20.97,
+              2.3249
+            ]
+          ]
+        }
+      ]
+    },
+    "z-ai/glm-5": {
+      "ix_model": "GLM-5",
+      "rows": [
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 60.34,
+          "run_id": "27431570825",
+          "date": "2026-06-12",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.7714,
+          "gpu_j_p50": 2.2116,
+          "gpu_j_p90": 7.0567,
+          "curve_gpu": [
+            [
+              16.52,
+              0.6682
+            ],
+            [
+              22.01,
+              0.6721
+            ],
+            [
+              29.77,
+              0.9817
+            ],
+            [
+              40.0,
+              1.1398
+            ],
+            [
+              58.6,
+              1.632
+            ],
+            [
+              80.41,
+              2.3412
+            ],
+            [
+              143.16,
+              4.6078
+            ],
+            [
+              157.07,
+              6.9542
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 10,
+          "frameworks": [
+            "mi355x_sglang"
+          ],
+          "interactivity_tok_s_p50": 39.23,
+          "run_id": "28571158239",
+          "date": "2026-07-02",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.0215,
+          "gpu_j_p50": 3.3105,
+          "gpu_j_p90": 6.4633,
+          "curve_gpu": [
+            [
+              9.03,
+              0.7691
+            ],
+            [
+              13.56,
+              1.0495
+            ],
+            [
+              19.18,
+              1.4847
+            ],
+            [
+              26.19,
+              2.0713
+            ],
+            [
+              44.38,
+              3.7448
+            ],
+            [
+              44.82,
+              4.1127
+            ],
+            [
+              55.7,
+              5.5201
+            ],
+            [
+              62.83,
+              8.8847
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 13,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 54.4,
+          "run_id": "27431570825",
+          "date": "2026-06-12",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 1.4782,
+          "gpu_j_p50": 3.9633,
+          "gpu_j_p90": 8.2263,
+          "curve_gpu": [
+            [
+              15.52,
+              1.2546
+            ],
+            [
+              17.85,
+              1.3549
+            ],
+            [
+              25.27,
+              1.9712
+            ],
+            [
+              35.59,
+              2.1259
+            ],
+            [
+              54.4,
+              3.0135
+            ],
+            [
+              76.72,
+              4.114
+            ],
+            [
+              102.49,
+              6.0091
+            ],
+            [
+              136.28,
+              8.2758
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp"
+          ],
+          "interactivity_tok_s_p50": 45.63,
+          "run_id": "27431570825",
+          "date": "2026-06-12",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 2.1878,
+          "gpu_j_p50": 3.3752,
+          "gpu_j_p90": 8.5767,
+          "curve_gpu": [
+            [
+              17.79,
+              2.1031
+            ],
+            [
+              20.98,
+              2.1756
+            ],
+            [
+              27.1,
+              2.2918
+            ],
+            [
+              43.72,
+              2.738
+            ],
+            [
+              66.83,
+              3.5028
+            ],
+            [
+              96.59,
+              4.3974
+            ],
+            [
+              134.74,
+              5.6051
+            ],
+            [
+              142.08,
+              8.707
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 10,
+          "frameworks": [
+            "mi355x_sglang"
+          ],
+          "interactivity_tok_s_p50": 29.53,
+          "run_id": "28571158239",
+          "date": "2026-07-02",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 2.5454,
+          "gpu_j_p50": 4.8618,
+          "gpu_j_p90": 8.1382,
+          "curve_gpu": [
+            [
+              8.34,
+              2.5261
+            ],
+            [
+              8.43,
+              2.5475
+            ],
+            [
+              10.84,
+              2.7844
+            ],
+            [
+              17.13,
+              3.3058
+            ],
+            [
+              33.84,
+              5.522
+            ],
+            [
+              35.93,
+              5.5956
+            ],
+            [
+              46.11,
+              7.3514
+            ],
+            [
+              54.52,
+              11.1619
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 15,
+          "frameworks": [
+            "b200_sglang",
+            "b200_sglang_mtp",
+            "b200_tilert_mtp"
+          ],
+          "interactivity_tok_s_p50": 42.58,
+          "run_id": "34803014703",
+          "date": "2026-09-14",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 3.8626,
+          "gpu_j_p50": 6.1159,
+          "gpu_j_p90": 11.6429,
+          "curve_gpu": [
+            [
+              13.27,
+              3.7195
+            ],
+            [
+              15.2,
+              3.7674
+            ],
+            [
+              25.88,
+              4.2255
+            ],
+            [
+              42.58,
+              5.0824
+            ],
+            [
+              65.04,
+              6.1804
+            ],
+            [
+              90.39,
+              8.0293
+            ],
+            [
+              121.45,
+              10.3391
+            ],
+            [
+              355.34,
+              12.2595
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 7,
+          "frameworks": [
+            "mi355x_mori-sglang"
+          ],
+          "interactivity_tok_s_p50": 28.4,
+          "run_id": "26607091549",
+          "date": "2026-05-28",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=GLM-5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 3.6987,
+          "gpu_j_p50": 3.8539,
+          "gpu_j_p90": 8.5494,
+          "curve_gpu": [
+            [
+              28.4,
+              3.6934
+            ],
+            [
+              30.36,
+              5.2261
+            ],
+            [
+              37.05,
+              7.1394
+            ],
+            [
+              41.47,
+              10.6644
+            ]
+          ]
+        }
+      ]
+    },
+    "openai/gpt-oss-120b": {
+      "ix_model": "gpt-oss-120b",
+      "rows": [
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 19,
+          "frameworks": [
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 246.2,
+          "run_id": "26696226421",
+          "date": "2026-05-31",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.1504,
+          "gpu_j_p50": 0.3907,
+          "gpu_j_p90": 1.1603,
+          "curve_gpu": [
+            [
+              78.66,
+              0.1008
+            ],
+            [
+              123.97,
+              0.1258
+            ],
+            [
+              159.81,
+              0.1852
+            ],
+            [
+              206.15,
+              0.2218
+            ],
+            [
+              310.93,
+              0.4697
+            ],
+            [
+              356.24,
+              0.7494
+            ],
+            [
+              392.13,
+              1.1577
+            ],
+            [
+              415.56,
+              1.8996
+            ]
+          ]
+        },
+        {
+          "gpu_family": "h200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "h200_vllm"
+          ],
+          "interactivity_tok_s_p50": 171.93,
+          "run_id": "26696231118",
+          "date": "2026-05-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.3547,
+          "gpu_j_p50": 0.7508,
+          "gpu_j_p90": 1.2378,
+          "curve_gpu": [
+            [
+              68.05,
+              0.3009
+            ],
+            [
+              103.67,
+              0.3171
+            ],
+            [
+              139.66,
+              0.3923
+            ],
+            [
+              177.14,
+              0.5629
+            ],
+            [
+              211.52,
+              0.8021
+            ],
+            [
+              214.8,
+              0.8657
+            ],
+            [
+              249.21,
+              1.2061
+            ],
+            [
+              270.23,
+              1.8857
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi325x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 20,
+          "frameworks": [
+            "mi325x_vllm"
+          ],
+          "interactivity_tok_s_p50": 81.44,
+          "run_id": "26696264378",
+          "date": "2026-05-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.7776,
+          "gpu_j_p50": 1.7668,
+          "gpu_j_p90": 4.464,
+          "curve_gpu": [
+            [
+              29.18,
+              0.5403
+            ],
+            [
+              46.32,
+              0.6588
+            ],
+            [
+              70.25,
+              0.7908
+            ],
+            [
+              78.7,
+              1.1961
+            ],
+            [
+              95.42,
+              1.7748
+            ],
+            [
+              101.5,
+              1.7952
+            ],
+            [
+              111.37,
+              2.7356
+            ],
+            [
+              113.59,
+              4.7419
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 11,
+          "frameworks": [
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 238.34,
+          "run_id": "26998598877",
+          "date": "2026-06-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.1723,
+          "gpu_j_p50": 0.7977,
+          "gpu_j_p90": 1.6373,
+          "curve_gpu": [
+            [
+              70.04,
+              0.1242
+            ],
+            [
+              97.35,
+              0.1723
+            ],
+            [
+              128.38,
+              0.245
+            ],
+            [
+              157.88,
+              0.3496
+            ],
+            [
+              195.93,
+              0.5012
+            ],
+            [
+              290.37,
+              0.7977
+            ],
+            [
+              299.93,
+              1.4818
+            ],
+            [
+              317.97,
+              1.6373
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 18,
+          "frameworks": [
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 203.64,
+          "run_id": "26696226421",
+          "date": "2026-05-31",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.237,
+          "gpu_j_p50": 0.4744,
+          "gpu_j_p90": 1.0761,
+          "curve_gpu": [
+            [
+              42.67,
+              0.1852
+            ],
+            [
+              104.0,
+              0.2881
+            ],
+            [
+              140.0,
+              0.3522
+            ],
+            [
+              199.44,
+              0.4532
+            ],
+            [
+              212.19,
+              0.4987
+            ],
+            [
+              274.42,
+              0.6526
+            ],
+            [
+              327.16,
+              0.8544
+            ],
+            [
+              388.31,
+              2.1363
+            ]
+          ]
+        },
+        {
+          "gpu_family": "h200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 19,
+          "frameworks": [
+            "h200_vllm"
+          ],
+          "interactivity_tok_s_p50": 128.11,
+          "run_id": "26696231118",
+          "date": "2026-05-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.5572,
+          "gpu_j_p50": 0.8943,
+          "gpu_j_p90": 1.664,
+          "curve_gpu": [
+            [
+              23.25,
+              0.473
+            ],
+            [
+              39.24,
+              0.5591
+            ],
+            [
+              60.23,
+              0.6273
+            ],
+            [
+              95.48,
+              0.7807
+            ],
+            [
+              139.52,
+              0.8943
+            ],
+            [
+              189.53,
+              1.1276
+            ],
+            [
+              222.44,
+              1.4847
+            ],
+            [
+              255.65,
+              2.2331
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi325x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 12,
+          "frameworks": [
+            "mi325x_vllm"
+          ],
+          "interactivity_tok_s_p50": 82.44,
+          "run_id": "26696264378",
+          "date": "2026-05-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.0992,
+          "gpu_j_p50": 3.0609,
+          "gpu_j_p90": 5.6111,
+          "curve_gpu": [
+            [
+              20.5,
+              0.7741
+            ],
+            [
+              29.63,
+              1.0546
+            ],
+            [
+              41.53,
+              1.5007
+            ],
+            [
+              60.86,
+              1.9841
+            ],
+            [
+              83.8,
+              3.3629
+            ],
+            [
+              88.32,
+              3.3936
+            ],
+            [
+              101.78,
+              5.0938
+            ],
+            [
+              107.03,
+              8.897
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 9,
+          "frameworks": [
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 171.71,
+          "run_id": "26998598877",
+          "date": "2026-06-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=gpt-oss-120b&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.2857,
+          "gpu_j_p50": 0.6341,
+          "gpu_j_p90": 2.0283,
+          "curve_gpu": [
+            [
+              37.53,
+              0.2597
+            ],
+            [
+              62.36,
+              0.2922
+            ],
+            [
+              93.08,
+              0.3633
+            ],
+            [
+              127.68,
+              0.4795
+            ],
+            [
+              171.71,
+              0.6341
+            ],
+            [
+              217.62,
+              0.9242
+            ],
+            [
+              279.51,
+              1.7002
+            ],
+            [
+              305.21,
+              1.8088
+            ]
+          ]
+        }
+      ]
+    },
+    "minimax/minimax-m2.5": {
+      "ix_model": "MiniMax-M2.5",
+      "rows": [
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 26,
+          "frameworks": [
+            "b200_trt",
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 105.3,
+          "run_id": "27455221794",
+          "date": "2026-06-13",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.1483,
+          "gpu_j_p50": 0.703,
+          "gpu_j_p90": 2.5376,
+          "curve_gpu": [
+            [
+              21.35,
+              0.0938
+            ],
+            [
+              48.54,
+              0.1303
+            ],
+            [
+              76.71,
+              0.2671
+            ],
+            [
+              93.4,
+              0.3955
+            ],
+            [
+              115.66,
+              0.7691
+            ],
+            [
+              145.22,
+              1.0319
+            ],
+            [
+              180.35,
+              2.2985
+            ],
+            [
+              197.95,
+              3.8629
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 24,
+          "frameworks": [
+            "b300_trt",
+            "b300_vllm"
+          ],
+          "interactivity_tok_s_p50": 86.72,
+          "run_id": "27439020618",
+          "date": "2026-06-12",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.0928,
+          "gpu_j_p50": 0.3104,
+          "gpu_j_p90": 2.2831,
+          "curve_gpu": [
+            [
+              14.27,
+              0.0785
+            ],
+            [
+              34.94,
+              0.1005
+            ],
+            [
+              63.97,
+              0.1577
+            ],
+            [
+              79.78,
+              0.2826
+            ],
+            [
+              93.66,
+              0.3381
+            ],
+            [
+              116.58,
+              0.8002
+            ],
+            [
+              164.97,
+              1.3829
+            ],
+            [
+              198.68,
+              3.5076
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 14,
+          "frameworks": [
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 85.45,
+          "run_id": "26846427905",
+          "date": "2026-06-08",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.5716,
+          "gpu_j_p50": 1.0285,
+          "gpu_j_p90": 2.3102,
+          "curve_gpu": [
+            [
+              54.23,
+              0.4578
+            ],
+            [
+              67.45,
+              0.6711
+            ],
+            [
+              83.61,
+              0.9829
+            ],
+            [
+              87.3,
+              1.0463
+            ],
+            [
+              105.89,
+              1.6014
+            ],
+            [
+              107.54,
+              2.3013
+            ],
+            [
+              113.01,
+              2.3141
+            ],
+            [
+              130.67,
+              3.2514
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 9,
+          "frameworks": [
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 72.95,
+          "run_id": "26696233215",
+          "date": "2026-05-31",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.2129,
+          "gpu_j_p50": 0.6748,
+          "gpu_j_p90": 2.255,
+          "curve_gpu": [
+            [
+              21.32,
+              0.1926
+            ],
+            [
+              31.54,
+              0.2179
+            ],
+            [
+              44.32,
+              0.3069
+            ],
+            [
+              57.04,
+              0.471
+            ],
+            [
+              85.92,
+              1.0022
+            ],
+            [
+              106.6,
+              1.4305
+            ],
+            [
+              125.7,
+              2.0331
+            ],
+            [
+              140.46,
+              3.1425
+            ]
+          ]
+        },
+        {
+          "gpu_family": "h100",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 6,
+          "frameworks": [
+            "h100_vllm"
+          ],
+          "interactivity_tok_s_p50": 74.12,
+          "run_id": "26980953103",
+          "date": "2026-06-04",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.9749,
+          "gpu_j_p50": 1.8372,
+          "gpu_j_p90": 3.7163,
+          "curve_gpu": [
+            [
+              40.42,
+              0.8274
+            ],
+            [
+              51.08,
+              1.1225
+            ],
+            [
+              65.94,
+              1.6259
+            ],
+            [
+              82.31,
+              2.0485
+            ],
+            [
+              100.25,
+              2.9606
+            ],
+            [
+              117.33,
+              4.4719
+            ]
+          ]
+        },
+        {
+          "gpu_family": "h200",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 9,
+          "frameworks": [
+            "h200_vllm"
+          ],
+          "interactivity_tok_s_p50": 58.73,
+          "run_id": "26986223642",
+          "date": "2026-06-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.4245,
+          "gpu_j_p50": 2.1014,
+          "gpu_j_p90": 4.7081,
+          "curve_gpu": [
+            [
+              24.65,
+              0.3595
+            ],
+            [
+              41.33,
+              0.4407
+            ],
+            [
+              45.68,
+              0.7532
+            ],
+            [
+              58.73,
+              1.0727
+            ],
+            [
+              97.6,
+              2.1014
+            ],
+            [
+              116.99,
+              2.7621
+            ],
+            [
+              125.93,
+              4.1952
+            ],
+            [
+              134.45,
+              6.76
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi325x",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 13,
+          "frameworks": [
+            "mi325x_vllm"
+          ],
+          "interactivity_tok_s_p50": 60.37,
+          "run_id": "26696258504",
+          "date": "2026-05-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.7594,
+          "gpu_j_p50": 1.8128,
+          "gpu_j_p90": 4.614,
+          "curve_gpu": [
+            [
+              26.08,
+              0.5417
+            ],
+            [
+              37.15,
+              0.6982
+            ],
+            [
+              48.24,
+              1.004
+            ],
+            [
+              60.37,
+              1.4494
+            ],
+            [
+              73.41,
+              2.0792
+            ],
+            [
+              84.59,
+              3.166
+            ],
+            [
+              97.08,
+              4.8993
+            ],
+            [
+              104.88,
+              8.3175
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "1k/1k",
+          "basis": "gpu_measured",
+          "n_points": 17,
+          "frameworks": [
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 70.11,
+          "run_id": "26696254552",
+          "date": "2026-05-31",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=1k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.3508,
+          "gpu_j_p50": 1.1761,
+          "gpu_j_p90": 4.2308,
+          "curve_gpu": [
+            [
+              15.83,
+              0.2153
+            ],
+            [
+              30.34,
+              0.3817
+            ],
+            [
+              30.63,
+              0.4442
+            ],
+            [
+              52.94,
+              0.8102
+            ],
+            [
+              55.81,
+              0.8911
+            ],
+            [
+              82.78,
+              1.7448
+            ],
+            [
+              86.75,
+              1.7987
+            ],
+            [
+              119.26,
+              3.9354
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 21,
+          "frameworks": [
+            "b200_trt",
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 65.95,
+          "run_id": "27455221794",
+          "date": "2026-06-13",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.4782,
+          "gpu_j_p50": 0.8453,
+          "gpu_j_p90": 3.1457,
+          "curve_gpu": [
+            [
+              18.27,
+              0.4508
+            ],
+            [
+              21.3,
+              0.4782
+            ],
+            [
+              45.69,
+              0.6927
+            ],
+            [
+              70.24,
+              0.8453
+            ],
+            [
+              99.97,
+              1.0867
+            ],
+            [
+              130.06,
+              1.4726
+            ],
+            [
+              168.8,
+              2.9395
+            ],
+            [
+              184.0,
+              4.4703
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b300",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 20,
+          "frameworks": [
+            "b300_trt",
+            "b300_vllm"
+          ],
+          "interactivity_tok_s_p50": 68.15,
+          "run_id": "27439020618",
+          "date": "2026-06-12",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 0.4354,
+          "gpu_j_p50": 0.8227,
+          "gpu_j_p90": 2.9156,
+          "curve_gpu": [
+            [
+              14.75,
+              0.4152
+            ],
+            [
+              19.55,
+              0.4666
+            ],
+            [
+              30.34,
+              0.4894
+            ],
+            [
+              46.58,
+              0.6668
+            ],
+            [
+              70.21,
+              0.8109
+            ],
+            [
+              132.69,
+              1.3549
+            ],
+            [
+              147.11,
+              1.7403
+            ],
+            [
+              185.55,
+              4.0519
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp4",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 14,
+          "frameworks": [
+            "mi355x_vllm"
+          ],
+          "interactivity_tok_s_p50": 68.92,
+          "run_id": "26846427905",
+          "date": "2026-06-08",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp4&optimal=false&best=false",
+          "gpu_j_p10": 1.0015,
+          "gpu_j_p50": 1.5053,
+          "gpu_j_p90": 2.7474,
+          "curve_gpu": [
+            [
+              36.55,
+              0.9301
+            ],
+            [
+              52.52,
+              1.1289
+            ],
+            [
+              73.1,
+              1.4272
+            ],
+            [
+              85.51,
+              1.8904
+            ],
+            [
+              97.18,
+              1.9275
+            ],
+            [
+              103.17,
+              2.7106
+            ],
+            [
+              122.38,
+              3.7728
+            ]
+          ]
+        },
+        {
+          "gpu_family": "b200",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 16,
+          "frameworks": [
+            "b200_vllm"
+          ],
+          "interactivity_tok_s_p50": 48.16,
+          "run_id": "26696233215",
+          "date": "2026-05-31",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.7886,
+          "gpu_j_p50": 1.149,
+          "gpu_j_p90": 2.6338,
+          "curve_gpu": [
+            [
+              13.01,
+              0.6924
+            ],
+            [
+              20.39,
+              0.7367
+            ],
+            [
+              32.85,
+              0.8943
+            ],
+            [
+              47.88,
+              1.1215
+            ],
+            [
+              67.65,
+              1.4228
+            ],
+            [
+              91.1,
+              1.8562
+            ],
+            [
+              113.97,
+              2.5529
+            ],
+            [
+              131.44,
+              3.6052
+            ]
+          ]
+        },
+        {
+          "gpu_family": "h100",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 6,
+          "frameworks": [
+            "h100_vllm"
+          ],
+          "interactivity_tok_s_p50": 59.43,
+          "run_id": "26980953103",
+          "date": "2026-06-04",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 1.8418,
+          "gpu_j_p50": 2.7377,
+          "gpu_j_p90": 4.6591,
+          "curve_gpu": [
+            [
+              20.97,
+              1.687
+            ],
+            [
+              33.12,
+              1.9965
+            ],
+            [
+              49.59,
+              2.4765
+            ],
+            [
+              69.27,
+              2.9989
+            ],
+            [
+              90.83,
+              3.9185
+            ],
+            [
+              111.18,
+              5.3997
+            ]
+          ]
+        },
+        {
+          "gpu_family": "h200",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 9,
+          "frameworks": [
+            "h200_vllm"
+          ],
+          "interactivity_tok_s_p50": 62.52,
+          "run_id": "26986223642",
+          "date": "2026-06-05",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 1.12,
+          "gpu_j_p50": 1.9387,
+          "gpu_j_p90": 5.4293,
+          "curve_gpu": [
+            [
+              10.76,
+              0.9752
+            ],
+            [
+              17.93,
+              1.1563
+            ],
+            [
+              27.6,
+              1.3062
+            ],
+            [
+              41.8,
+              1.6457
+            ],
+            [
+              85.87,
+              2.6882
+            ],
+            [
+              105.92,
+              3.3671
+            ],
+            [
+              118.3,
+              4.926
+            ],
+            [
+              131.59,
+              7.4425
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi325x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 12,
+          "frameworks": [
+            "mi325x_vllm"
+          ],
+          "interactivity_tok_s_p50": 44.79,
+          "run_id": "26696258504",
+          "date": "2026-05-30",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 2.2913,
+          "gpu_j_p50": 3.1908,
+          "gpu_j_p90": 6.1992,
+          "curve_gpu": [
+            [
+              13.79,
+              2.1966
+            ],
+            [
+              21.5,
+              2.5134
+            ],
+            [
+              35.6,
+              2.8305
+            ],
+            [
+              37.08,
+              2.9825
+            ],
+            [
+              54.93,
+              3.6685
+            ],
+            [
+              68.83,
+              4.5911
+            ],
+            [
+              86.72,
+              6.3562
+            ],
+            [
+              99.75,
+              9.2599
+            ]
+          ]
+        },
+        {
+          "gpu_family": "mi355x",
+          "precision": "fp8",
+          "scenario": "8k/1k",
+          "basis": "gpu_measured",
+          "n_points": 24,
+          "frameworks": [
+            "mi355x_vllm",
+            "mi355x_vllm-disagg"
+          ],
+          "interactivity_tok_s_p50": 30.12,
+          "run_id": "26607091549",
+          "date": "2026-05-31",
+          "source": "https://inferencex.semianalysis.com/api/v1/views/inference?model=MiniMax-M2.5&metric=itModeledJPerOutputToken&scenario=8k-1k&precisions=fp8&optimal=false&best=false",
+          "gpu_j_p10": 0.9694,
+          "gpu_j_p50": 2.1113,
+          "gpu_j_p90": 10.4213,
+          "curve_gpu": [
+            [
+              8.41,
+              0.8046
+            ],
+            [
+              14.63,
+              0.9572
+            ],
+            [
+              23.21,
+              1.1687
+            ],
+            [
+              34.37,
+              1.4215
+            ],
+            [
+              53.39,
+              1.7971
+            ],
+            [
+              53.82,
+              1.8282
+            ],
+            [
+              94.31,
+              3.2298
+            ],
+            [
+              110.64,
+              4.6039
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}

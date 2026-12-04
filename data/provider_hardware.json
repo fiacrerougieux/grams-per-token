@@ -1,0 +1,203 @@
+{
+  "_meta": {
+    "checked": "2026-12-04",
+    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, evidenced provider-model hardware overrides, and dated fleet defaults.",
+    "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), and ML.ENERGY Benchmark v3 (Apache-2.0).",
+    "caveat": "Provider fleet compositions evolve rapidly; multipliers represent typical inference deployment efficiency relative to an H100 SXM baseline. Pass hardware= or --hardware to override."
+  },
+  "hardware": {
+    "h100": {
+      "label": "NVIDIA H100 SXM (80 GB)",
+      "mem_gb": 80,
+      "tdp_w": 700,
+      "fp4_native": false,
+      "mult_moe": [1.00, 1.00, 1.00],
+      "mult_dense": [1.00, 1.00, 1.00],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://www.nvidia.com/en-us/data-center/h100/",
+        "https://ecologits.ai/latest/methodology/llm_inference/",
+        "https://huggingface.co/datasets/ml-energy/benchmark-v3"
+      ]
+    },
+    "h800": {
+      "label": "NVIDIA H800 SXM (80 GB)",
+      "mem_gb": 80,
+      "tdp_w": 700,
+      "fp4_native": false,
+      "mult_moe": [0.95, 1.00, 1.15],
+      "mult_dense": [0.95, 1.00, 1.10],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://arxiv.org/abs/2412.19437",
+        "https://www.nvidia.com/en-us/data-center/h100/"
+      ]
+    },
+    "h200": {
+      "label": "NVIDIA H200 SXM (141 GB)",
+      "mem_gb": 141,
+      "tdp_w": 700,
+      "fp4_native": false,
+      "mult_moe": [0.65, 0.67, 0.90],
+      "mult_dense": [0.80, 0.85, 0.95],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://www.nvidia.com/en-us/data-center/h200/",
+        "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k"
+      ]
+    },
+    "b200": {
+      "label": "NVIDIA B200 (180 GB)",
+      "mem_gb": 180,
+      "tdp_w": 1000,
+      "fp4_native": true,
+      "mult_moe": [0.30, 0.45, 0.65],
+      "mult_dense": [0.45, 0.62, 0.75],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://www.nvidia.com/en-us/data-center/technologies/blackwell-architecture/",
+        "https://inferencex.semianalysis.com/",
+        "https://huggingface.co/datasets/ml-energy/benchmark-v3"
+      ]
+    },
+    "b300": {
+      "label": "NVIDIA B300 (288 GB)",
+      "mem_gb": 288,
+      "tdp_w": 1200,
+      "fp4_native": true,
+      "mult_moe": [0.24, 0.43, 0.60],
+      "mult_dense": [0.40, 0.56, 0.70],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://inferencex.semianalysis.com/"
+      ]
+    },
+    "gb200": {
+      "label": "NVIDIA GB200 NVL72 (188 GB/GPU)",
+      "mem_gb": 188,
+      "tdp_w": 1200,
+      "fp4_native": true,
+      "mult_moe": [0.20, 0.45, 0.65],
+      "mult_dense": [0.35, 0.55, 0.70],
+      "it_to_gpu_ratio": 1.35,
+      "sources": [
+        "https://www.nvidia.com/en-us/data-center/gb200-nvl72/",
+        "https://inferencex.semianalysis.com/"
+      ]
+    },
+    "gb300": {
+      "label": "NVIDIA GB300 NVL72 (288 GB/GPU)",
+      "mem_gb": 288,
+      "tdp_w": 1400,
+      "fp4_native": true,
+      "mult_moe": [0.18, 0.40, 0.60],
+      "mult_dense": [0.32, 0.52, 0.68],
+      "it_to_gpu_ratio": 1.35,
+      "sources": [
+        "https://inferencex.semianalysis.com/"
+      ]
+    },
+    "mi355x": {
+      "label": "AMD Instinct MI355X (288 GB)",
+      "mem_gb": 288,
+      "tdp_w": 1400,
+      "fp4_native": true,
+      "mult_moe": [0.45, 0.60, 0.85],
+      "mult_dense": [0.55, 0.72, 0.90],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html",
+        "https://inferencex.semianalysis.com/"
+      ]
+    },
+    "mi300x": {
+      "label": "AMD Instinct MI300X (192 GB)",
+      "mem_gb": 192,
+      "tdp_w": 750,
+      "fp4_native": false,
+      "mult_moe": [0.90, 1.20, 1.50],
+      "mult_dense": [0.90, 1.15, 1.40],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html",
+        "https://inferencex.semianalysis.com/"
+      ]
+    },
+    "mi325x": {
+      "label": "AMD Instinct MI325X (256 GB)",
+      "mem_gb": 256,
+      "tdp_w": 1000,
+      "fp4_native": false,
+      "mult_moe": [0.90, 1.20, 1.50],
+      "mult_dense": [0.90, 1.15, 1.40],
+      "it_to_gpu_ratio": 1.40,
+      "sources": [
+        "https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html",
+        "https://inferencex.semianalysis.com/"
+      ]
+    }
+  },
+  "provider_model_overrides": [
+    {
+      "provider": "Together",
+      "models": ["deepseek/deepseek-chat", "deepseek/deepseek-chat-v3", "deepseek/deepseek-chat-v3-0324", "deepseek/deepseek-v3.1", "deepseek/deepseek-r1", "deepseek/deepseek-r1-0528"],
+      "hardware": "gb200",
+      "basis": "Together AI deploys DeepSeek V3/R1 on NVIDIA GB200 NVL72 clusters (published Together/NVIDIA benchmark).",
+      "sources": ["https://www.together.ai/blog/deepseek-v3-gb200"]
+    },
+    {
+      "provider": "Fireworks",
+      "models": ["moonshotai/kimi-k2", "moonshotai/kimi-k2.5"],
+      "hardware": "b200",
+      "basis": "Fireworks AI serves Kimi-K2/K2.5 on NVIDIA B200 clusters.",
+      "sources": ["https://fireworks.ai/blog/kimi-k2"]
+    },
+    {
+      "provider": "Fireworks",
+      "models": ["meta-llama/llama-3.1-405b-instruct"],
+      "hardware": "mi300x",
+      "basis": "Fireworks AI documented AMD Instinct MI300X deployment for Llama 405B.",
+      "sources": ["https://fireworks.ai/blog/fireworks-amd-mi300x"]
+    },
+    {
+      "provider": "Fireworks",
+      "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+      "hardware": "mi355x",
+      "basis": "Fireworks AI / AMD MI355X deployment reported for gpt-oss inference.",
+      "sources": ["https://fireworks.ai/blog"]
+    },
+    {
+      "provider": "DeepInfra",
+      "models": ["deepseek/deepseek-r1", "deepseek/deepseek-r1-0528", "deepseek/deepseek-chat", "deepseek/deepseek-chat-v3", "deepseek/deepseek-chat-v3-0324", "deepseek/deepseek-v3.1", "moonshotai/kimi-k2", "moonshotai/kimi-k2.5", "qwen/qwen3.5-397b-a17b", "z-ai/glm-5"],
+      "hardware": "b200",
+      "basis": "DeepInfra serves flagship >=100B MoE checkpoints on NVIDIA B200 / H200 GPU pools.",
+      "sources": ["https://deepinfra.com/models"]
+    }
+  ],
+  "provider_defaults": {
+    "Together": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US open-model host with Hopper/Blackwell fleet.", "sources": ["https://www.together.ai/clusters"]},
+    "Fireworks": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US inference host running Blackwell/MI355X for large MoEs and Hopper for dense.", "sources": ["https://docs.fireworks.ai/"]},
+    "DeepInfra": {"large_moe": "b200", "dense_or_small": "h200", "basis": "US GPU host running B200/H200/H100 fleets.", "sources": ["https://deepinfra.com/"]},
+    "Nebius": {"large_moe": "b200", "dense_or_small": "h200", "basis": "Nebius Token Factory runs H200 and B200 clusters in FI/FR/US.", "sources": ["https://nebius.com/services/token-factory/enterprise-grade-inference"]},
+    "Crusoe": {"large_moe": "b200", "dense_or_small": "h200", "basis": "Crusoe Cloud operates H100/H200/GB200 AI factories.", "sources": ["https://docs.crusoe.ai/"]},
+    "CoreWeave": {"large_moe": "b200", "dense_or_small": "h200", "basis": "CoreWeave operates H100/H200/GB200 GPU cloud clusters.", "sources": ["https://docs.coreweave.com/"]},
+    "BaseTen": {"large_moe": "b200", "dense_or_small": "h200", "basis": "Multi-cloud inference host on Hopper/Blackwell GPUs.", "sources": ["https://www.baseten.co/"]},
+    "Novita": {"large_moe": "b200", "dense_or_small": "h100", "basis": "GPU cloud inference host on H100/H200/B200.", "sources": ["https://novita.ai/"]},
+    "Nvidia": {"large_moe": "b200", "dense_or_small": "h200", "basis": "NVIDIA NIM first-party endpoints on Blackwell/Hopper.", "sources": ["https://build.nvidia.com/"]},
+    "DeepSeek": {"large_moe": "h800", "dense_or_small": "h800", "basis": "DeepSeek-V3/R1 technical report documents H800 clusters in PRC.", "sources": ["https://arxiv.org/abs/2412.19437"]},
+    "Baidu": {"large_moe": "h800", "dense_or_small": "h800", "basis": "PRC first-party host constrained to H800/domestic Hopper-class equivalents.", "sources": ["https://cloud.baidu.com/"]},
+    "StreamLake": {"large_moe": "h800", "dense_or_small": "h800", "basis": "PRC first-party host modeled at Hopper-class baseline.", "sources": ["https://www.streamlake.com/"]},
+    "Alibaba": {"large_moe": {"h100": 0.50, "h200": 0.50}, "dense_or_small": "h100", "basis": "International Singapore/US Model Studio nodes outside mainland China.", "sources": ["https://www.alibabacloud.com/help/en/model-studio/regions.md"]},
+    "Tencent": {"large_moe": {"h100": 0.50, "h200": 0.50}, "dense_or_small": "h100", "basis": "International Singapore gateway modeled on Hopper-class fleet.", "sources": ["https://www.tencentcloud.com/"]},
+    "Chutes": {"large_moe": {"h200": 0.50, "b200": 0.15, "h100": 0.35}, "dense_or_small": {"h200": 0.50, "b200": 0.15, "h100": 0.35}, "basis": "Chutes Bittensor subnet public miner inventory (~50% H200, 15% B200, 35% H100-class).", "sources": ["https://chutes.ai/"]},
+    "Amazon Bedrock": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "AWS managed inference fleet spans Hopper, Blackwell, and custom Trainium silicon.", "sources": ["https://aws.amazon.com/bedrock/"]},
+    "Azure": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Azure AI Foundry fleet spans ND H100/H200 and GB200/B200 clusters.", "sources": ["https://learn.microsoft.com/en-us/azure/ai-foundry/"]},
+    "Google": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Vertex AI runs open models on H100/H200/B200 (Gemini first-party models run on TPUs).", "sources": ["https://cloud.google.com/vertex-ai"]}
+  },
+  "global_fallback": {
+    "large_moe": {"h200": 0.50, "b200": 0.50},
+    "dense_or_small": {"h100": 0.80, "b200": 0.20},
+    "as_of": "2026-12-04",
+    "basis": "Dated global fleet blend when provider hardware is unknown: 50/50 Hopper/Blackwell for >=100B MoEs, 80/20 H100/Blackwell otherwise."
+  }
+}

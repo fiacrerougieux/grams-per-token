@@ -1,0 +1,338 @@
+"""Offline tests for token_carbon.py. Run: python3 -m unittest test_token_carbon -v"""
+import unittest
+from unittest import mock
+
+import token_carbon as tc
+
+FAKE_DCS = {
+    "aws-eu-west-1": {"zoneKey": "IE"},
+    "aws-us-east-1": {"zoneKey": "US-MIDA-PJM"},
+    "gcp-europe-west1": {"zoneKey": "BE"},
+    "azure-eastus": {"zoneKey": "US-MIDA-PJM"},
+    "azure-eastus2": {"zoneKey": "US-MIDA-PJM"},
+}
+
+
+class TokenCarbonTests(unittest.TestCase):
+    def test_flop_prefill_invariant_to_gpu_count_and_no_moe_inflation(self):
+        # Compute-bound FLOP prefill must be invariant to GPU count (e.g. DeepSeek-R1 16 GPUs vs 8 GPUs).
+        ls, lk = tc.model_context_profile("deepseek/deepseek-r1", 671, 37)
+        e_16 = tc.energy(671, 37, out_tokens=1000, gen_time_s=40.0, quant_bits=8,
+                         uncached_in_tokens=1000, l_star=ls, l_kv=lk)
+        e_8 = tc.energy(335, 37, out_tokens=1000, gen_time_s=40.0, quant_bits=8,
+                        uncached_in_tokens=1000, l_star=ls, l_kv=lk)
+        self.assertEqual(e_16.gpus, 16)
+        self.assertEqual(e_8.gpus, 8)
+        self.assertAlmostEqual(e_16.prefill_wh, e_8.prefill_wh, places=12)
+        # Short-context MoE prefill per token is ~1.5-2.5% of decode (not 12% * 16 GPUs!)
+        ratio = e_16.prefill_wh / e_16.decode_wh
+        self.assertGreater(ratio, 0.01)
+        self.assertLess(ratio, 0.03)
+        self.assertAlmostEqual(e_16.gpu_wh, e_16.decode_wh + e_16.prefill_wh, places=12)
+
+    def test_prompt_cache_pays_cache_read_and_cross_attention(self):
+        # Appending 1k uncached tokens onto a 100k cached prefix must pay both cache-read energy
+        # AND quadratic cross-attention 2*C*U / L* (so prefill >> 1k standalone).
+        ls, lk = tc.model_context_profile("deepseek/deepseek-r1", 671, 37)
+        e_standalone = tc.energy(671, 37, out_tokens=100, gen_time_s=5.0, quant_bits=8,
+                                 uncached_in_tokens=1000, cached_in_tokens=0, l_star=ls, l_kv=lk)
+        e_cached = tc.energy(671, 37, out_tokens=100, gen_time_s=5.0, quant_bits=8,
+                             uncached_in_tokens=1000, cached_in_tokens=100_000, l_star=ls, l_kv=lk)
+        e_full_uncached = tc.energy(671, 37, out_tokens=100, gen_time_s=5.0, quant_bits=8,
+                                    uncached_in_tokens=101_000, cached_in_tokens=0, l_star=ls, l_kv=lk)
+        self.assertGreater(e_cached.cache_read_wh, 0.0)
+        self.assertEqual(e_standalone.cache_read_wh, 0.0)
+        # Cross-attention multiplier: 1 + (2*100k + 1k)/30k = 7.7x
+        self.assertGreater(e_cached.context_prefill_mult, 7.0)
+        self.assertGreater(e_cached.prefill_wh, 5.0 * e_standalone.prefill_wh)
+        # Still much cheaper than recomputing all 101k tokens uncached!
+        self.assertLess(e_cached.prefill_wh, 0.20 * e_full_uncached.prefill_wh)
+
+    def test_low_batch_increases_energy(self):
+        e_sat = tc.energy(70, 70, out_tokens=100, gen_time_s=2.0, quant_bits=8, batch=64)
+        e_int = tc.energy(70, 70, out_tokens=100, gen_time_s=2.0, quant_bits=8, batch=8)
+        self.assertGreater(e_int.server_wh, e_sat.server_wh)
+        self.assertGreater(e_int.embodied_g, e_sat.embodied_g)
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_generation_time_not_double_counted_with_latency(self, *_):
+        # Mirrors actual OpenRouter non-streamed Bedrock probe where latency == generation_time == 1772 ms.
+        gen = {
+            "model": "openai/gpt-oss-120b",
+            "provider_name": "Amazon Bedrock",
+            "native_tokens_prompt": 82,
+            "native_tokens_completion": 136,
+            "native_tokens_cached": 0,
+            "native_tokens_reasoning": 19,
+            "latency": 1772,
+            "generation_time": 1772,
+            "data_region": "europe",
+        }
+        fp = tc.footprint(gen, endpoint_tag="amazon-bedrock/eu-west-1")
+        ls, lk = tc.model_context_profile("openai/gpt-oss-120b", 117, 5.1)
+        e_expected = tc.energy(117, 5.1, 136, 1.772, quant_bits=4, uncached_in_tokens=82,
+                               l_star=ls, l_kv=lk, idle_overhead=tc.IDLE_OVERHEAD_MID)
+        self.assertAlmostEqual(fp.embodied_g, e_expected.embodied_g, places=9)
+        # Published AWS 2025 PUE 1.14 applied automatically as a tight band.
+        self.assertEqual(fp.pue, 1.14)
+        self.assertEqual(fp.pue_band, (1.14, 1.14, 1.14))
+        self.assertLess(fp.energy_wh_low, fp.energy_wh)
+        self.assertGreater(fp.energy_wh_high, fp.energy_wh)
+        self.assertIsNotNone(fp.inferencex_benchmark)
+        self.assertEqual(fp.provenance["pue_source"], "published")
+        self.assertEqual(fp.provenance["quant_source"], "model_native")
+        self.assertTrue(fp.provenance["quant_widened_to_16bit"])
+        self.assertEqual(fp.provenance["energy_tier"], 1)
+        self.assertIn("PowerX empirical", fp.summary())
+        self.assertIn("provenance:", fp.summary())
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_cached_prompt_reduces_prefill_energy(self, *_):
+        base = {
+            "model": "deepseek/deepseek-chat-v3",
+            "provider_name": "DeepInfra",
+            "native_tokens_prompt": 10000,
+            "native_tokens_completion": 50,
+            "latency": 300,
+            "generation_time": 900,
+        }
+        fp_uncached = tc.footprint({**base, "native_tokens_cached": 0})
+        fp_cached = tc.footprint({**base, "native_tokens_cached": 9500})
+        self.assertEqual(fp_cached.tokens_in_cached, 9500)
+        self.assertEqual(fp_cached.tokens_in_uncached, 500)
+        self.assertLess(fp_cached.prefill_wh, fp_uncached.prefill_wh)
+        self.assertLess(fp_cached.energy_wh, fp_uncached.energy_wh)
+        self.assertIn("9500/10000 input tokens served from cache", " ".join(fp_cached.notes))
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_zone_scoped_btm_gas_blending(self, *_):
+        # xAI blends US-TEN-TVA and US-MIDW-MISO with 30-100% simple-cycle gas.
+        gen_xai = {
+            "model": "meta-llama/llama-3.1-8b-instruct",
+            "provider_name": "xAI",
+            "native_tokens_prompt": 50,
+            "native_tokens_completion": 50,
+            "generation_time": 500,
+        }
+        fp_xai = tc.footprint(gen_xai)
+        self.assertTrue(fp_xai.provenance["btm_blended"])
+        self.assertTrue(any("behind-the-meter" in n for n in fp_xai.notes))
+        # Upper carbon bound must exceed raw grid max (423.2 gCO2e/kWh) because BTM high = 600 direct.
+        raw_hi_g = 423.2 * fp_xai.energy_wh_high / 1000
+        self.assertGreater(fp_xai.usage_g_high, raw_hi_g)
+
+        # OpenAI blends ONLY US-TEX-ERCO; Azure eastus (US-MIDA-PJM) remains unblended!
+        gen_oai = {
+            "model": "meta-llama/llama-3.1-8b-instruct",
+            "provider_name": "OpenAI",
+            "native_tokens_prompt": 50,
+            "native_tokens_completion": 50,
+            "generation_time": 500,
+        }
+        fp_oai_pjm = tc.footprint(gen_oai, zones=["US-MIDA-PJM"])
+        fp_oai_erco = tc.footprint(gen_oai, zones=["US-TEX-ERCO"])
+        self.assertFalse(fp_oai_pjm.provenance["btm_blended"])
+        self.assertTrue(fp_oai_erco.provenance["btm_blended"])
+        self.assertGreater(fp_oai_erco.usage_g_high, 334.1 * fp_oai_erco.energy_wh_high / 1000)
+
+        # Crusoe is explicitly unflagged for BTM.
+        fp_crusoe = tc.footprint({**gen_oai, "provider_name": "Crusoe"}, zones=["US-TEX-ERCO"])
+        self.assertFalse(fp_crusoe.provenance["btm_blended"])
+        self.assertFalse(tc.provider_btm("Crusoe"))
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_inferred_quant_widens_high_only_when_unreported(self, *_):
+        base = {
+            "model": "openai/gpt-oss-120b",
+            "provider_name": "Amazon Bedrock",
+            "native_tokens_prompt": 500,
+            "native_tokens_completion": 200,
+            "generation_time": 2000,
+        }
+        fp_inferred = tc.footprint(base, endpoint_tag="amazon-bedrock/eu-west-1")
+        fp_reported = tc.footprint({**base, "quantization": "fp4"}, endpoint_tag="amazon-bedrock/eu-west-1")
+        fp_tag = tc.footprint(base, endpoint_tag="amazon-bedrock/fp4/eu-west-1")
+
+        # Same low/mid (all FP4), but unreported precision widens high to allow 16-bit sizing.
+        self.assertAlmostEqual(fp_inferred.energy_wh, fp_reported.energy_wh, places=9)
+        self.assertGreater(fp_inferred.energy_wh_high, fp_reported.energy_wh_high)
+        self.assertAlmostEqual(fp_reported.energy_wh_high, fp_tag.energy_wh_high, places=9)
+        self.assertTrue(fp_inferred.provenance["quant_widened_to_16bit"])
+        self.assertFalse(fp_reported.provenance["quant_widened_to_16bit"])
+        self.assertFalse(fp_tag.provenance["quant_widened_to_16bit"])
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_pue_class_bands_and_non_stacking_idle(self, *_):
+        gen = {
+            "model": "meta-llama/llama-3.3-70b-instruct",
+            "provider_name": "DeepInfra",
+            "native_tokens_prompt": 1000,
+            "native_tokens_completion": 200,
+            "generation_time": 4000,
+        }
+        fp = tc.footprint(gen, zones=["FR"])
+        # DeepInfra uses neocloud_colo PUE class (1.15-1.40, mid 1.25).
+        self.assertEqual(fp.pue_band, tc.PUE_CLASS_BANDS["neocloud_colo"])
+        self.assertEqual(fp.pue, 1.25)
+        self.assertEqual(fp.provenance["pue_source"], "class:neocloud_colo")
+        # Unknown/decentralized provider still gets default_band (1.10-1.56).
+        fp_chutes = tc.footprint({**gen, "provider_name": "Chutes"}, zones=["FR"])
+        self.assertEqual(fp_chutes.pue_band, tc.DEFAULT_PUE_BAND)
+        self.assertEqual(fp_chutes.provenance["pue_source"], "default_band")
+        # High must NOT stack 1.25x idle on top of B=8.
+        ls, lk = tc.model_context_profile("meta-llama/llama-3.3-70b-instruct", 70, 70)
+        e_b8_stacked = tc.energy(70, 70, 200, 4.0, quant_bits=16, uncached_in_tokens=1000,
+                                 batch=tc.BATCH_LOW_CONCURRENCY, prefill_mfu=tc.PREFILL_MFU_BAND[2],
+                                 l_star=ls, l_kv=lk, idle_overhead=tc.IDLE_OVERHEAD_HIGH_B64)
+        hw_hi = tc.resolve_hardware("DeepInfra", "meta-llama/llama-3.3-70b-instruct", 70, 70)["mult_band"][2]
+        self.assertLess(fp.energy_wh_high, fp.pue_band[2] * e_b8_stacked.server_wh * hw_hi)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_hardware_tiers_and_provenance(self, *_):
+        # Tier 1: DeepInfra DeepSeek-R1 -> B200 exact empirical match
+        fp_t1 = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000,
+        }, zones=["FR"])
+        self.assertEqual(fp_t1.provenance["energy_tier"], 1)
+        self.assertEqual(fp_t1.provenance["hardware_class"], "b200")
+        self.assertEqual(fp_t1.provenance["hardware_source"], "provider_model_override")
+        self.assertIsNotNone(fp_t1.provenance["inferencex_run_id"])
+        self.assertEqual(fp_t1.provenance["inferencex_scenario"], "8k/1k")
+
+        # Tier 2: DeepSeek 1P -> H800 scaled from H200 empirical
+        fp_t2 = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepSeek",
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 20000,
+        }, zones=["CN"])
+        self.assertEqual(fp_t2.provenance["energy_tier"], 2)
+        self.assertEqual(fp_t2.provenance["hardware_class"], "h800")
+        # H800 should use substantially more energy per token than B200!
+        self.assertGreater(fp_t2.energy_wh, 1.5 * fp_t1.energy_wh)
+
+        # Tier 3: Unlisted MoE (qwen3-235b-a22b) -> same-arch gqa_moe interpolation
+        fp_t3 = tc.footprint({
+            "model": "qwen/qwen3-235b-a22b", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 2000, "native_tokens_completion": 500, "generation_time": 5000,
+        }, zones=["FR"])
+        self.assertEqual(fp_t3.provenance["energy_tier"], 3)
+        self.assertEqual(fp_t3.provenance["energy_source"], "tier3_arch_interpolated")
+
+        # Tier 4: Dense model (Llama 3.1 8B) on DeepInfra -> parametric_hw
+        fp_t4 = tc.footprint({
+            "model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 20000, "native_tokens_completion": 100, "generation_time": 3000,
+        }, zones=["FR"])
+        self.assertEqual(fp_t4.provenance["energy_tier"], 4)
+        self.assertGreater(fp_t4.provenance["context_prefill_mult"], 1.25)
+        self.assertGreater(fp_t4.provenance["context_decode_mult"], 2.0)
+        self.assertTrue(any("long-context scaling applied" in n for n in fp_t4.notes))
+        self.assertEqual(fp_t4.provenance["grid_live_zones"], 0)
+        self.assertEqual(fp_t4.provenance["grid_total_zones"], 1)
+        self.assertEqual(fp_t4.provenance["grid_live_share"], 0.0)
+        self.assertEqual(fp_t4.provenance["lca_scope"], "inference_operational_and_server_embodied")
+
+        # Tier 5: Non-GPU provider (Groq) -> parametric H100 proxy
+        fp_t5 = tc.footprint({
+            "model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "Groq",
+            "native_tokens_prompt": 500, "native_tokens_completion": 200, "generation_time": 500,
+        }, zones=["FR"])
+        self.assertEqual(fp_t5.provenance["energy_tier"], 5)
+        self.assertEqual(fp_t5.provenance["hardware_class"], "non_gpu")
+
+        # User hardware override
+        fp_ov = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepSeek",
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 12000,
+        }, zones=["CN"], hardware="b200")
+        self.assertEqual(fp_ov.provenance["hardware_class"], "b200")
+        self.assertEqual(fp_ov.provenance["hardware_source"], "user")
+        self.assertEqual(fp_ov.provenance["energy_tier"], 1)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_streamed_sums_ttft_and_decode_and_caps_queue_stall(self, *_):
+        # Mirrors actual OpenRouter streamed probe: latency=29 ms (TTFT), generation_time=47 ms (decode).
+        streamed = {
+            "model": "meta-llama/llama-3.1-8b-instruct",
+            "provider_name": "DeepInfra",
+            "streamed": True,
+            "native_tokens_prompt": 46,
+            "native_tokens_completion": 60,
+            "latency": 29,
+            "generation_time": 47,
+        }
+        fp_s = tc.footprint(streamed, zones=["FR"])
+        ls8, lk8 = tc.model_context_profile("meta-llama/llama-3.1-8b-instruct", 8, 8)
+        e_expected = tc.energy(8, 8, 60, 0.076, quant_bits=16, uncached_in_tokens=46,
+                               l_star=ls8, l_kv=lk8, idle_overhead=tc.IDLE_OVERHEAD_MID)
+        self.assertAlmostEqual(fp_s.embodied_g, e_expected.embodied_g, places=9)
+
+        # Runaway queue stall (60 s TTFT on a short 60-token call) is capped at the EcoLogits bound.
+        stalled = {**streamed, "latency": 60000}
+        fp_cap = tc.footprint(stalled, zones=["FR"])
+        self.assertTrue(any("capped at EcoLogits bound" in n for n in fp_cap.notes))
+        self.assertLess(fp_cap.embodied_g, tc.energy(8, 8, 60, 60.047, quant_bits=16, uncached_in_tokens=46).embodied_g)
+
+        # Legitimate long-prefill / short-output call is NOT clipped because prefill tokens enter the bound.
+        long_pre = {
+            "model": "meta-llama/llama-3.3-70b-instruct",
+            "provider_name": "DeepInfra",
+            "streamed": True,
+            "native_tokens_prompt": 16000,
+            "native_tokens_completion": 10,
+            "latency": 2000,
+            "generation_time": 200,
+        }
+        fp_lp = tc.footprint(long_pre, zones=["FR"])
+        self.assertFalse(any("capped at EcoLogits bound" in n for n in fp_lp.notes))
+        ls70, lk70 = tc.model_context_profile("meta-llama/llama-3.3-70b-instruct", 70, 70)
+        e_lp = tc.energy(70, 70, 10, 2.2, quant_bits=16, uncached_in_tokens=16000,
+                         l_star=ls70, l_kv=lk70, idle_overhead=tc.IDLE_OVERHEAD_MID)
+        self.assertAlmostEqual(fp_lp.embodied_g, e_lp.embodied_g, places=9)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_log_rss_tighter_than_corner_stacking_and_closed_model_labeled(self, *_):
+        # Closed/unlisted model requires user-supplied sizes, widens band by ±50% in log-RSS, and prints [estimated size].
+        gen_closed = {
+            "model": "openai/gpt-4o",
+            "provider_name": "OpenAI",
+            "native_tokens_prompt": 1000,
+            "native_tokens_completion": 500,
+            "generation_time": 10000,
+        }
+        fp_closed = tc.footprint(gen_closed, total_b=200, active_b=200, zones=["US-TEX-ERCO"])
+        self.assertEqual(fp_closed.provenance["model_size_source"], "user_estimated")
+        self.assertEqual(fp_closed.provenance["uncertainty_method"], "log_rss")
+        self.assertIn("[estimated size]", fp_closed.summary())
+        self.assertTrue(any("user-estimated" in n for n in fp_closed.notes))
+
+        # Log-RSS multi-factor energy band is strictly tighter than multiplying every worst corner.
+        gen_r1 = {
+            "model": "deepseek/deepseek-r1",
+            "provider_name": "DeepSeek",
+            "native_tokens_prompt": 8000,
+            "native_tokens_completion": 1000,
+            "generation_time": 20000,
+        }
+        fp_r1 = tc.footprint(gen_r1, zones=["CN"])
+        self.assertLess(fp_r1.energy_wh_high / fp_r1.energy_wh_low, 15.0)
+
+        # Tier-1 iso-interactivity operating point moves monotonically with observed decode speed on same GPU.
+        slow = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 25000,  # 40 tok/s
+        }, zones=["FR"], hardware="b200")
+        fast = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 6250,   # 160 tok/s
+        }, zones=["FR"], hardware="b200")
+        self.assertGreater(fast.energy_wh, slow.energy_wh)
+
+
+if __name__ == "__main__":
+    unittest.main()

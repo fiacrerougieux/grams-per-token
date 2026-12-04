@@ -1,0 +1,140 @@
+{
+  "_meta": {
+    "description": "Shared Python/JavaScript calculator parity test cases checked by test_calculator_parity.py against token_carbon.py and docs/index.html.",
+    "tolerance_rel": 0.01
+  },
+  "cases": [
+    {
+      "name": "llama_8b_h100_1k_1k_tier4",
+      "model": "meta-llama/llama-3.1-8b-instruct",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "h100",
+      "uncached_in": 1000,
+      "cached_in": 0,
+      "out_tokens": 1000,
+      "tps": 40
+    },
+    {
+      "name": "llama_8b_h100_8k_1k_long_context",
+      "model": "meta-llama/llama-3.1-8b-instruct",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "h100",
+      "uncached_in": 8000,
+      "cached_in": 0,
+      "out_tokens": 1000,
+      "tps": 40
+    },
+    {
+      "name": "llama_70b_h200_cached_prefix",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "h200",
+      "uncached_in": 1000,
+      "cached_in": 16000,
+      "out_tokens": 500,
+      "tps": 40
+    },
+    {
+      "name": "deepseek_r1_b200_1k_1k_tier1_iso_speed",
+      "model": "deepseek/deepseek-r1",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "b200",
+      "uncached_in": 1000,
+      "cached_in": 0,
+      "out_tokens": 1000,
+      "tps": 80
+    },
+    {
+      "name": "deepseek_r1_b200_8k_1k_tier1_fast",
+      "model": "deepseek/deepseek-r1",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "b200",
+      "uncached_in": 8000,
+      "cached_in": 0,
+      "out_tokens": 1000,
+      "tps": 120
+    },
+    {
+      "name": "deepseek_r1_h800_tier2_chinese_hyperscale",
+      "model": "deepseek/deepseek-r1",
+      "provider_name": "DeepSeek",
+      "provider_tag": "deepseek",
+      "hardware": "h800",
+      "uncached_in": 8000,
+      "cached_in": 0,
+      "out_tokens": 1000,
+      "tps": 40
+    },
+    {
+      "name": "gpt_oss_120b_bedrock_eu_published_pue",
+      "model": "openai/gpt-oss-120b",
+      "provider_name": "Amazon Bedrock",
+      "provider_tag": "amazon-bedrock/eu-west-1",
+      "hardware": "auto",
+      "uncached_in": 1500,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 100
+    },
+    {
+      "name": "xai_btm_gas_blend_ai_factory",
+      "model": "meta-llama/llama-3.1-8b-instruct",
+      "provider_name": "xAI",
+      "provider_tag": "xai",
+      "hardware": "h200",
+      "uncached_in": 1000,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 60
+    },
+    {
+      "name": "openai_ercot_only_btm_blend",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "provider_name": "OpenAI",
+      "provider_tag": "openai",
+      "hardware": "h100",
+      "uncached_in": 1000,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 50
+    },
+    {
+      "name": "qwen3_235b_deepinfra_tier3_arch_proxy",
+      "model": "qwen/qwen3-235b-a22b",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "auto",
+      "uncached_in": 2000,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 60
+    },
+    {
+      "name": "groq_non_gpu_tier5_proxy",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "provider_name": "Groq",
+      "provider_tag": "groq",
+      "hardware": "auto",
+      "uncached_in": 1500,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 150
+    },
+    {
+      "name": "xai_auto_hw_btm_blend",
+      "model": "meta-llama/llama-3.1-8b-instruct",
+      "provider_name": "xAI",
+      "provider_tag": "xai",
+      "hardware": "auto",
+      "uncached_in": 1000,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 60
+    }
+  ]
+}

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Refresh data/inferencex_power.json from SemiAnalysis InferenceX's public API.
+
+Manual offline helper (never called at runtime). Stdlib only.
+Queries both 1k-1k and 8k-1k scenarios across precisions and stores strictly
+single-GPU-family rows with both GPU-measured and IT-modeled J/out-tok (no
+cross-GPU pooling, no silent basis mixing).
+
+License note: SemiAnalysis InferenceX benchmark data and core repository are
+Apache-2.0. This script consumes only the public JSON API.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import statistics
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from pathlib import Path
+
+API_BASE = "https://inferencex.semianalysis.com/api/v1/views/inference"
+OUT_PATH = Path(__file__).resolve().parent.parent / "data" / "inferencex_power.json"
+
+# OpenRouter canonical model_id -> InferenceX model slug
+TARGETS: dict[str, str] = {
+    "deepseek/deepseek-r1": "DeepSeek-R1-0528",
+    "moonshotai/kimi-k2.5": "Kimi-K2.5",
+    "qwen/qwen3.5-397b-a17b": "Qwen-3.5-397B-A17B",
+    "z-ai/glm-5": "GLM-5",
+    "openai/gpt-oss-120b": "gpt-oss-120b",
+    "minimax/minimax-m2.5": "MiniMax-M2.5",
+    "meta-llama/llama-3.3-70b-instruct": "Llama-3.3-70B-Instruct",
+}
+
+# Alias model IDs that share identical architecture + precision with a canonical entry.
+ALIASES: dict[str, str] = {
+    "deepseek/deepseek-r1-0528": "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat": "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat-v3": "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat-v3-0324": "deepseek/deepseek-r1",
+    "deepseek/deepseek-v3.1": "deepseek/deepseek-r1",
+    "meta-llama/llama-3.1-70b-instruct": "meta-llama/llama-3.3-70b-instruct",
+}
+
+SCENARIOS = [
+    ("1k-1k", "1k/1k"),
+    ("8k-1k", "8k/1k"),
+]
+PRECISIONS = ["fp4", "fp8", "bf16"]
+
+
+def _pareto_curve(pairs: list[tuple[float, float]], max_pts: int = 8) -> list[list[float]]:
+    """Lower-right Pareto frontier: lowest J/out-tok achievable at or above each interactivity tok/s.
+
+    Returns sorted [[tok_s, j_per_out], ...] with strictly increasing tok_s and non-decreasing j.
+    """
+    if not pairs:
+        return []
+    # Walk from highest interactivity downward, keeping running minimum J/out-tok.
+    desc = sorted(pairs, key=lambda p: (-p[0], p[1]))
+    frontier: list[tuple[float, float]] = []
+    best_j = float("inf")
+    for tps, j in desc:
+        if j <= best_j:
+            frontier.append((tps, j))
+            best_j = j
+    frontier.reverse()
+    # Deduplicate identical tok_s (keep lowest j)
+    dedup: list[tuple[float, float]] = []
+    for tps, j in frontier:
+        if dedup and abs(tps - dedup[-1][0]) < 0.05:
+            dedup[-1] = (tps, min(j, dedup[-1][1]))
+        else:
+            dedup.append((tps, j))
+    if len(dedup) <= max_pts:
+        return [[round(t, 2), round(j, 4)] for t, j in dedup]
+    # Evenly sample indices including endpoints
+    idxs = sorted({round(i * (len(dedup) - 1) / (max_pts - 1)) for i in range(max_pts)})
+    return [[round(dedup[i][0], 2), round(dedup[i][1], 4)] for i in idxs]
+
+
+def _quantile(vals: list[float], q: float) -> float:
+    s = sorted(vals)
+    if len(s) == 1:
+        return s[0]
+    pos = (len(s) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(s) - 1)
+    frac = pos - lo
+    return s[lo] + frac * (s[hi] - s[lo])
+
+
+def _fetch(ix_model: str, scenario_param: str, precision: str) -> tuple[str, dict | None]:
+    qs = urllib.parse.urlencode({
+        "model": ix_model,
+        "metric": "itModeledJPerOutputToken",
+        "scenario": scenario_param,
+        "precisions": precision,
+        "optimal": "false",
+        "best": "false",
+    })
+    url = f"{API_BASE}?{qs}"
+    req = urllib.request.Request(url, headers={"User-Agent": "grams-per-token/0.2"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return url, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        print(f"  [skip] {ix_model} {scenario_param} {precision}: HTTP {e.code}", file=sys.stderr)
+        return url, None
+    except Exception as e:
+        print(f"  [warn] {ix_model} {scenario_param} {precision}: {e}", file=sys.stderr)
+        return url, None
+
+
+def collect() -> dict:
+    models_out: dict[str, dict] = {}
+    for or_model, ix_model in TARGETS.items():
+        rows_out: list[dict] = []
+        for scen_param, scen_label in SCENARIOS:
+            for prec in PRECISIONS:
+                url, payload = _fetch(ix_model, scen_param, prec)
+                if not payload:
+                    continue
+                table_rows = payload.get("tableRows") or []
+                if not table_rows:
+                    continue
+                # Group strictly by single gpu_family + actual row precision
+                by_key: dict[tuple[str, str], list[dict]] = defaultdict(list)
+                for r in table_rows:
+                    gpu = (r.get("gpu") or "").lower().strip()
+                    r_prec = (r.get("precision") or prec).lower().strip()
+                    if not gpu or r_prec != prec:
+                        continue
+                    by_key[(gpu, r_prec)].append(r)
+
+                for (gpu, r_prec), grp in sorted(by_key.items()):
+                    gpu_js: list[float] = []
+                    it_js: list[float] = []
+                    gpu_pairs: list[tuple[float, float]] = []
+                    it_pairs: list[tuple[float, float]] = []
+                    ratios: list[float] = []
+                    intvtys: list[float] = []
+                    hw_keys: set[str] = set()
+                    dates: list[str] = []
+                    run_ids: list[str] = []
+                    for r in grp:
+                        m = r.get("metrics") or {}
+                        out_tput = m.get("outputTputPerGpu")
+                        watts = r.get("measuredGpuWatts")
+                        it_j = m.get("itModeledJPerOutputToken")
+                        tps_val = float(r["x"]) if (r.get("x") is not None and r["x"] > 0) else None
+                        gpu_j = (watts / out_tput) if (watts and out_tput and watts > 0 and out_tput > 0) else None
+                        if gpu_j is not None:
+                            gpu_js.append(gpu_j)
+                            if tps_val is not None:
+                                gpu_pairs.append((tps_val, gpu_j))
+                        if it_j is not None and it_j > 0:
+                            it_js.append(float(it_j))
+                            if tps_val is not None:
+                                it_pairs.append((tps_val, float(it_j)))
+                        if gpu_j is not None and it_j is not None and it_j > 0:
+                            ratios.append(float(it_j) / gpu_j)
+                        if tps_val is not None:
+                            intvtys.append(tps_val)
+                        if r.get("hwKey"):
+                            hw_keys.add(r["hwKey"])
+                        if r.get("date"):
+                            dates.append(str(r["date"]))
+                        if r.get("runId") is not None:
+                            run_ids.append(str(r["runId"]))
+
+                    if not gpu_js and not it_js:
+                        continue
+                    if gpu_js and it_js:
+                        basis = "both"
+                    elif it_js:
+                        basis = "it_modeled"
+                    else:
+                        basis = "gpu_measured"
+
+                    entry: dict = {
+                        "gpu_family": gpu,
+                        "precision": r_prec,
+                        "scenario": scen_label,
+                        "basis": basis,
+                        "n_points": max(len(it_js), len(gpu_js)),
+                        "frameworks": sorted(hw_keys),
+                        "interactivity_tok_s_p50": round(statistics.median(intvtys), 2) if intvtys else None,
+                        "run_id": run_ids[-1] if run_ids else None,
+                        "date": max(dates) if dates else None,
+                        "source": url,
+                    }
+                    if gpu_js:
+                        entry["gpu_j_p10"] = round(_quantile(gpu_js, 0.10), 4)
+                        entry["gpu_j_p50"] = round(_quantile(gpu_js, 0.50), 4)
+                        entry["gpu_j_p90"] = round(_quantile(gpu_js, 0.90), 4)
+                        if gpu_pairs:
+                            entry["curve_gpu"] = _pareto_curve(gpu_pairs)
+                    if it_js:
+                        entry["it_j_p10"] = round(_quantile(it_js, 0.10), 4)
+                        entry["it_j_p50"] = round(_quantile(it_js, 0.50), 4)
+                        entry["it_j_p90"] = round(_quantile(it_js, 0.90), 4)
+                        if it_pairs:
+                            entry["curve_it"] = _pareto_curve(it_pairs)
+                    if ratios:
+                        entry["it_to_gpu_ratio"] = round(statistics.median(ratios), 3)
+                    rows_out.append(entry)
+
+        if rows_out:
+            models_out[or_model] = {
+                "ix_model": ix_model,
+                "rows": rows_out,
+            }
+            print(f"[ok] {or_model} ({ix_model}): {len(rows_out)} single-GPU rows", file=sys.stderr)
+        else:
+            print(f"[empty] {or_model} ({ix_model}): 0 rows", file=sys.stderr)
+
+    # Filter aliases to those whose target was actually populated.
+    aliases_out = {k: v for k, v in ALIASES.items() if v in models_out}
+    return {
+        "_meta": {
+            "checked": dt.date.today().isoformat(),
+            "source": f"SemiAnalysis InferenceX public API ({API_BASE})",
+            "license": "Apache-2.0 (SemiAnalysis InferenceX benchmark data)",
+            "description": (
+                "Single-GPU-family, single-precision empirical energy per output token (J/out-tok, excl. PUE) "
+                "across 1k/1k and 8k/1k scenarios from InferenceX sweeps (p10 = high-batch efficient frontier, "
+                "p50 = median concurrency config, p90 = low-batch high-interactivity)."
+            ),
+            "it_to_gpu_default_ratio": 1.40,
+            "caveat": (
+                "No cross-GPU pooling. Where only gpu_measured is available (no IT-modeled node power), "
+                "callers normalize to whole-node IT energy via it_to_gpu_default_ratio (1.40x, band 1.30-1.50x)."
+            ),
+        },
+        "aliases": aliases_out,
+        "models": models_out,
+    }
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Refresh data/inferencex_power.json from InferenceX API")
+    p.add_argument("--out", type=Path, default=OUT_PATH)
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args()
+    data = collect()
+    if args.dry_run:
+        print(json.dumps(data, indent=2)[:4000])
+        return
+    if not data["models"]:
+        sys.exit("Refusing to overwrite output: 0 models fetched (check network access).")
+    args.out.write_text(json.dumps(data, indent=2) + "\n")
+    print(f"Wrote {args.out} ({len(data['models'])} canonical models, {len(data['aliases'])} aliases)", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

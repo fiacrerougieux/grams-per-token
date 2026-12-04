@@ -1,0 +1,120 @@
+# grams-per-token
+
+> [!WARNING]
+> **DISCLAIMER: EXPERIMENTAL ESTIMATES ONLY (v0.2.0)**
+>
+> This repository is an early work in progress. Every number it produces is a rough, range-based estimate, **not** metered facility telemetry or audited carbon accounting.
+>
+> - OpenRouter exposes the provider name, not the exact data centre, GPU SKU, batch size, or serving precision behind a request.
+> - Provider locations, GPU fleets, PUE figures, and on-site gas shares are compiled from public sources that can be incomplete or out of date.
+> - Closed models (GPT, Claude, Gemini, Grok) do not publish parameter counts or serving hardware; model training emissions and cooling water use are excluded.
+> - **Do not cite these figures as official footprints or use them for formal GHG reporting without verifying the underlying sources.**
+
+Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter LLM calls. Uses the Python standard library only.
+
+- **Interactive calculator:** [docs/index.html](./docs/index.html) (parity-tested against Python in [`test_calculator_parity.py`](./test_calculator_parity.py))
+- **Carbon-aware router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by worst-case `PUE_high × I_high`, reports grid data sources, and prints a drop-in OpenRouter `provider` filter.
+- **Request footprint:** [`token_carbon.py`](./token_carbon.py) wraps OpenRouter calls and estimates operational and amortized hardware CO2e per request from measured GPU sweeps, hardware multipliers, prompt/cache/output token counts, facility PUE, and grid or on-site gas intensity.
+- **Grid intensity:** [`grid.py`](./grid.py) fetches live average grid carbon intensity from public operators and falls back to annual zone averages offline.
+- **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
+
+## Quick start
+
+```bash
+git clone https://github.com/fiacrerougieux/grams-per-token
+cd grams-per-token
+
+# 1. Works offline or with no keys (UK NESO live + annual averages)
+python3 router.py openai/gpt-oss-120b
+python3 router.py openai/gpt-oss-120b --pinned-only
+
+# 2. Run one live OpenRouter call and estimate its footprint
+export OPENROUTER_API_KEY="sk-or-..."
+python3 token_carbon.py "Explain PUE in one line" \
+  --model deepseek/deepseek-r1 \
+  --provider deepinfra \
+  --hardware b200
+
+# 3. Run the offline test suite (unit, calibration, freshness, JS parity)
+python3 -m unittest discover -v
+```
+
+### API keys
+
+`router.py` works out of the box with no keys. Adding free grid keys replaces annual averages with live operator data.
+
+| Key | Needed for | Where to get it | Env var (or macOS keychain item) |
+|---|---|---|---|
+| **OpenRouter** | `token_carbon.py` live calls | [openrouter.ai/keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` (`openrouter-api-key`) |
+| **EIA Open Data** | Live hourly US grids (free, instant) | [eia.gov/opendata/register.php](https://www.eia.gov/opendata/register.php) | `EIA_API_KEY` (`eia-api-key`) |
+| **ENTSO-E** | Live 15-min EU grids (free) | Register at [transparency.entsoe.eu](https://transparency.entsoe.eu/), email `transparency@entsoe.eu` (`Restful API access`), then create a token in settings | `ENTSOE_API_KEY` (`entsoe-api-key`) |
+| **Electricity Maps** | Global 15-min consumption mix (paid) | [portal.electricitymaps.com](https://portal.electricitymaps.com/) | `ELECTRICITYMAPS_API_KEY` (`electricitymaps-api-key`) |
+
+On macOS you can store keys in Keychain instead of environment variables:
+
+```bash
+security add-generic-password -s openrouter-api-key -a "$USER" -w "sk-or-..."
+security add-generic-password -s eia-api-key -a "$USER" -w "<eia-key>"
+```
+
+## Scope
+
+| Item | Included | Notes |
+|---|---|---|
+| Operational electricity (GPU, host, idle, PUE) | Yes | Measured InferenceX sweeps where available, EcoLogits + FLOP prefill otherwise; independent factors combined via log-space RSS |
+| Hardware embodied emissions | Yes | Inference server and GPU manufacturing amortized over 3 years (`embodied_g`) |
+| Reasoning / chain-of-thought tokens | Yes | Included in OpenRouter's `native_tokens_completion` count; noted when `native_tokens_reasoning` is reported |
+| Model training amortization | No | Not attributed per inference call |
+| Datacenter cooling water (WUE) | No | Rarely disclosed at site level |
+| Marginal grid intensity (MOER / SRMER) | No | Routing and accounting use average grid carbon intensity |
+
+## Closed models
+
+`MODELS` only lists open-weight models with published total and active parameter counts. Proprietary model families are excluded:
+
+- OpenAI (`openai/gpt-*`, `openai/o1*`, `openai/o3*`, `openai/o4*`), except open-weight `openai/gpt-oss-120b` and `openai/gpt-oss-20b`
+- Anthropic (`anthropic/claude-*`)
+- Google (`google/gemini-*`), except open-weight `google/gemma-*`
+- xAI (`x-ai/grok-*`)
+
+To estimate a closed model, pass explicit `total_b=` and `active_b=` values to `footprint()`. Any model outside `MODELS` gets `provenance["model_size_source"] = "user_estimated"`, an extra `±50%` size-uncertainty factor, and an `[estimated size]` tag in `Footprint.summary()`.
+
+## Grid backends (tried in order)
+
+| Priority | Source | Coverage | Resolution | Key (macOS keychain / env) |
+|---|---|---|---|---|
+| 1 | Electricity Maps API | All zones | 15 min | `electricitymaps-api-key` / `ELECTRICITYMAPS_API_KEY` |
+| 2 | UK NESO Carbon Intensity | `GB` | 30 min | none |
+| 3 | ENTSO-E Transparency | 74 EU zones | 15–60 min | `entsoe-api-key` / `ENTSOE_API_KEY` |
+| 4 | EIA Open Data | US balancing areas | Hourly (~1 day lag) | `eia-api-key` / `EIA_API_KEY` |
+| 5 | [`data/annual_intensity.json`](./data/annual_intensity.json) | 45 zones | Annual | none (offline fallback) |
+
+Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resolve via Electricity Maps' data centre map, downloaded at runtime and cached in `~/.cache/grams-per-token/`.
+
+`router.py` uses live average carbon intensity (ACI) rather than marginal emission rates. Electricity Maps retired its marginal endpoints in 2025, WattTime's free tier only exposes `co2_moer` for `CAISO_NORTH`, and no free live marginal feed covers Europe or the UK. Average intensity also aligns with location-based GHG Protocol Scope 2 accounting and avoids noisy cross-region rankings seen in short-run marginal signals (Sukprasert et al. 2024; Wiesner & Kao 2025).
+
+## Data and reports
+
+- [`data/inferencex_power.json`](./data/inferencex_power.json): single-GPU, single-precision `J/out-tok` sweeps (`1k/1k` and `8k/1k`) and speed-vs-energy curves from SemiAnalysis InferenceX (Apache-2.0). Refresh quarterly with `python3 scripts/refresh_inferencex.py`.
+- [`data/provider_hardware.json`](./data/provider_hardware.json): H100-relative GPU multipliers (`H200`, `B200`, `B300`, `GB200`, `GB300`, `MI355X`, `MI300X/325X`), known `(provider, model)` deployments, and default fleet mixes. Override any call with `--hardware`.
+- [`data/provider_zones.json`](./data/provider_zones.json): 73 OpenRouter providers mapped to grid zones with confidence tags, published fleet PUEs (Google `1.09`, AWS `1.14`, Azure `1.17`, Baidu `1.20`, Nebius `1.25`), facility-class PUE bands, and zone-scoped on-site gas blends (xAI, OpenAI ERCOT, MARA ERCOT).
+- [`data/annual_intensity.json`](./data/annual_intensity.json): annual grid averages for 45 zones (Ember 2024/2025, US EPA eGRID2023 Rev 2, ECCC NIR, Australian DCCEEW NGA Factors 2025).
+- [`reports/Benchmark and estimator comparison.md`](./reports/Benchmark%20and%20estimator%20comparison.md): calibration checks against InferenceX, ML.ENERGY, Google Gemini (`0.24 Wh`), Epoch AI, OpenAI, TokenPowerBench, Mistral LCA, and `llm-carbon-index`.
+- [`reports/Accuracy deep research.md`](./reports/Accuracy%20deep%20research.md): notes on provider infrastructure, post-H100 GPU fleets, long-context prefill/KV scaling, and marginal grid APIs.
+- [`reports/OpenRouter provider data centre locations.md`](./reports/OpenRouter%20provider%20data%20centre%20locations.md): source notes for the 73 provider location mappings.
+
+`test_calibration.py` warns if any reference JSON file is more than 180 days old. If you run an OpenRouter endpoint and want to correct its hardware, regions, PUE, or power source, open a [Provider Data Correction](../../issues/new?template=provider-data-correction.yml) issue.
+
+## Limitations
+
+- **Provider locations:** OpenRouter names the provider, not the facility. Unpinned providers (OpenAI, Anthropic, Google AI Studio, untagged Mistral/Fireworks, brokers, and decentralised pools) produce wide ranges.
+- **Non-GPU accelerators:** Groq, Cerebras, SambaNova, and Tenstorrent have no audited batched `J/tok` benchmarks and fall back to a widened H100 proxy (`0.5–2.0×`).
+- **Sparse MoEs without measured rows:** The pure parametric fallback underpredicts extreme-sparsity MoEs (`openai/gpt-oss-120b`, 5.1B active of 117B total) by roughly 2.5× because it scales decode by active parameters even when large batches touch all experts. Models in `inferencex_power.json` use measured curves instead.
+- **Grid mix basis and lag:** Free feeds (ENTSO-E, EIA, NESO) report local generation rather than consumption-based cross-border flows. EIA lags by roughly 15–18 hours. Annual fallbacks mix lifecycle (Ember) and direct (eGRID, NIR, NGA) factors; mixed ranges are flagged, and on-site gas blends match each zone's basis.
+
+## References
+
+- GPU decode curve: Rincé, S. & Banse, A. (2025), *EcoLogits: Evaluating the Environmental Impacts of Generative AI*, JOSS 10(111), 7471.
+- Empirical power benchmarks: SemiAnalysis InferenceX (`inferencex.semianalysis.com`, Apache-2.0) and ML.ENERGY Benchmark v3 (Apache-2.0).
+- Long-context scaling: Krupp et al. (`arXiv:2610.39621`), TokenPowerBench (AAAI 2026), Microsoft Research (`arXiv:2603.17280`).
+- Zone codes and fuel emission factors: `electricitymaps-contrib`.

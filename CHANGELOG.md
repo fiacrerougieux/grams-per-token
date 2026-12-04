@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to `grams-per-token` are documented in this file.
+
+## [0.2.0] - 2026-12-04
+
+### Added
+- **Hardware-aware 5-tier energy pipeline (`token_carbon.py`, `data/provider_hardware.json`):**
+  - Tier 1 exact single-GPU InferenceX lookup with iso-interactivity Pareto curve interpolation (`curve_it` / `curve_gpu`), Tier 2 cross-GPU multiplier scaling, Tier 3 same-architecture MoE interpolation, Tier 4 parametric EcoLogits + FLOP prefill × hardware multiplier, Tier 5 non-GPU widened H100 proxy.
+  - CLI `--hardware` and `footprint(..., hardware=...)` override (`h100`, `h800`, `h200`, `b200`, `b300`, `gb200`, `gb300`, `mi355x`, `mi300x`, `mi325x`).
+  - Manual offline refresh helper `scripts/refresh_inferencex.py` (stdlib only, Apache-2.0 InferenceX API).
+- **FLOP-based quadratic prefill & architecture-level KV-cache decode scaling:**
+  - Replaced `prefill_ratio * f_e * gpus` (which inflated 16-GPU MoE prefill 5–8×) with GPU-count-invariant `PREFILL_WH_PER_B_ACTIVE_BF16 = 7.9e-7` + cache-read energy (`2–10%`) + exact cached-prefix cross-attention `U + ((C+U)² − C²)/L*`.
+  - Architecture-level `L_kv` (`mla_moe`, `hybrid_moe`, `gqa_moe`, `dense`) validated out-of-sample against InferenceX iso-interactivity `8k/1k ÷ 1k/1k` ratios and TokenPowerBench dense 70B `2k → 10k`.
+- **Log-space root-sum-square (RSS) uncertainty propagation:**
+  - Combines independent energy uncertainty factors (operating-point/batch, hardware multiplier, IT/GPU conversion, idle headroom, inferred precision, unlisted model size, PUE band) and grid intensity bands in log space so bands stay physically realistic instead of stacking every worst-case corner.
+- **Closed/unlisted model labeling:**
+  - Models outside `MODELS` receive `provenance["model_size_source"] = "user_estimated"`, an additional `±50%` log-RSS size band, and `[estimated size]` in `Footprint.summary()`.
+- **Facility PUE classes, updated PUEs, location fixes & zone-scoped BTM gas blends:**
+  - Published PUEs updated: AWS `1.14` (incl. `Amazon Nova`), Azure `1.17`, Google `1.09`, Baidu `1.20`, Nebius `1.25`.
+  - Added `pue_class` bands (`hyperscaler`, `ai_factory`, `neocloud_colo`, `chinese_hyperscale`, `retail_colo`).
+  - Removed Mistral `SE-SE3` (added `SE-SE2` to `data/annual_intensity.json` for 2027), moved Fireworks US zones to `fireworks/us`, upgraded Nebius/CoreWeave/Cerebras/Tencent/Amazon Nova to `official`, corrected Groq Saudi site to Dammam.
+  - Zone-scoped BTM gas blends matching each zone's `direct`/`lifecycle` basis for xAI (`US-TEN-TVA`, `US-MIDW-MISO`), OpenAI (`US-TEX-ERCO` only), and MARA (`US-TEX-ERCO` CCGT).
+- **Automated parity, non-circular calibration & freshness tests:**
+  - `test_calculator_parity.py` + `data/calculator_parity_cases.json` enforce `<1%` parity between `token_carbon.py` and `docs/index.html` via Node.js.
+  - `test_calibration.py` tests pure parametric Tier 4 directly against InferenceX rows (non-circular), 11 held-out Tier-2 cross-GPU pairs, out-of-sample `L_kv`, and warns when reference JSON dates exceed 180 days.
+- **Provider data correction issue template:** `.github/ISSUE_TEMPLATE/provider-data-correction.yml`.
+
+### Migration notes (from `0.1.x` to `0.2.0`)
+1. **`data/provider_zones.json` `btm_power` → structured `btm`:**
+   - The boolean `"btm_power": true` key on provider entries is replaced by a zone-scoped `"btm"` object (`{"zones": [...], "f_btm": [lo, hi], "ef_lifecycle": [lo, mid, hi], "ef_direct": [lo, mid, hi], "fuel": "..."}`).
+   - `token_carbon.provider_btm(provider) -> bool` remains backward-compatible (returns `True` whenever `btm` or legacy `btm_power` is present). Use `token_carbon.provider_btm_spec(provider)` and `token_carbon.blend_zone_intensity(grid_entry, spec)` for structured blending.
+   - `router.EndpointScore` retains `btm_power: bool` and adds `btm_blended: bool` (True only when at least one candidate zone falls inside `btm["zones"]`).
+2. **`data/inferencex_power.json` schema:**
+   - Replaced flat pooled per-model dicts (`j_per_out_token_p10/med/p90`, mixed `hardware` lists) with `{"aliases": {...}, "models": {id: {"ix_model": ..., "rows": [...]}}}` where each row is strictly single-`gpu_family`, single-`precision`, single-`scenario`, with `gpu_j_*`, `it_j_*`, and Pareto curves `curve_gpu` / `curve_it`.
+3. **`token_carbon.energy()` parameters:**
+   - Replaced `prefill_ratio` with `cached_in_tokens`, `prefill_mfu`, `cache_read_fraction`, `l_star`, and `l_kv`. Legacy constants `PREFILL_RATIO_BAND` and `PREFILL_TO_DECODE_RATIO` remain exported for callers importing them.
+4. **`Footprint.provenance` keys:**
+   - All existing keys (`grid_live_zones`, `grid_total_zones`, `grid_live_share`, `pue_source`, `quant_source`, `quant_bits`, `quant_widened_to_16bit`, `energy_source`, `has_empirical_benchmark`, `lca_scope`) are preserved.
+   - New keys added: `pue_class`, `energy_tier`, `energy_basis`, `hardware_class`, `hardware_source`, `hardware_multiplier`, `inferencex_run_id`, `inferencex_scenario`, `operating_tps`, `model_size_source`, `context_prefill_mult`, `context_decode_mult`, `uncertainty_method`, `btm_blended`.
+   - `pue_source` may now be `"class:<pue_class>"` in addition to `"published"`, `"user"`, and `"default_band"`.
+   - `energy_source` now reports the tier label (`"tier1_empirical_exact"` … `"tier5_parametric_h100_fallback"`) instead of static `"parametric_h100"`.

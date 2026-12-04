@@ -1,0 +1,127 @@
+"""Automated parity check between token_carbon.py and the inline JS calculator in docs/index.html.
+
+Run: python3 -m unittest test_calculator_parity -v
+"""
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import token_carbon as tc
+
+HERE = Path(__file__).parent
+HTML_PATH = HERE / "docs" / "index.html"
+CASES_PATH = HERE / "data" / "calculator_parity_cases.json"
+
+FAKE_DCS = {
+    "aws-eu-west-1": {"zoneKey": "IE"},
+    "aws-us-east-1": {"zoneKey": "US-MIDA-PJM"},
+    "aws-us-east-2": {"zoneKey": "US-MIDA-PJM"},
+    "aws-us-west-2": {"zoneKey": "US-NW-PACW"},
+    "gcp-europe-west1": {"zoneKey": "BE"},
+    "gcp-us-central1": {"zoneKey": "US-MIDW-MISO"},
+    "gcp-us-east5": {"zoneKey": "US-MIDA-PJM"},
+    "azure-swedencentral": {"zoneKey": "SE-SE3"},
+    "azure-eastus": {"zoneKey": "US-MIDA-PJM"},
+    "azure-eastus2": {"zoneKey": "US-MIDA-PJM"},
+}
+
+
+def _extract_js() -> str:
+    html = HTML_PATH.read_text()
+    m = re.search(r"<script>\s*(.*?)\s*</script>", html, re.S)
+    if not m:
+        raise AssertionError("No <script> block found in docs/index.html")
+    return m.group(1)
+
+
+class CalculatorParityTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node binary not available")
+    def test_js_syntax_valid(self):
+        js = _extract_js()
+        with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=False) as f:
+            f.write(js)
+            tmp_path = Path(f.name)
+        try:
+            res = subprocess.run(["node", "--check", str(tmp_path)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"node --check failed:\n{res.stderr}")
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    @unittest.skipUnless(shutil.which("node"), "node binary not available")
+    def test_python_and_js_calculator_parity(self):
+        spec = json.loads(CASES_PATH.read_text())
+        cases = spec["cases"]
+        tol = float(spec["_meta"]["tolerance_rel"])
+
+        js = _extract_js()
+        core = js[js.index("const A="):js.index("const S=")]
+        harness = (
+            core
+            + "\nconst CASES = "
+            + json.dumps(cases)
+            + """;
+const out = CASES.map(c => {
+  const m = MODELS.find(x => x[1] === c.model);
+  const p = PROV.find(x => x.tag === c.provider_tag);
+  if (!m || !p) throw new Error("Missing model/provider in JS: " + c.name);
+  const gen = c.out_tokens / c.tps;
+  const e = estimateIT(m, p, c.out_tokens, c.uncached_in, c.cached_in, gen, c.hardware, c.tps);
+  const meter = p.pueBand[1] * e.itMid;
+  const [meterLo, meterHi] = combineLogRss(meter, [[e.itLo, e.itMid, e.itHi], p.pueBand]);
+  const zs = p.zones.map(z => { const [lo, md, hi] = blendZone(z, p.btm); return {lo, md, hi}; });
+  const loI = Math.min(...zs.map(x => x.lo));
+  const hiI = Math.max(...zs.map(x => x.hi));
+  const mdI = med(zs.map(x => x.md));
+  const useMid = mdI * meter / 1000;
+  const [useLo, useHi] = combineLogRss(useMid, [[meterLo, meter, meterHi], [loI, mdI, hiI]]);
+  return {
+    name: c.name, tier: e.tier,
+    e_lo: meterLo, e_mid: meter, e_hi: meterHi,
+    g_lo: useLo, g_mid: useMid, g_hi: useHi,
+  };
+});
+console.log(JSON.stringify(out));
+"""
+        )
+        res = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+        js_rows = {r["name"]: r for r in json.loads(res.stdout)}
+
+        with mock.patch("grid.intensity", return_value=None), mock.patch("grid.data_centers", return_value=FAKE_DCS):
+            for c in cases:
+                with self.subTest(case=c["name"]):
+                    gen = {
+                        "model": c["model"],
+                        "provider_name": c["provider_name"],
+                        "native_tokens_prompt": c["uncached_in"] + c["cached_in"],
+                        "native_tokens_cached": c["cached_in"],
+                        "native_tokens_completion": c["out_tokens"],
+                        "generation_time": int(round(c["out_tokens"] / c["tps"] * 1000)),
+                    }
+                    hw_arg = None if c["hardware"] == "auto" else c["hardware"]
+                    tag_arg = c["provider_tag"] if "/" in c["provider_tag"] else None
+                    fp = tc.footprint(gen, endpoint_tag=tag_arg, hardware=hw_arg)
+                    jr = js_rows[c["name"]]
+
+                    self.assertEqual(jr["tier"], fp.provenance["energy_tier"])
+                    for key, py_val in [
+                        ("e_lo", fp.energy_wh_low),
+                        ("e_mid", fp.energy_wh),
+                        ("e_hi", fp.energy_wh_high),
+                        ("g_lo", fp.usage_g_low),
+                        ("g_mid", fp.usage_g_mid),
+                        ("g_hi", fp.usage_g_high),
+                    ]:
+                        rel = abs(jr[key] - py_val) / max(py_val, 1e-12)
+                        self.assertLessEqual(
+                            rel, tol,
+                            f"{c['name']} {key}: JS={jr[key]:.6f} vs PY={py_val:.6f} (rel={rel*100:.2f}% > {tol*100:.1f}%)",
+                        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,59 @@
+name: Provider Data Correction
+description: Submit verified hardware SKUs, data-centre regions, PUE, or behind-the-meter power details for an OpenRouter provider.
+title: "[Data correction] <Provider name>: <region / hardware / PUE>"
+labels: ["data-correction"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thank you for helping keep `grams-per-token` accurate! We only update `data/provider_zones.json`
+        and `data/provider_hardware.json` from primary, verifiable disclosures (provider docs, sustainability
+        reports, status pages, or official announcements).
+  - type: input
+    id: provider
+    attributes:
+      label: OpenRouter provider name
+      description: Exact `provider_name` as returned by OpenRouter `/api/v1/providers` (e.g., `Nebius`, `DeepInfra`, `Amazon Bedrock`).
+      placeholder: "Example Provider"
+    validations:
+      required: true
+  - type: checkboxes
+    id: fields
+    attributes:
+      label: What needs updating?
+      options:
+        - label: Data-centre regions / endpoint tags (`data/provider_zones.json`)
+        - label: Published fleet or site PUE (`data/provider_zones.json`)
+        - label: Behind-the-meter generation or power source (`data/provider_zones.json`)
+        - label: Serving GPU/accelerator hardware or model overrides (`data/provider_hardware.json`)
+  - type: textarea
+    id: details
+    attributes:
+      label: Verified details
+      description: >
+        Specify exact regions/cities (and Electricity Maps zone if known), published PUE + reporting year,
+        GPU SKU(s) per model/tier, or BTM power share.
+      placeholder: |
+        - Endpoint tag(s):
+        - Region(s) / city:
+        - Fleet or site PUE (with reporting year):
+        - Serving hardware SKU(s):
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: Primary source URL(s)
+      description: Links to official provider documentation, ESG/sustainability report, or public disclosure.
+      placeholder: "https://..."
+    validations:
+      required: true
+  - type: dropdown
+    id: affiliation
+    attributes:
+      label: Your relationship to this provider
+      options:
+        - "Provider representative / operator"
+        - "Independent researcher / user"
+    validations:
+      required: true

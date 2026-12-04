@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grams-per-token</title>
+<meta name="description" content="Per-request carbon estimator and endpoint router for OpenRouter LLM calls.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--paper:light-dark(#fff3ef,#261d19);--ink:light-dark(#1a1817,#f3e9e4);--mute:light-dark(#5e534f,#b7a9a2);--rule:light-dark(#e3c3b9,#433530);--teal:light-dark(#0d7680,#4fb3bd);--claret:light-dark(#990f3d,#ec6b8d);--tealsoft:light-dark(#b9dcdc,#21474a)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Libre Franklin",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+a{color:var(--teal);text-underline-offset:2px}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-weight:800;line-height:1.1;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(28px,3.8vw,44px);max-width:18em}
+h2{font-size:clamp(21px,2.4vw,28px);margin-bottom:10px}
+h3{font-size:16px;letter-spacing:-.01em;margin-bottom:6px}
+p{margin:0 0 10px;max-width:60ch}
+.mute{color:var(--mute)}
+.small{font-size:13px}
+code,pre{font:13.5px/1.45 ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+code{background:var(--paper);padding:1px 4px;border-radius:3px;overflow-wrap:anywhere}
+pre{background:var(--paper);border:1px solid var(--rule);padding:12px 14px;margin:0 0 12px;overflow-x:auto;border-radius:4px}
+pre code{background:none;padding:0}
+nav.top{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding-block:12px;border-bottom:1px solid var(--rule)}
+nav.top b{font-weight:800;font-size:17px;letter-spacing:-.02em;margin-right:auto}
+nav.top .wip{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--claret);border:1px solid var(--claret);border-radius:3px;padding:1px 6px;margin-left:8px;vertical-align:1px}
+nav.top a{color:var(--ink);text-decoration:none;font-size:14px}
+nav.top a:hover{color:var(--teal)}
+.hero{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start;padding-top:24px}
+.lede{font-size:16px;margin-top:10px;color:var(--mute)}
+.panel{background:var(--paper);border:1px solid var(--rule);border-radius:6px;padding:14px 16px}
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center;margin-bottom:10px}
+.ctl label{font-size:13px;font-weight:600}
+.ctl output{font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ctl select,.ctl input[type=range],.ctl .hint{grid-column:1/-1}
+.ctl .hint{font-size:12px;color:var(--mute);margin-top:2px}
+select{font:15px "Libre Franklin",system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:4px;padding:7px 10px;width:100%;min-height:40px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:28px;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--rule);border-radius:2px}
+input[type=range]::-moz-range-track{height:4px;background:var(--rule);border-radius:2px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--teal);margin-top:-7px;border:3px solid var(--paper)}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--teal);border:3px solid var(--paper)}
+input[type=range]:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.cli{font-size:12.5px;margin:6px 0 0;padding:8px 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+.route{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin-top:28px;position:relative}
+.st{position:relative;padding:30px 12px 0 0}
+.st::before{content:"";position:absolute;top:9px;left:0;right:0;height:4px;background:var(--teal)}
+.st.c::before{background:var(--claret)}
+.st:last-child::before{right:auto;width:20px}
+.st::after{content:"";position:absolute;top:2px;left:0;width:18px;height:18px;border-radius:50%;background:var(--bg);border:4px solid var(--teal)}
+.st.c::after{border-color:var(--claret)}
+.st .k{font-size:13px;font-weight:600}
+.st .v{font-size:clamp(20px,2.2vw,28px);font-weight:800;letter-spacing:-.02em;line-height:1.1;margin:3px 0;font-variant-numeric:tabular-nums}
+.st.c .v{color:var(--claret)}
+.st .f{font-size:12.5px;color:var(--mute);line-height:1.35}
+.st .bar{height:7px;background:var(--tealsoft);margin-top:8px;max-width:100%}
+.st .bar i{display:block;height:100%;background:var(--teal)}
+.strip{margin-top:26px;padding-bottom:4px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 28px;align-items:end}
+.axis{position:relative;height:60px;border-bottom:1px solid var(--ink)}
+.axis .d{position:absolute;bottom:-5.5px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:var(--rule)}
+.axis .d.on{background:var(--claret);width:14px;height:14px;margin-left:-7px;bottom:-7.5px;z-index:2}
+.axis .rng{position:absolute;bottom:-2px;height:4px;background:var(--claret);opacity:.45}
+.axis .tick{position:absolute;bottom:-24px;font-size:12px;color:var(--mute);transform:translateX(-50%);white-space:nowrap}
+.axis .lab{position:absolute;bottom:14px;font-size:12.5px;font-weight:600;color:var(--claret);white-space:nowrap;transform:translateX(-50%)}
+.result{text-align:right}
+.result .big{font-size:clamp(36px,5.4vw,68px);font-weight:800;letter-spacing:-.03em;line-height:1;color:var(--claret);font-variant-numeric:tabular-nums;white-space:nowrap}
+.result .sub{font-size:14px;color:var(--mute)}
+.notes{margin:34px 0 0;padding:0;list-style:none;font-size:13px;color:var(--mute);display:flex;flex-wrap:wrap;gap:4px 18px}
+.notes li::before{content:"▲ ";color:var(--claret);font-size:9px}
+.sec{border-top:1px solid var(--rule)}
+.alt{background:var(--paper)}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:start}
+.eq{font:13.5px/1.55 ui-monospace,"SF Mono",Menlo,monospace;background:var(--bg);border-left:4px solid var(--teal);padding:8px 12px;margin:6px 0 12px;overflow-x:auto;white-space:nowrap}
+.alt .eq{background:var(--paper);border:1px solid var(--rule);border-left:4px solid var(--teal)}
+.rows{display:grid;gap:0}
+.row{display:grid;grid-template-columns:minmax(8em,13em) minmax(0,1fr) 5.5em;gap:12px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--rule);font-size:13.5px}
+.row.hd{font-weight:600;color:var(--mute);border-bottom:1px solid var(--ink);padding-inline:0}
+.row.sel{background:color-mix(in srgb,var(--teal) 10%,transparent)}
+.row.pick{cursor:pointer}
+.row.pick:hover{background:color-mix(in srgb,var(--teal) 6%,transparent)}
+.row .n{font-weight:600}
+.row .n small{display:block;font-weight:400;color:var(--mute);font-size:12px}
+.row .val{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gpus{display:flex;flex-wrap:wrap;gap:2px;margin-bottom:4px}
+.gpus i{width:8px;height:11px;background:var(--ink);border-radius:1px}
+.gpus i.q{background:transparent;outline:1px dashed var(--mute);outline-offset:-1px}
+.hb{height:9px;background:var(--teal)}
+.track{position:relative;height:22px}
+.track .ln{position:absolute;top:10px;height:3px;background:var(--claret);opacity:.5}
+.track .m{position:absolute;top:4px;width:3px;height:15px;background:var(--claret)}
+.track .e{position:absolute;top:5px;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:var(--teal);border:2px solid var(--bg)}
+.track .lo,.track .hi{position:absolute;top:6px;width:2px;height:11px;background:var(--claret)}
+.stack{display:flex;height:30px;margin:4px 0}
+.stack span{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin:8px 0}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;vertical-align:-1px}
+.units{display:flex;flex-wrap:wrap;gap:3px;max-width:480px}
+.units i{width:14px;height:14px;border-radius:2px}
+.zrows .zr{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:12px;align-items:end;margin-bottom:18px}
+.zrows .zr:last-of-type{margin-bottom:32px}
+.zrows .zr span{font-size:13.5px;font-weight:600;padding-bottom:2px}
+.zrows .axis{height:24px}
+.gaps{columns:2 320px;column-gap:36px;padding:0;margin:0;list-style:none;font-size:14px}
+.gaps li{break-inside:avoid;padding:8px 0;border-top:1px solid var(--rule)}
+.gaps b{display:inline;margin-right:6px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{border-bottom:1px solid var(--ink);font-weight:600}
+.badge{font-size:11px;font-weight:700;color:var(--claret);border:1px solid var(--claret);border-radius:3px;padding:0 4px;margin-left:5px}
+.mini{margin:8px 0 12px;font-size:13px}
+.mini th,.mini td{padding:4px 10px 4px 0}
+footer{font-size:13px;color:var(--mute)}
+@media(max-width:860px){.hero,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.route{grid-template-columns:minmax(0,1fr);margin-top:20px}.st{padding:0 0 16px 32px}.st::before{top:0;bottom:0;left:7px;right:auto;width:4px;height:auto}.st:last-child::before{width:4px;height:12px;bottom:auto}.st::after{top:0}.strip{grid-template-columns:minmax(0,1fr)}.result{text-align:left}.row{grid-template-columns:minmax(7em,9em) minmax(0,1fr) 4.8em}}
+@media(max-width:600px){table{font-size:12.5px}th,td{padding:5px 4px}.zrows .zr{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){.st .bar i,.hb{transition:width .25s}}
+</style>
+</head>
+<body>
+<header class="band" style="padding-block:0">
+ <div class="wrap">
+  <nav class="top"><b>grams-per-token <span class="wip">WIP</span></b><a href="#energy">Energy</a><a href="#where">Location</a><a href="#router">Router</a><a href="#limits">Limits</a><a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a></nav>
+  <div class="hero">
+   <div>
+    <h1 id="headline"></h1>
+    <p class="lede">Estimates inference electricity and amortized server CO2e for one OpenRouter call, given model size, hardware, prompt caching, facility PUE, and grid intensity. Excludes model training and cooling water.</p>
+   </div>
+   <form class="panel" id="ctl" onsubmit="return false">
+    <div class="ctl"><label for="model">Model</label><select id="model"></select><span class="hint">Open-weight models only; closed models (<a href="#limits">GPT, Claude, Gemini, Grok</a>) do not publish sizes.</span></div>
+    <div class="ctl"><label for="prov">Provider endpoint</label><select id="prov"></select></div>
+    <div class="ctl"><label for="hw">Accelerator fleet</label><select id="hw"></select></div>
+    <div class="ctl"><label for="out">Output tokens</label><output id="outv"></output><input type="range" id="out" min="50" max="4000" step="50" value="500"></div>
+    <div class="ctl"><label for="inp">Uncached input / cache write</label><output id="inpv"></output><input type="range" id="inp" min="0" max="32000" step="250" value="1500"></div>
+    <div class="ctl"><label for="cac">Cached input (cache read)</label><output id="cacv"></output><input type="range" id="cac" min="0" max="64000" step="500" value="0"></div>
+    <div class="ctl"><label for="tps">Decode speed</label><output id="tpsv"></output><input type="range" id="tps" min="10" max="250" step="5" value="40"></div>
+    <pre class="cli" id="cli"></pre>
+   </form>
+  </div>
+  <div class="route" id="route" aria-live="polite"></div>
+  <div class="strip">
+   <div style="padding-bottom:28px"><div class="small mute" id="striplab" style="margin-bottom:6px"></div><div class="axis" id="axis"></div></div>
+   <div class="result"><div class="big" id="big"></div><div class="sub" id="bigsub"></div></div>
+  </div>
+  <ul class="notes" id="notes"></ul>
+  <p class="small mute" style="margin-top:12px;max-width:none">Uses annual zone averages from <code>data/annual_intensity.json</code>. The Python CLI fetches live grid data when API keys are set.</p>
+ </div>
+</header>
+
+<section class="band sec alt" id="energy">
+ <div class="wrap two">
+  <div>
+   <h2>Energy &amp; context scaling</h2>
+   <div class="eq">E<sub>pre</sub> = e<sub>lin</sub>·[U + ((C+U)²−C²)/L*] + e<sub>read</sub>·C</div>
+   <div class="eq">E<sub>dec</sub> = O·e<sub>dec,0</sub>·(1 + (C + U + O/2)/L<sub>kv</sub>)</div>
+   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode scales with KV-cache length <code>L<sub>kv</sub></code> by architecture. Where single-GPU InferenceX curves exist, active IT energy is read at the selected decode speed and transferred to <code>(U, C, O)</code>; independent uncertainty factors combine in log space via root-sum-square.</p>
+   <table class="mini">
+    <thead><tr><th>Tier</th><th>Energy basis</th><th>Used for</th></tr></thead>
+    <tbody>
+     <tr><td>Tier 1</td><td>Measured single-GPU InferenceX curve on target GPU</td><td>DeepSeek-R1/V3, Kimi-K2.5, Qwen3.5, GLM-5, gpt-oss-120b, MiniMax-M2.5</td></tr>
+     <tr><td>Tier 2</td><td>Same-model InferenceX curve scaled by GPU ratio</td><td>Measured models running on another GPU family (e.g. H800, GB200)</td></tr>
+     <tr><td>Tier 3</td><td>Same-architecture MoE anchor from InferenceX</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
+     <tr><td>Tier 4</td><td>EcoLogits H100 decode + FLOP prefill × GPU multiplier</td><td>Dense models (Llama 3.1/3.3, Mistral, Gemma)</td></tr>
+     <tr><td>Tier 5</td><td>Widened H100 proxy (<code>0.5–2.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova, Tenstorrent)</td></tr>
+    </tbody>
+   </table>
+  </div>
+  <div>
+   <div class="row hd"><span>Model</span><span>H100 GPUs (dashed = 16b delta) &amp; IT Wh / 1k out</span><span class="val">Wh</span></div>
+   <div class="rows" id="models"></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec">
+ <div class="wrap two">
+  <div>
+   <h2>InferenceX check (8k in / 1k out)</h2>
+   <p>Compares the pure parametric Tier-4 formula (teal dot) against SemiAnalysis InferenceX single-GPU sweeps (claret bar = p10 to p90; vertical tick = mid operating point on the Pareto curve, normalized to whole-node IT power via <code>1.40×</code> where GPU-only, excluding idle and PUE). See <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Benchmark%20and%20estimator%20comparison.md">Benchmark comparison</a> and <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Accuracy%20deep%20research.md">Accuracy deep research</a>.</p>
+   <p class="small mute" id="ixp"></p>
+  </div>
+  <div>
+   <div class="row hd"><span>Model · GPU</span><span id="ixaxis">Whole-node IT J/out-tok (log 0.15–25)</span><span class="val">mid</span></div>
+   <div class="rows" id="ix"></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec alt">
+ <div class="wrap two">
+  <div>
+   <h2>Idle power, PUE &amp; on-site gas</h2>
+   <div class="eq">CO₂e = PUE × Idle × E<sub>IT</sub> × (f<sub>BTM</sub>·EF<sub>gas</sub> + (1−f<sub>BTM</sub>)·I<sub>grid</sub>)</div>
+   <p>Provisioned idle overhead is applied once (<code>1.00×</code> busy low, <code>1.11×</code> mid, <code>1.25×</code> high). Providers with a published fleet PUE use that figure directly; others use a facility-class band. Where on-site gas generation is reported, gas emission factors blend only into the affected grid zones.</p>
+   <table class="mini">
+    <thead><tr><th>Provider / Class</th><th>PUE</th><th>Note</th></tr></thead>
+    <tbody>
+     <tr><td>Google / AWS / Azure</td><td>1.09 / 1.14 / 1.17</td><td>Published 2025–2026 fleet PUE</td></tr>
+     <tr><td>Baidu / Nebius</td><td>1.20 / 1.25</td><td>Published 2025 ESG / sustainability PUE</td></tr>
+     <tr><td>AI factory / Neocloud / CN hyperscale</td><td>1.10–1.30 / 1.15–1.40 / 1.18–1.26</td><td>Facility-class bands (Crusoe, CoreWeave, DeepInfra, Alibaba)</td></tr>
+     <tr><td>xAI / OpenAI (ERCOT) / MARA</td><td>class band</td><td>Zone-scoped gas blend <span class="badge">BTM!</span></td></tr>
+     <tr><td>Decentralised / unknown</td><td>1.10–1.56 (mid 1.25)</td><td>Chutes, io.net, Parasail</td></tr>
+    </tbody>
+   </table>
+   <p class="small mute" id="emb"></p>
+  </div>
+  <div>
+   <div id="stacks"></div>
+   <div class="legend"><span><i style="background:var(--teal)"></i>Decode + host</span><span><i style="background:color-mix(in srgb,var(--teal) 55%,var(--bg))"></i>Prefill + cache</span><span><i style="background:color-mix(in srgb,var(--claret) 45%,var(--bg))"></i>Idle</span><span><i style="background:var(--rule)"></i>PUE</span></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec" id="where">
+ <div class="wrap two">
+  <div>
+   <h2>Provider locations (73 mapped)</h2>
+   <p>OpenRouter names the provider, not the data centre. Multi-site providers produce a min-to-max range unless a single regional tag is pinned.</p>
+   <div class="units" id="units"></div>
+   <div class="legend" id="unitleg"></div>
+   <p class="small mute">official = provider docs · declared = OpenRouter country field · reported = press · inferred = HQ/DNS/partners · unknown = global pool. Operate an endpoint? <a href="https://github.com/fiacrerougieux/grams-per-token/issues/new?template=provider-data-correction.yml">Report a correction</a>.</p>
+  </div>
+  <div>
+   <h3>Annual intensity by zone (gCO2e/kWh)</h3>
+   <p class="small mute" id="zonecap"></p>
+   <div class="zrows" id="zrows"></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec alt" id="router">
+ <div class="wrap two">
+  <div>
+   <h2>Carbon-aware router</h2>
+   <p><code>router.py</code> ranks live endpoints by worst-case <code>PUE<sub>high</sub> × I<sub>high</sub></code> (including on-site gas blends) using live average grid intensity, and prints a drop-in OpenRouter <code>provider</code> filter. Click any row to load it above.</p>
+   <pre><code>python3 router.py openai/gpt-oss-120b --pinned-only</code></pre>
+  </div>
+  <div>
+   <div class="row hd"><span>Endpoint</span><span>Effective intensity (gCO2e/kWh)</span><span class="val">PUE×max</span></div>
+   <div class="rows" id="rank"></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec" id="limits">
+ <div class="wrap">
+  <h2>Limits</h2>
+  <ul class="gaps">
+   <li><b>Scope:</b>Includes inference electricity, reasoning tokens, and 3-year amortized server manufacturing. Excludes model training and cooling water. See <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Benchmark%20and%20estimator%20comparison.md">benchmark comparison</a>.</li>
+   <li><b>Unpinned providers:</b>OpenAI, Anthropic, Google AI Studio, untagged Mistral and Fireworks, brokers, and decentralised pools span multiple grids and give wide ranges.</li>
+   <li><b>Closed models:</b>GPT, Claude, Gemini, and Grok are omitted from <code>MODELS</code>. In Python, pass <code>total_b</code> and <code>active_b</code> manually for an <code>[estimated size]</code> run with an extra ±50% size band.</li>
+   <li><b>Hardware fleets:</b>Provider GPU mixes change quickly. Pass <code>--hardware</code> (or pick a GPU above) when you know the cluster SKU.</li>
+   <li><b>Custom silicon:</b>Groq, Cerebras, SambaNova, and Tenstorrent lack audited batched J/tok data and use a widened H100 proxy (0.5–2.0×).</li>
+   <li><b>Mixed emission bases:</b>Ember and Electricity Maps are lifecycle; eGRID, NIR, NGA, and NESO are direct. On-site gas blends match each zone's basis.</li>
+   <li><b>Production vs. consumption:</b>Free feeds report local generation rather than cross-border flows. EIA lags roughly 15–18 hours.</li>
+   <li><b>Average vs. marginal:</b>Routing uses live average carbon intensity (Scope 2). Free global marginal APIs are not available after Electricity Maps retired its marginal endpoints in 2025.</li>
+  </ul>
+ </div>
+</section>
+
+<section class="band sec alt" id="run">
+ <div class="wrap two">
+  <div>
+   <h2>Usage</h2>
+   <pre><code>git clone https://github.com/fiacrerougieux/grams-per-token
+cd grams-per-token
+
+python3 router.py openai/gpt-oss-120b
+python3 token_carbon.py "Explain PUE" \
+  --model deepseek/deepseek-r1 \
+  --hardware b200</code></pre>
+   <p class="small mute">Python standard library only. Works offline via <code>data/annual_intensity.json</code>. Keys: <a href="https://openrouter.ai/keys">OpenRouter</a> for live calls, plus optional free <a href="https://www.eia.gov/opendata/register.php">EIA</a> and <a href="https://transparency.entsoe.eu/">ENTSO-E</a> keys for live US and EU grids.</p>
+  </div>
+  <div>
+   <h3>Grid backend fallback order</h3>
+   <div class="scroll"><table>
+    <thead><tr><th>Source</th><th>Coverage</th><th>Resolution</th></tr></thead>
+    <tbody>
+     <tr><td>Electricity Maps API</td><td>Global (paid key)</td><td>15 min</td></tr>
+     <tr><td>UK NESO</td><td>GB (no key)</td><td>30 min</td></tr>
+     <tr><td>ENTSO-E</td><td>74 EU zones (free key)</td><td>15–60 min</td></tr>
+     <tr><td>EIA Open Data</td><td>US balancing areas (free key)</td><td>Hourly (~1 d lag)</td></tr>
+     <tr><td>Ember / eGRID2023 / NIR / NGA 2025</td><td>45 zones (offline)</td><td>Annual</td></tr>
+    </tbody>
+   </table></div>
+  </div>
+ </div>
+</section>
+
+<footer class="band">
+ <div class="wrap">grams-per-token · <a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Benchmark%20and%20estimator%20comparison.md">Benchmark comparison</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Accuracy%20deep%20research.md">Accuracy research</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/issues/new?template=provider-data-correction.yml">Report provider data</a> · EcoLogits (JOSS 2025) · SemiAnalysis InferenceX (Apache-2.0) · electricitymaps-contrib</div>
+</footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const A=1.17e-6,BE=-1.12e-2,G=4.05e-5,LIFE=3*365*24*3600;
+const PRE_WH_B=7.9e-7,MFU=[0.65,0.50,0.35],CREAD=[0.02,0.05,0.10];
+const IDLE=[1.00,1.11,1.25],IT_RATIO=[1.30,1.40,1.50];
+const PUE_CLS={hyperscaler:[1.06,1.12,1.20],ai_factory:[1.10,1.18,1.30],neocloud_colo:[1.15,1.25,1.40],chinese_hyperscale:[1.18,1.22,1.26],retail_colo:[1.30,1.45,1.60]};
+const PUE_DEF=[1.10,1.25,1.56];
+const ZI={"IE":256.5,"DE":329.7,"SE-SE2":35.3,"SE-SE3":35.3,"FR":41.4,"GB":217.4,"FI":57.5,"NL":253.6,"BE":149.8,"ES":153.6,"IS":27.8,"NO":28.1,"CZ":401.5,"IT":284.8,"PL":588.6,"IL":492.7,"SG":497.1,"CN":525.3,"SA":692.0,"KR":417.1,"MY-WM":602.0,"ID":680.3,"JP":477.3,"IN":670.1,"TW":633.2,"AU-NSW":640.0,"CA-QC":2.1,"CA-BC":16.7,"CA-ON":64.9,"CA-AB":335.0,"US-CAL-CISO":195.0,"US-MIDA-PJM":415.5,"US-TEX-ERCO":334.1,"US-MIDW-MISO":420.3,"US-SE-SOCO":386.0,"US-SW-AZPS":320.3,"US-NY-NYIS":110.1,"US-TEN-TVA":423.2,"US-CENT-SWPP":393.6,"US-NE-ISNE":246.4,"US-NW-BPAT":288.2,"US-NW-AVA":288.2,"US-NW-NEVP":288.2,"US-NW-PACE":288.2,"US-NW-PACW":288.2};
+const DIRECT_Z=new Set(Object.keys(ZI).filter(z=>/^(US|CA|AU)-/.test(z)));
+const CLOUD={"aws:us-east-1":"US-MIDA-PJM","aws:us-east-2":"US-MIDA-PJM","aws:us-west-2":"US-NW-PACW","aws:eu-west-1":"IE","gcp:us-central1":"US-MIDW-MISO","gcp:us-east5":"US-MIDA-PJM","gcp:europe-west1":"BE","azure:swedencentral":"SE-SE3","azure:eastus":"US-MIDA-PJM","azure:eastus2":"US-MIDA-PJM"};
+const GR={US:["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","US-SE-SOCO"],GLOBAL:["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","IE","DE","SE-SE3","FR","GB","SG"]};
+const HW={
+ h100:{lbl:"NVIDIA H100",moe:[1.00,1.00,1.00],dense:[1.00,1.00,1.00]},
+ h800:{lbl:"NVIDIA H800",moe:[0.95,1.00,1.15],dense:[0.95,1.00,1.10]},
+ h200:{lbl:"NVIDIA H200",moe:[0.65,0.67,0.90],dense:[0.80,0.85,0.95]},
+ b200:{lbl:"NVIDIA B200",moe:[0.30,0.45,0.65],dense:[0.45,0.62,0.75]},
+ b300:{lbl:"NVIDIA B300",moe:[0.24,0.43,0.60],dense:[0.40,0.56,0.70]},
+ gb200:{lbl:"NVIDIA GB200",moe:[0.20,0.45,0.65],dense:[0.35,0.55,0.70]},
+ gb300:{lbl:"NVIDIA GB300",moe:[0.18,0.40,0.60],dense:[0.32,0.52,0.68]},
+ mi355x:{lbl:"AMD MI355X",moe:[0.45,0.60,0.85],dense:[0.55,0.72,0.90]},
+ mi300x:{lbl:"AMD MI300X",moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]},
+ mi325x:{lbl:"AMD MI325X",moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]}
+};
+// [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv]
+const MODELS=[
+ ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,12000],
+ ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,4500],
+ ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,4500],
+ ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,5000],
+ ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,12000],
+ ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,5000],
+ ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,12000],
+ ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,9000],
+ ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,9000],
+ ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,9000],
+ ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,5000],
+ ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,12000]
+];
+// Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p10, p50, p90, nPoints, paretoCurve]
+const IX_ROWS={"deepseek/deepseek-r1":[["b200",4,"1k/1k","gpu",0.5785,2.2264,7.5596,18,[[37.13,0.4228],[52.89,0.6023],[67.6,0.9],[84.85,1.3325],[141.01,2.8347],[180.25,4.073],[231.96,5.6383],[269.52,7.9014]]],["mi355x",4,"1k/1k","gpu",1.7463,3.226,6.6756,10,[[38.25,1.389],[51.93,1.7859],[68.54,2.6074],[70.07,2.8134],[88.83,3.6387],[89.41,4.0298],[103.65,6.3533],[116.15,9.5762]]],["mi355x",8,"1k/1k","gpu",1.3608,3.8549,9.6851,13,[[28.24,0.9568],[40.42,1.2508],[54.52,1.8006],[81.63,2.5697],[102.33,3.8549],[124.31,5.7128],[163.44,7.6817]]],["b200",4,"8k/1k","it",1.6452,4.1385,12.1098,18,[[15.89,1.3563],[23.86,1.7174],[35.83,2.247],[51.67,3.1765],[108.03,5.2684],[138.61,7.315],[165.0,10.811],[189.73,17.3049]]],["mi355x",4,"8k/1k","it",2.5861,4.6866,9.7599,30,[[8.95,2.1784],[15.28,2.4925],[25.92,2.9606],[54.23,3.6627],[72.46,4.2748],[107.43,5.4805],[157.41,7.0154],[223.47,9.3479]]],["h200",8,"8k/1k","it",4.0862,7.7463,12.8888,22,[[12.85,2.4375],[21.3,3.0416],[31.82,4.0065],[43.01,5.1525],[60.96,7.1175],[90.54,9.7183],[125.75,12.4178]]],["mi300x",8,"8k/1k","it",10.9321,14.7561,25.9274,5,[[12.26,10.2265],[21.14,11.9905],[33.89,14.7561],[45.38,19.8673],[54.21,29.9675]]],["mi325x",8,"8k/1k","it",10.5508,14.7113,22.4735,10,[[20.34,9.9302],[28.85,10.6198],[46.33,12.9627],[72.92,15.9187],[100.11,20.127]]],["mi355x",8,"8k/1k","it",4.3969,7.1956,15.4004,18,[[19.14,4.0916],[33.79,4.4229],[50.25,5.8304],[72.08,7.732],[99.42,10.3821],[149.67,13.687]]]],"moonshotai/kimi-k2.5":[["b200",4,"1k/1k","gpu",1.3155,5.0087,12.6813,11,[[34.48,0.9097],[45.96,1.3155],[61.72,1.8525],[79.99,2.421],[127.04,5.0087],[145.74,7.2866],[160.9,11.5189],[169.38,19.8676]]],["b300",4,"1k/1k","gpu",1.1296,3.1768,10.4939,11,[[34.38,0.8668],[45.35,1.1296],[113.08,1.1599],[136.19,1.8545],[149.01,3.1768],[162.47,4.9184],[169.0,8.85],[172.67,16.9547]]],["mi355x",4,"1k/1k","gpu",1.4761,3.1364,6.6703,16,[[29.43,1.0099],[41.98,1.3508],[58.62,1.8615],[81.7,2.5057],[109.65,3.3244],[128.59,4.9715]]],["b200",4,"8k/1k","it",2.6392,4.4048,19.8612,42,[[6.6,1.1753],[32.51,2.4755],[49.22,3.2258],[70.34,4.2641],[95.56,5.606],[141.72,11.951],[160.13,19.7638],[170.62,34.921]]],["b300",4,"8k/1k","it",1.6601,3.1481,19.8944,25,[[8.82,1.0653],[19.77,1.8134],[33.63,2.3529],[50.29,3.1481],[73.21,4.0519],[122.54,7.6013],[147.41,19.832],[173.27,32.6226]]],["mi355x",4,"8k/1k","gpu",1.9517,3.1906,5.9949,18,[[19.16,1.722],[31.05,2.0391],[47.58,2.5306],[69.92,3.1422],[97.71,4.0587],[114.77,5.7338],[116.43,5.8591]]]],"qwen/qwen3.5-397b-a17b":[["b200",4,"1k/1k","gpu",0.2255,0.7814,2.4319,30,[[41.86,0.1724]]],["b300",4,"1k/1k","gpu",0.345,0.7578,1.7142,24,[[15.57,0.2671],[21.94,0.3409]]],["mi355x",4,"1k/1k","gpu",0.4935,1.2904,2.6525,19,[[54.12,0.3814]]],["b200",8,"1k/1k","gpu",0.4641,1.3501,3.8357,16,[[23.36,0.3558],[31.01,0.4645]]],["mi355x",8,"1k/1k","gpu",0.638,1.3259,3.4056,14,[[36.46,0.5385],[39.82,0.5958]]],["b200",16,"1k/1k","gpu",1.5952,3.0215,5.1323,10,[[9.72,1.1074],[15.85,1.71]]],["b200",4,"8k/1k","it",0.7796,1.1642,2.2406,27,[[16.96,0.7624],[18.53,0.7839]]],["b300",4,"8k/1k","it",0.7552,1.2118,2.07,24,[[26.04,0.6294]]],["gb300",4,"8k/1k","gpu",0.1579,0.5176,1.9638,10,[[51.61,0.1481],[53.32,0.159]]],["mi355x",4,"8k/1k","it",0.993,2.0691,3.5578,19,[[89.83,0.8614]]],["b200",8,"8k/1k","it",0.9574,1.8787,7.5192,24,[[101.97,0.9038]]],["b300",8,"8k/1k","it",1.1405,1.9066,3.5685,14,[[44.91,1.0417],[52.88,1.1586]]],["gb200",8,"8k/1k","gpu",0.223,0.8084,3.4191,21,[[29.66,0.1972]]],["gb300",8,"8k/1k","gpu",0.4819,1.1129,3.7067,9,[[27.95,0.3863]]],["mi355x",8,"8k/1k","it",1.4774,2.6357,6.3743,35,[[134.88,1.2258]]],["b200",16,"8k/1k","gpu",2.1975,3.4021,5.2216,10,[[15.52,1.8102],[20.97,2.3249]]]],"z-ai/glm-5":[["b200",4,"1k/1k","gpu",0.7714,2.2116,7.0567,16,[[16.52,0.6682],[22.01,0.6721],[29.77,0.9817],[40.0,1.1398],[58.6,1.632],[80.41,2.3412],[143.16,4.6078],[157.07,6.9542]]],["mi355x",4,"1k/1k","gpu",1.0215,3.3105,6.4633,10,[[9.03,0.7691],[13.56,1.0495],[19.18,1.4847],[26.19,2.0713],[44.38,3.7448],[44.82,4.1127],[55.7,5.5201],[62.83,8.8847]]],["b200",8,"1k/1k","gpu",1.4782,3.9633,8.2263,13,[[15.52,1.2546],[17.85,1.3549],[25.27,1.9712],[35.59,2.1259],[54.4,3.0135],[76.72,4.114],[102.49,6.0091],[136.28,8.2758]]],["b200",4,"8k/1k","gpu",2.1878,3.3752,8.5767,16,[[17.79,2.1031],[20.98,2.1756],[27.1,2.2918],[43.72,2.738],[66.83,3.5028],[96.59,4.3974],[134.74,5.6051],[142.08,8.707]]],["mi355x",4,"8k/1k","gpu",2.5454,4.8618,8.1382,10,[[8.34,2.5261],[8.43,2.5475],[10.84,2.7844],[17.13,3.3058],[33.84,5.522],[35.93,5.5956],[46.11,7.3514],[54.52,11.1619]]],["b200",8,"8k/1k","gpu",3.8626,6.1159,11.6429,15,[[13.27,3.7195],[15.2,3.7674],[25.88,4.2255],[42.58,5.0824],[65.04,6.1804],[90.39,8.0293],[121.45,10.3391],[355.34,12.2595]]],["mi355x",8,"8k/1k","gpu",3.6987,3.8539,8.5494,7,[[28.4,3.6934],[30.36,5.2261],[37.05,7.1394],[41.47,10.6644]]]],"openai/gpt-oss-120b":[["b200",4,"1k/1k","gpu",0.1504,0.3907,1.1603,19,[[78.66,0.1008],[123.97,0.1258],[159.81,0.1852],[206.15,0.2218],[310.93,0.4697],[356.24,0.7494],[392.13,1.1577],[415.56,1.8996]]],["h200",4,"1k/1k","gpu",0.3547,0.7508,1.2378,16,[[68.05,0.3009],[103.67,0.3171],[139.66,0.3923],[177.14,0.5629],[211.52,0.8021],[214.8,0.8657],[249.21,1.2061],[270.23,1.8857]]],["mi325x",4,"1k/1k","gpu",0.7776,1.7668,4.464,20,[[29.18,0.5403],[46.32,0.6588],[70.25,0.7908],[78.7,1.1961],[95.42,1.7748],[101.5,1.7952],[111.37,2.7356],[113.59,4.7419]]],["mi355x",4,"1k/1k","gpu",0.1723,0.7977,1.6373,11,[[70.04,0.1242],[97.35,0.1723],[128.38,0.245],[157.88,0.3496],[195.93,0.5012],[290.37,0.7977],[299.93,1.4818],[317.97,1.6373]]],["b200",4,"8k/1k","gpu",0.237,0.4744,1.0761,18,[[42.67,0.1852],[104.0,0.2881],[140.0,0.3522],[199.44,0.4532],[212.19,0.4987],[274.42,0.6526],[327.16,0.8544],[388.31,2.1363]]],["h200",4,"8k/1k","gpu",0.5572,0.8943,1.664,19,[[23.25,0.473],[39.24,0.5591],[60.23,0.6273],[95.48,0.7807],[139.52,0.8943],[189.53,1.1276],[222.44,1.4847],[255.65,2.2331]]],["mi325x",4,"8k/1k","gpu",1.0992,3.0609,5.6111,12,[[20.5,0.7741],[29.63,1.0546],[41.53,1.5007],[60.86,1.9841],[83.8,3.3629],[88.32,3.3936],[101.78,5.0938],[107.03,8.897]]],["mi355x",4,"8k/1k","gpu",0.2857,0.6341,2.0283,9,[[37.53,0.2597],[62.36,0.2922],[93.08,0.3633],[127.68,0.4795],[171.71,0.6341],[217.62,0.9242],[279.51,1.7002],[305.21,1.8088]]]],"minimax/minimax-m2.5":[["b200",4,"1k/1k","gpu",0.1483,0.703,2.5376,26,[[21.35,0.0938],[48.54,0.1303],[76.71,0.2671],[93.4,0.3955],[115.66,0.7691],[145.22,1.0319],[180.35,2.2985],[197.95,3.8629]]],["b300",4,"1k/1k","gpu",0.0928,0.3104,2.2831,24,[[14.27,0.0785],[34.94,0.1005],[63.97,0.1577],[79.78,0.2826],[93.66,0.3381],[116.58,0.8002],[164.97,1.3829],[198.68,3.5076]]],["mi355x",4,"1k/1k","gpu",0.5716,1.0285,2.3102,14,[[54.23,0.4578],[67.45,0.6711],[83.61,0.9829],[87.3,1.0463],[105.89,1.6014],[107.54,2.3013],[113.01,2.3141],[130.67,3.2514]]],["b200",8,"1k/1k","gpu",0.2129,0.6748,2.255,9,[[21.32,0.1926],[31.54,0.2179],[44.32,0.3069],[57.04,0.471],[85.92,1.0022],[106.6,1.4305],[125.7,2.0331],[140.46,3.1425]]],["h100",8,"1k/1k","gpu",0.9749,1.8372,3.7163,6,[[40.42,0.8274],[51.08,1.1225],[65.94,1.6259],[82.31,2.0485],[100.25,2.9606],[117.33,4.4719]]],["h200",8,"1k/1k","gpu",0.4245,2.1014,4.7081,9,[[24.65,0.3595],[41.33,0.4407],[45.68,0.7532],[58.73,1.0727],[97.6,2.1014],[116.99,2.7621],[125.93,4.1952],[134.45,6.76]]],["mi325x",8,"1k/1k","gpu",0.7594,1.8128,4.614,13,[[26.08,0.5417],[37.15,0.6982],[48.24,1.004],[60.37,1.4494],[73.41,2.0792],[84.59,3.166],[97.08,4.8993],[104.88,8.3175]]],["mi355x",8,"1k/1k","gpu",0.3508,1.1761,4.2308,17,[[15.83,0.2153],[30.34,0.3817],[30.63,0.4442],[52.94,0.8102],[55.81,0.8911],[82.78,1.7448],[86.75,1.7987],[119.26,3.9354]]],["b200",4,"8k/1k","gpu",0.4782,0.8453,3.1457,21,[[18.27,0.4508],[21.3,0.4782],[45.69,0.6927],[70.24,0.8453],[99.97,1.0867],[130.06,1.4726],[168.8,2.9395],[184.0,4.4703]]],["b300",4,"8k/1k","gpu",0.4354,0.8227,2.9156,20,[[14.75,0.4152],[19.55,0.4666],[30.34,0.4894],[46.58,0.6668],[70.21,0.8109],[132.69,1.3549],[147.11,1.7403],[185.55,4.0519]]],["mi355x",4,"8k/1k","gpu",1.0015,1.5053,2.7474,14,[[36.55,0.9301],[52.52,1.1289],[73.1,1.4272],[85.51,1.8904],[97.18,1.9275],[103.17,2.7106],[122.38,3.7728]]],["b200",8,"8k/1k","gpu",0.7886,1.149,2.6338,16,[[13.01,0.6924],[20.39,0.7367],[32.85,0.8943],[47.88,1.1215],[67.65,1.4228],[91.1,1.8562],[113.97,2.5529],[131.44,3.6052]]],["h100",8,"8k/1k","gpu",1.8418,2.7377,4.6591,6,[[20.97,1.687],[33.12,1.9965],[49.59,2.4765],[69.27,2.9989],[90.83,3.9185],[111.18,5.3997]]],["h200",8,"8k/1k","gpu",1.12,1.9387,5.4293,9,[[10.76,0.9752],[17.93,1.1563],[27.6,1.3062],[41.8,1.6457],[85.87,2.6882],[105.92,3.3671],[118.3,4.926],[131.59,7.4425]]],["mi325x",8,"8k/1k","gpu",2.2913,3.1908,6.1992,12,[[13.79,2.1966],[21.5,2.5134],[35.6,2.8305],[37.08,2.9825],[54.93,3.6685],[68.83,4.5911],[86.72,6.3562],[99.75,9.2599]]],["mi355x",8,"8k/1k","gpu",0.9694,2.1113,10.4213,24,[[8.41,0.8046],[14.63,0.9572],[23.21,1.1687],[34.37,1.4215],[53.39,1.7971],[53.82,1.8282],[94.31,3.2298],[110.64,4.6039]]]]};
+const IX_SHOW=[
+ ["openai/gpt-oss-120b","b200",4],["openai/gpt-oss-120b","h200",4],
+ ["deepseek/deepseek-r1","b200",4],["deepseek/deepseek-r1","h200",8],
+ ["moonshotai/kimi-k2.5","b200",4],["z-ai/glm-5","b200",8],
+ ["qwen/qwen3.5-397b-a17b","b200",8],["minimax/minimax-m2.5","h100",8]
+];
+const P=d=>d.flatMap(z=>z[0]=="@"?GR[z.slice(1)]:[z]);
+const BTM_XAI={zones:new Set(["US-TEN-TVA","US-MIDW-MISO"]),f:[0.30,1.00],efDir:[450,500,600],efLife:[490,560,700]};
+const BTM_OAI={zones:new Set(["US-TEX-ERCO"]),f:[0.00,0.50],efDir:[450,500,600],efLife:[490,560,700]};
+// [name, tag, conf, pubPue, pueClass, zones, hwLargeMoe, hwDense, chip, btm]
+const PROV=[
+ ["Azure · Sweden Central","azure/swedencentral","official",1.17,"hyperscaler",["azure:swedencentral"],{h200:.5,b200:.5},{h100:.6,h200:.4}],
+ ["Google Vertex · eu","google-vertex/europe","official",1.09,"hyperscaler",["gcp:europe-west1"],{h200:.5,b200:.5},{h100:.6,h200:.4}],
+ ["Mistral · eu (FR)","mistral/eu","reported",null,"neocloud_colo",["FR"],{h200:.5,b200:.5},{h100:.8,b200:.2}],
+ ["Nebius · Finland","nebius/eu-north1","official",1.25,"ai_factory",["FI"],{b200:1},{h200:1}],
+ ["Amazon Bedrock · eu-west-1","amazon-bedrock/eu-west-1","official",1.14,"hyperscaler",["aws:eu-west-1"],{h200:.5,b200:.5},{h100:.6,h200:.4}],
+ ["Google Vertex · us","google-vertex/us","official",1.09,"hyperscaler",["gcp:us-central1","gcp:us-east5"],{h200:.5,b200:.5},{h100:.6,h200:.4}],
+ ["Amazon Bedrock · us","amazon-bedrock/us","official",1.14,"hyperscaler",["aws:us-east-1","aws:us-east-2","aws:us-west-2"],{h200:.5,b200:.5},{h100:.6,h200:.4}],
+ ["Crusoe","crusoe","official",null,"ai_factory",["US-TEX-ERCO","US-MIDA-PJM","US-NW-NEVP","IS","NO"],{b200:1},{h200:1}],
+ ["CoreWeave","coreweave","official",null,"ai_factory",["US-NY-NYIS","US-MIDA-PJM","US-SE-SOCO","US-MIDW-MISO","US-TEX-ERCO","US-CENT-SWPP","US-NW-NEVP","US-NW-BPAT"],{b200:1},{h200:1}],
+ ["DeepInfra","deepinfra","reported",null,"neocloud_colo",["US-CAL-CISO","US-NW-BPAT","US-NW-PACW","US-NW-PACE","US-SE-SOCO","CA-ON"],{b200:1},{h200:1}],
+ ["Fireworks · us","fireworks/us","reported",null,"neocloud_colo",["US-MIDW-MISO","US-MIDA-PJM","US-CAL-CISO","US-NW-BPAT","US-SE-SOCO","US-SW-AZPS"],{b200:1},{h200:1}],
+ ["Together · us","together/us","inferred",null,"neocloud_colo",["@US"],{b200:1},{h200:1}],
+ ["OpenAI (US + ERCOT BTM)","openai","inferred",null,"neocloud_colo",["azure:eastus","azure:eastus2","US-TEX-ERCO"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_OAI],
+ ["Groq","groq","official",null,"neocloud_colo",["US-NW-AVA","US-MIDW-MISO","US-TEX-ERCO","CA-BC","CA-QC","CA-AB","FI","GB","AU-NSW","SA"],{h100:1},{h100:1},"Groq LPU"],
+ ["xAI (BTM gas)","xai","reported",null,"ai_factory",["US-TEN-TVA","US-MIDW-MISO"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_XAI],
+ ["Alibaba (SG)","alibaba","official",null,"chinese_hyperscale",["SG"],{h100:.5,h200:.5},{h100:1}],
+ ["DeepSeek (H800)","deepseek","official",null,"chinese_hyperscale",["CN"],{h800:1},{h800:1}],
+ ["Chutes","chutes","unknown",null,null,["@GLOBAL"],{h200:.5,b200:.15,h100:.35},{h200:.5,b200:.15,h100:.35}]
+].map(([name,tag,conf,pubPue,pueCls,z,hwMoe,hwDen,chip,btm],idx)=>{
+ const raw=P(z);const zones=[...new Set(raw.map(x=>CLOUD[x]||x))];
+ const pueBand=pubPue!==null?[pubPue,pubPue,pubPue]:(pueCls?PUE_CLS[pueCls]:PUE_DEF);
+ const pueSrc=pubPue!==null?"published":(pueCls?`class:${pueCls}`:"default_band");
+ return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub:pubPue!==null,zones,hwMoe,hwDen,chip,btm,src:raw};
+});
+const CONF=[["official",14,"var(--teal)"],["declared",32,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],["reported",5,"color-mix(in srgb,var(--teal) 25%,var(--bg))"],["inferred",16,"color-mix(in srgb,var(--claret) 35%,var(--bg))"],["unknown",6,"var(--claret)"]];
+const REG=[["Europe",["IS","NO","SE-SE3","FR","FI","BE","ES","GB","NL","IE","IT","DE","CZ","PL"]],["North America",Object.keys(ZI).filter(z=>/^(US|CA)-/.test(z))],["Asia-Pacific, Middle East",["IL","SG","CN","SA","KR","MY-WM","ID","JP","IN","TW","AU-NSW"]]];
+const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
+const sig=(x,n=2)=>{if(!isFinite(x))return"–";if(x===0)return"0";const d=Math.max(0,n-1-Math.floor(Math.log10(Math.abs(x))));return x.toLocaleString("en",{maximumFractionDigits:Math.min(d,6),minimumFractionDigits:0})};
+const gpusFor=(t,q)=>2**Math.ceil(Math.log2(Math.max(1,Math.ceil(1.2*t*q/8/80))));
+const fE=(a,b=64)=>A*Math.exp(BE*b)*a+G;
+function blendZone(z,btm){
+ const ig=ZI[z];if(!btm||!btm.zones.has(z))return[ig,ig,ig];
+ const ef=DIRECT_Z.has(z)?btm.efDir:btm.efLife,fm=(btm.f[0]+btm.f[1])/2;
+ const c0=btm.f[0]*ef[0]+(1-btm.f[0])*ig,cm=fm*ef[1]+(1-fm)*ig,c1=btm.f[1]*ef[2]+(1-btm.f[1])*ig;
+ return[Math.min(c0,cm,c1),cm,Math.max(c0,cm,c1)];
+}
+function predDur(act,out,u,c,q,Ls){
+ const dec=out*(6.78e-4*act+3.12e-4*64+1.94e-2);
+ const cm=u>0?1+(2*c+u)/Ls:1;
+ const ps=q>=16?1:0.5;
+ return dec+u*cm*(2*act*1e9*ps)/(0.35*989e12);
+}
+function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4]){
+ const g=gpusFor(m[2],qBits),f=fE(m[3],b);
+ const cmP=u>0?1+(2*c+u)/m[6]:1,cmD=1+(c+u+0.5*out)/m[7];
+ const dec=g*out*f*cmD;
+ const ps=qBits>=16?1:0.5,elin=PRE_WH_B*m[3]*ps*(0.50/mfu);
+ const pre=elin*u*cmP+elin*cr*c;
+ const rest=gen/3600*1200*(g/8)/b;
+ return{g,dec,pre,gpu:dec+pre,rest,server:dec+pre+rest,cmP,cmD,emb:gen/(b*LIFE)*((g/8)*5700+g*273)*1e6};
+}
+function combineLogRss(mid,factors){
+ if(mid<=0)return[0,0];
+ let sL=0,sH=0;
+ for(const[lo,m,hi]of factors){
+  if(m>0&&lo>0&&lo<m)sL+=Math.log(m/lo)**2;
+  if(m>0&&hi>m)sH+=Math.log(hi/m)**2;
+ }
+ return[mid*Math.exp(-Math.sqrt(sL)),mid*Math.exp(Math.sqrt(sH))];
+}
+function interpCurve(cv,tps){
+ if(cv.length===1||tps<=cv[0][0])return cv[0][1];
+ if(tps>=cv[cv.length-1][0])return cv[cv.length-1][1];
+ for(let i=0;i<cv.length-1;i++){
+  const[x0,y0]=cv[i],[x1,y1]=cv[i+1];
+  if(x0<=tps&&tps<=x1)return y0+(tps-x0)/Math.max(x1-x0,1e-9)*(y1-y0);
+ }
+ return cv[cv.length-1][1];
+}
+function rowItJ(r,targetTps=null){
+ const useIt=r[3]==="it",mult=useIt?1:IT_RATIO[1],cv=r[8]||[];
+ const p10=r[4]*mult,p50=r[5]*mult,p90=r[6]*mult;
+ let mid=p50,opTps=null;
+ if(cv.length>=2){
+  opTps=(targetTps&&targetTps>0)?Math.max(cv[0][0],Math.min(cv[cv.length-1][0],targetTps)):Math.sqrt(cv[0][0]*cv[cv.length-1][0]);
+  mid=interpCurve(cv,opTps)*mult;
+ }
+ return[Math.min(p10,mid),mid,Math.max(p90,mid),useIt?"it_modeled":"gpu_measured_x1.40",opTps];
+}
+function pickRow(rows,gpu,scen,qBits){
+ let c=gpu?rows.filter(r=>r[0]===gpu):rows;
+ if(!c.length)return null;
+ const sc=c.filter(r=>r[2]===scen);if(sc.length)c=sc;
+ const pm=c.filter(r=>r[1]===qBits);if(pm.length)c=pm;
+ return [...c].sort((a,b)=>(!!HW[b[0]]-!!HW[a[0]])||((b[3]==="it")-(a[3]==="it"))||(b[7]-a[7]))[0];
+}
+function hwWeights(m,p,hwSel){
+ const isMoe=m[3]<0.99*m[2],isLarge=isMoe&&m[2]>=100;
+ if(hwSel!=="auto")return{w:{[hwSel]:1},cls:hwSel,src:"user",nonGpu:false};
+ if(p.chip)return{w:{h100:1},cls:"non_gpu",src:"non_gpu_proxy",nonGpu:true};
+ if(p.tag==="together/us"&&m[1]==="deepseek/deepseek-r1")return{w:{gb200:1},cls:"gb200",src:"provider_model_override",nonGpu:false};
+ if(p.tag==="fireworks/us"&&m[1]==="openai/gpt-oss-120b")return{w:{mi355x:1},cls:"mi355x",src:"provider_model_override",nonGpu:false};
+ if(p.tag==="fireworks/us"&&m[1]==="meta-llama/llama-3.1-405b-instruct")return{w:{mi300x:1},cls:"mi300x",src:"provider_model_override",nonGpu:false};
+ const w=isLarge?p.hwMoe:p.hwDen;const ks=Object.keys(w);
+ return{w,cls:ks.length===1?ks[0]:"mix:"+ks.sort().join("+"),src:"provider_default",nonGpu:false};
+}
+function multBand(hw,isMoe){
+ if(hw.nonGpu)return[0.5,1.0,2.0];
+ let lo=0,md=0,hi=0;
+ for(const[g,wt]of Object.entries(hw.w)){const a=isMoe?HW[g].moe:HW[g].dense;lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
+ return[lo,md,hi];
+}
+function estimateIT(m,p,out,u,c,gen,hwSel,obsTps=null){
+ const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe);
+ const pLo=physH100(m,out,u,c,gen,64,MFU[0],CREAD[0]),pMid=physH100(m,out,u,c,gen,64,MFU[1],CREAD[1]),pB8=physH100(m,out,u,c,gen,8,MFU[2],CREAD[2]);
+ const p16=m[4]<16?physH100(m,out,u,c,gen,64,MFU[2],CREAD[2],16):null;
+ const embHi=Math.max(pB8.emb,p16?p16.emb:0);
+ const scen=(u+c)<4000?"1k/1k":"8k/1k";
+ const rows=IX_ROWS[m[1]];
+ let tier=hw.nonGpu?5:4,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null,opTps=null;
+ const rss=[];
+ if(rows&&!hw.nonGpu){
+  const ks=Object.keys(hw.w);const hits={};
+  for(const g of ks){const r=pickRow(rows,g,scen,m[4]);if(r)hits[g]=r}
+  if(Object.keys(hits).length===ks.length){
+   tier=1;
+   const tpsArg=(obsTps&&ks.length===1)?obsTps:null;
+   let hasGpu=false;
+   for(const[g,wt]of Object.entries(hw.w)){
+    const r=hits[g],uR=r[2]==="1k/1k"?1000:8000,oR=1000;
+    const gR=predDur(m[3],oR,uR,0,r[1],m[6]);
+    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,r[1]);
+    const tr=eR.server>0?eA.server/eR.server:out/oR;
+    const[j10,j50,j90,bl,ot]=rowItJ(r,tpsArg);
+    if(bl.includes("gpu"))hasGpu=true;
+    if(opTps===null&&ot!==null)opTps=ot;
+    lo+=wt*(j10*oR/3600)*tr;md+=wt*(j50*oR/3600)*tr;hi+=wt*(j90*oR/3600)*tr;
+   }
+   ixHit=hits[ks[0]];
+   rss.push([lo,md,hi]);
+   if(hasGpu)rss.push(IT_RATIO);
+  }else{
+   const sr=pickRow(rows,null,scen,m[4]);
+   if(sr&&HW[sr[0]]){
+    tier=2;ixHit=sr;
+    const sm=isMoe?HW[sr[0]].moe:HW[sr[0]].dense;
+    const rM=mb[1]/sm[1];
+    const uR=sr[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,sr[1],m[6]);
+    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,sr[1]);
+    const tr=eR.server>0?eA.server/eR.server:out/oR;
+    const[j10,j50,j90,bl,ot]=rowItJ(sr,null);
+    opTps=ot;
+    lo=(j10*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j90*oR/3600)*tr*rM;
+    rss.push([lo,md,hi],mb,sm);
+    if(bl.includes("gpu"))rss.push(IT_RATIO);
+   }
+  }
+ }
+ if(tier>=4&&!hw.nonGpu&&isMoe){
+  const ancs=[];const firstGpu=Object.keys(hw.w)[0];
+  for(const am of MODELS){
+   const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
+   const ar=pickRow(aRows,firstGpu,scen,m[4])||pickRow(aRows,null,scen,m[4]);
+   if(ar&&HW[ar[0]]){
+    const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
+    ancs.push([dist,am,ar]);
+   }
+  }
+  if(ancs.length){
+   ancs.sort((a,b)=>a[0]-b[0]);
+   const[,am,ar]=ancs[0];
+   tier=3;ixHit=ar;
+   const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
+   const sm=HW[ar[0]].moe;
+   const sM=pScale*(mb[1]/sm[1]);
+   const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
+   const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,ar[1]);
+   const tr=eR.server>0?eA.server/eR.server:out/oR;
+   const[j10,j50,j90,bl,ot]=rowItJ(ar,null);
+   opTps=ot;
+   lo=(j10*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j90*oR/3600)*tr*sM;
+   rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
+   if(bl.includes("gpu"))rss.push(IT_RATIO);
+  }
+ }
+ let itLo,itMid,itHi;
+ if(tier>=4){
+  itMid=pMid.server*mb[1]*IDLE[1];
+  const pHi=Math.max(pB8.server,p16?p16.server:0);
+  rss.push([pLo.server,pMid.server,pHi],mb,IDLE);
+  [itLo,itHi]=combineLogRss(itMid,rss);
+ }else{
+  itMid=md*IDLE[1];
+  rss.push(IDLE);
+  if(m[4]<16)rss.push([1,1,m[4]>=8?1.8:2.5]);
+  [itLo,itHi]=combineLogRss(itMid,rss);
+ }
+ itLo=Math.min(itLo,itMid);itHi=Math.max(itHi,itMid);
+ const activeMid=itMid/IDLE[1];
+ return{tier,hw,mb,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,emb:pMid.emb,embLo:pLo.emb,embHi,ixHit,opTps};
+}
+const S={m:7,p:9,hw:"auto",out:500,inp:1500,cac:0,tps:40};
+$("model").innerHTML=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
+$("prov").innerHTML=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join("");
+$("hw").innerHTML=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
+function calc(){
+ const m=MODELS[S.m],p=PROV[S.p],gen=S.out/S.tps;
+ const e=estimateIT(m,p,S.out,S.inp,S.cac,gen,S.hw,S.tps);
+ const meter=p.pueBand[1]*e.itMid;
+ const[meterLo,meterHi]=combineLogRss(meter,[[e.itLo,e.itMid,e.itHi],p.pueBand]);
+ const zs=p.zones.map(z=>{const[lo,md,hi]=blendZone(z,p.btm);return{z,raw:ZI[z],lo,md,hi,blended:!!(p.btm&&p.btm.zones.has(z))}});
+ const loI=Math.min(...zs.map(x=>x.lo)),hiI=Math.max(...zs.map(x=>x.hi)),mdI=med(zs.map(x=>x.md));
+ const useMid=mdI*meter;
+ const[useLo,useHi]=combineLogRss(useMid,[[meterLo,meter,meterHi],[loI,mdI,hiI]]);
+ return{m,p,gen,e,zs,meterLo,meter,meterHi,lo:loI,hi:hiI,md:mdI,useLo,useMid,useHi};
+}
+function render(){
+ const r=calc(),{m,p,e}=r;
+ const lo=r.useLo+e.embLo,mid=r.useMid+e.emb,hi=r.useHi+e.embHi;
+ $("outv").textContent=S.out.toLocaleString("en");$("inpv").textContent=S.inp.toLocaleString("en");$("cacv").textContent=S.cac.toLocaleString("en");$("tpsv").textContent=S.tps+" tok/s · "+sig(r.gen,2)+" s";
+ $("model").value=S.m;$("prov").value=S.p;$("hw").value=S.hw;
+ $("cli").textContent=`python3 token_carbon.py "…" --model ${m[1]} --provider ${p.tag}${S.hw!=="auto"?" --hardware "+S.hw:""}`;
+ const ratio=lo>0?hi/lo:1;
+ $("headline").textContent=`${m[0]} on ${p.name}: ${sig(lo)}–${sig(hi)} mg CO2e (mid ${sig(mid)}, ${sig(ratio,2)}× range).`;
+ const tot=r.meter;
+ const pueLab=p.puePub?`published ${p.pue.toFixed(2)}`:`${p.pueSrc} ${p.pueBand[0].toFixed(2)}–${p.pueBand[2].toFixed(2)}`;
+ const st=[["Call",`${S.out.toLocaleString("en")} out`,`${S.inp.toLocaleString("en")} uncached${S.cac?` + ${S.cac.toLocaleString("en")} cached`:""} in · ${sig(r.gen)} s`,0],
+  ["Active IT",`${sig(e.activeMid*1000)} mWh`,`Tier ${e.tier} · ${e.hw.cls} · prefill ${sig(e.preMid*1000)} + dec/host ${sig(e.decHostMid*1000)}`,e.activeMid],
+  ["Idle",`+${sig(e.idleAdd*1000)} mWh`,`11% provisioned idle headroom`,e.idleAdd],
+  ["PUE & meter",`× ${p.pue.toFixed(2)}`,`${sig(r.meterLo*1000)}–${sig(r.meterHi*1000)} mWh (${pueLab})`,(p.pue-1)*e.itMid],
+  ["Grid",r.lo!==r.hi?`${Math.round(r.lo)}–${Math.round(r.hi)}`:`${Math.round(r.lo)}`,`gCO2e/kWh · ${r.zs.length} zone${r.zs.length>1?"s":""} (${p.conf})`,-1],
+  ["CO2e",`${sig(mid)} mg`,`band ${sig(lo)}–${sig(hi)} mg`,-1]];
+ $("route").innerHTML=st.map(([k,v,f,w],i)=>`<div class="st${i>3?" c":""}"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="f">${esc(f)}</div>${w>0?`<div class="bar"><i style="width:${Math.max(2,w/tot*100).toFixed(1)}%"></i></div>`:""}</div>`).join("");
+ const X=v=>Math.min(100,v/720*100);
+ $("striplab").textContent=`${p.name} candidate zones (gCO2e/kWh${r.zs.some(z=>z.blended)?", BTM-blended":""})`;
+ const cand=new Set(p.zones);
+ const labs=[...r.zs].sort((a,b)=>a.md-b.md);
+ const shown=labs.length<=2?labs:[labs[0],labs[labs.length-1]];
+ const clampX=v=>Math.max(8,Math.min(92,X(v)));
+ const close=shown.length===2&&Math.abs(X(shown[1].md)-X(shown[0].md))<16;
+ $("axis").innerHTML=(r.hi>r.lo?`<div class="rng" style="left:${X(r.lo)}%;width:${X(r.hi)-X(r.lo)}%"></div>`:"")+Object.entries(ZI).map(([z,v])=>`<div class="d${cand.has(z)?" on":""}" style="left:${X(v)}%" title="${esc(z)} ${v} g/kWh"></div>`).join("")+shown.map((z,i)=>`<div class="lab" style="left:${clampX(z.md)}%;bottom:${14+(close&&i?18:0)}px">${esc(z.z)} ${Math.round(z.md)}</div>`).join("")+[0,200,400,600].map(t=>`<div class="tick" style="left:${X(t)}%">${t}</div>`).join("");
+ $("big").textContent=`${sig(lo)}–${sig(hi)} mg`;
+ $("bigsub").textContent=`mid ${sig(mid)} mg (${sig(mid/S.out*1000,2)} µgCO2e/out-tok) · energy ${sig(r.meterLo*1000)}–${sig(r.meterHi*1000)} mWh`;
+ const notes=[];
+ if(p.chip)notes.push(`${p.name} uses ${p.chip}; GPU curves do not apply (widened H100 proxy)`);
+ if(r.zs.some(z=>z.blended))notes.push(`${p.name}: on-site gas blend applied to affected zones (${Math.round(p.btm.f[0]*100)}–${Math.round(p.btm.f[1]*100)}% BTM)`);
+ if(m[3]>200&&e.tier>=4)notes.push("active >200B: extrapolated EcoLogits fit");
+ if(S.cac>0)notes.push(`${S.cac.toLocaleString("en")}/${(S.inp+S.cac).toLocaleString("en")} input tokens cached (KV read + cross-attention only)`);
+ if(e.cmP>1.25||e.cmD>1.25)notes.push(`context scaling: prefill ${e.cmP.toFixed(2)}× (L*=${(m[6]/1000).toFixed(0)}k), decode ${e.cmD.toFixed(2)}× (L_kv=${(m[7]/1000).toFixed(1)}k)`);
+ if(m[4]<16)notes.push(`sized for native ${m[4]}-bit weights (high bound widens toward 16-bit when serving precision is unreported)`);
+ $("notes").innerHTML=notes.map(n=>`<li>${esc(n)}</li>`).join("");
+ const rows=MODELS.map((mm,i)=>{const g=gpusFor(mm[2],mm[4]),g16=gpusFor(mm[2],16);const ee=estimateIT(mm,p,1000,1000,0,predDur(mm[3],1000,1000,0,mm[4],mm[6]),S.hw);return{i,mm,g,g16,wh:ee.activeMid}});
+ const wmax=Math.max(...rows.map(x=>x.wh));
+ $("models").innerHTML=rows.map(x=>`<div class="row pick${x.i==S.m?" sel":""}" data-m="${x.i}"><span class="n">${esc(x.mm[0])}<small>${x.mm[2]}B / ${x.mm[3]}B active · ${x.mm[4]}b</small></span><span><div class="gpus">${"<i></i>".repeat(x.g)}${"<i class=q></i>".repeat(Math.max(0,x.g16-x.g))}</div><div class="hb" style="width:${(x.wh/wmax*100).toFixed(1)}%"></div></span><span class="val">${sig(x.wh,2)}</span></div>`).join("");
+ const bars=[["Low (busy, 1.00× idle)",e.itLo,r.meterLo,p.pueBand[0],lo,0],["Mid (typical, 1.11× idle)",e.itMid,r.meter,p.pueBand[1],mid,e.idleAdd],["High (upper bound)",e.itHi,r.meterHi,p.pueBand[2],hi,e.itHi-e.itHi/IDLE[1]]];const smax=r.meterHi;
+ $("stacks").innerHTML=bars.map(([l,it,mt,pu,co2,idl])=>{const rawSum=pu*it||1,sc=mt/rawSum,act=(it-idl)*sc,pre=act*(e.activeMid>0?e.preMid/e.activeMid:0),dec=act-pre,idlS=idl*sc,pueS=(pu-1)*it*sc;const parts=[[dec,"var(--teal)"],[pre,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],[idlS,"color-mix(in srgb,var(--claret) 45%,var(--bg))"],[pueS,"var(--rule)"]];return`<div style="margin:10px 0 4px;font-size:13.5px;display:flex;justify-content:space-between;gap:12px"><span>${l}</span><b style="white-space:nowrap">${sig(mt*1000)} mWh · ${sig(co2)} mg</b></div><div class="stack" style="width:${(mt/smax*100).toFixed(1)}%">${parts.map(([v,c])=>`<span style="width:${(v/mt*100).toFixed(2)}%;background:${c}"></span>`).join("")}</div>`}).join("");
+ $("emb").textContent=`Embodied (${e.g} H100-eq GPUs + server share, 3 yr life): ${sig(e.emb,2)} mg at B=64 (high bound: ${sig(e.embHi,2)} mg).`;
+ $("zonecap").textContent=`Claret = ${p.name} candidates.`;
+ for(const el of $("rank").children)el.classList.toggle("sel",+el.dataset.p===S.p);
+}
+// Single-GPU InferenceX check (8k/1k, whole-node IT J/out-tok, no idle, no PUE; Tier-4 parametric dot vs measured curve)
+{const xs=IX_SHOW.map(([id,gpu,qb])=>{
+  const m=MODELS.find(x=>x[1]===id);const r=IX_ROWS[id].find(x=>x[0]===gpu&&x[1]===qb&&x[2]==="8k/1k");
+  const[p10,p50,p90,bl]=rowItJ(r,null);
+  const p4=physH100(m,1000,8000,0,predDur(m[3],1000,8000,0,qb,m[6]),64,0.50,0.05,qb);
+  const t4J=p4.server*HW[gpu].moe[1]*3.6;
+  return{m,gpu,qb,p10,p50,p90,bl,estJ:t4J};
+ });
+ const L=v=>Math.log10(v),lo=L(.15),hi=L(25),X=v=>Math.max(0,Math.min(100,((L(v)-lo)/(hi-lo)*100))).toFixed(1);
+ $("ix").innerHTML=xs.map(x=>`<div class="row"><span class="n">${esc(x.m[0])} · ${x.gpu.toUpperCase()}<small>${x.qb}b · ${x.bl==="it_modeled"?"IT measured":"GPU × 1.40"}</small></span><span class="track"><span class="ln" style="left:${X(x.p10)}%;width:${Math.max(.5,X(x.p90)-X(x.p10))}%"></span><span class="lo" style="left:${X(x.p10)}%"></span><span class="hi" style="left:${X(x.p90)}%"></span><span class="m" style="left:${X(x.p50)}%"></span><span class="e" style="left:${X(x.estJ)}%" title="Tier-4 parametric: ${sig(x.estJ,2)} J vs measured mid ${sig(x.p50,2)} J"></span></span><span class="val">${sig(x.p50,2)} J</span></div>`).join("");
+ $("ixp").textContent="The parametric formula lands within 0.68–1.45× of measured single-GPU sweeps on DeepSeek-R1, Kimi-K2.5, Qwen3.5, and MiniMax-M2.5. On gpt-oss-120b (5.1B active of 117B total), active-parameter scaling underpredicts by ~2.5×; production lookups use the measured Tier-1 curve instead.";}
+$("units").innerHTML=CONF.flatMap(([k,n,c])=>Array(n).fill(`<i style="background:${c}" title="${k}"></i>`)).join("");
+$("unitleg").innerHTML=CONF.map(([k,n,c])=>`<span><i style="background:${c}"></i>${k} ${n}</span>`).join("");
+function zones(){const cand=new Set(PROV[S.p].zones),X=v=>Math.min(100,v/720*100);
+ $("zrows").innerHTML=REG.map(([n,zs],idx)=>`<div class="zr"><span>${n}</span><div class="axis">${zs.map(z=>`<div class="d${cand.has(z)?" on":""}" style="left:${X(ZI[z])}%" title="${esc(z)} ${ZI[z]} g/kWh"></div>`).join("")}${idx===REG.length-1?[0,200,400,600].map(t=>`<div class="tick" style="left:${X(t)}%">${t}</div>`).join(""):""}</div></div>`).join("")+`<p class="small mute">Range: CA-QC 2, IS/NO 28 → ID 680, SA 692 gCO2e/kWh.</p>`;}
+{const rk=PROV.map(p=>{
+  const bs=p.zones.map(z=>blendZone(z,p.btm));
+  const lo=Math.min(...bs.map(x=>x[0])),hi=Math.max(...bs.map(x=>x[2])),md=med(bs.map(x=>x[1]));
+  return{p,lo,hi,md,eff:Math.round(hi*p.pueBand[2])};
+ }).sort((a,b)=>a.eff-b.eff||a.md*a.p.pue-b.md*b.p.pue);
+ const X=v=>Math.min(100,v/720*100).toFixed(1);
+ $("rank").innerHTML=rk.map(x=>`<div class="row pick" data-p="${x.p.idx}"><span class="n">${esc(x.p.tag)}${x.p.btm?'<span class="badge">BTM!</span>':""}<small>${x.p.conf} · PUE ${x.p.puePub?x.p.pue.toFixed(2):`${x.p.pueBand[0].toFixed(2)}–${x.p.pueBand[2].toFixed(2)}`}</small></span><span class="track"><span class="ln" style="left:${X(x.lo)}%;width:${Math.max(.6,X(x.hi)-X(x.lo))}%"></span><span class="m" style="left:${X(x.md)}%"></span></span><span class="val">${x.eff}</span></div>`).join("");}
+const sync=()=>{render();zones()};
+$("model").addEventListener("input",e=>{S.m=+e.target.value;sync()});
+$("prov").addEventListener("input",e=>{S.p=+e.target.value;sync()});
+$("hw").addEventListener("input",e=>{S.hw=e.target.value;render()});
+$("models").addEventListener("click",e=>{const r=e.target.closest("[data-m]");if(r){S.m=+r.dataset.m;sync()}});
+$("rank").addEventListener("click",e=>{const r=e.target.closest("[data-p]");if(r){S.p=+r.dataset.p;sync()}});
+for(const k of["out","inp","cac","tps"])$(k).addEventListener("input",e=>{S[k]=+e.target.value;render()});
+sync();
+}
+</script>
+</body>
+</html>

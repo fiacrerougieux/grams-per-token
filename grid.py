@@ -1,0 +1,277 @@
+"""Free grid carbon intensity, rebuilt from public grid-operator data.
+
+Method (same idea as Electricity Maps, production-based only):
+    intensity = sum(generation_by_fuel * emission_factor) / sum(generation)
+
+Backends, tried in order for a zone:
+    1. Electricity Maps API      if a paid key exists (keychain "electricitymaps-api-key")
+    2. UK NESO Carbon Intensity  GB, 30-min, no key
+    3. ENTSO-E Transparency      Europe, mostly 15-min, free token (keychain "entsoe-api-key")
+    4. EIA Open Data             US + some CA/MX, hourly, free key (keychain "eia-api-key")
+Returns None if nothing works; the caller decides on a fallback.
+
+Not replicated: cross-border flow tracing (imports), gap filling, forecasts.
+So results are the carbon intensity of what a zone *produces*, not what it *consumes*.
+"""
+from __future__ import annotations
+
+import functools
+import http.client
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).parent
+CACHE = Path(os.environ.get("GRAMS_PER_TOKEN_CACHE", Path.home() / ".cache" / "grams-per-token"))
+
+# Emission factors, gCO2e/kWh. Values as listed in electricitymaps-contrib
+# config/defaults.yaml (fetched 2026-11-03); original sources are IPCC 2014
+# (most fuels), UK POST 2014 (oil lifecycle), BEIS 2021 / EIA 2020 (direct).
+FACTORS = {
+    "lifecycle": {"biomass": 230, "coal": 820, "gas": 490, "geothermal": 38, "hydro": 24,
+                  "nuclear": 12, "oil": 650, "solar": 45, "wind": 11, "unknown": 700,
+                  "storage": 358.44},   # storage discharge: 2025 EM global mean
+    "direct": {"biomass": 0, "coal": 760, "gas": 370, "geothermal": 0, "hydro": 0,
+               "nuclear": 0, "oil": 406, "solar": 0, "wind": 0, "unknown": 575,
+               "storage": 297.68},
+}
+
+ENTSOE_PSR = {  # ENTSO-E production type codes -> fuel
+    "B01": "biomass", "B17": "biomass", "B02": "coal", "B05": "coal", "B07": "coal", "B08": "coal",
+    "B03": "gas", "B04": "gas", "B06": "oil", "B09": "geothermal", "B11": "hydro", "B12": "hydro",
+    "B14": "nuclear", "B16": "solar", "B18": "wind", "B19": "wind",
+    "B13": "unknown", "B15": "unknown", "B20": "unknown", "B10": "storage", "B25": "storage",
+}
+EIA_FUEL = {"BM": "biomass", "COL": "coal", "NG": "gas", "GEO": "geothermal", "WAT": "hydro",
+            "NUC": "nuclear", "OIL": "oil", "SUN": "solar", "WND": "wind", "OTH": "unknown",
+            "BAT": "storage", "PS": "storage", "SNB": "storage"}
+
+_CODES = json.loads((HERE / "zone_codes.json").read_text())
+_mem: dict[tuple, dict | None] = {}
+
+
+@functools.lru_cache(maxsize=None)
+def secret(service: str, *envs: str) -> str | None:
+    """macOS keychain item `service`, else the first set env var in `envs` (cached per process)."""
+    try:
+        r = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+    return next((os.environ[e] for e in envs if os.environ.get(e)), None)
+
+
+def _get(url: str, headers: dict | None = None, timeout: int = 30) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "grams-per-token/0.1", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _parse_at(at: str | datetime | None) -> datetime:
+    if at is None:
+        return datetime.now(timezone.utc)
+    if isinstance(at, datetime):
+        return at.astimezone(timezone.utc)
+    return datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _mix_to_intensity(mix: dict[str, float], basis: str) -> float | None:
+    mix = {k: v for k, v in mix.items() if v and v > 0}   # drop storage charging / negatives
+    total = sum(mix.values())
+    if total <= 0:
+        return None
+    f = FACTORS[basis]
+    return sum(v * f[k] for k, v in mix.items()) / total
+
+
+# --- backends ---------------------------------------------------------------
+def _electricitymaps(zone: str, at: datetime, live: bool) -> dict | None:
+    key = secret("electricitymaps-api-key", "ELECTRICITYMAPS_API_KEY")
+    if not key:
+        return None
+    q = {"zone": zone, "temporalGranularity": "15_minutes"}
+    path = "latest" if live else "past"
+    if not live:
+        q["datetime"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        d = json.loads(_get(f"https://api.electricitymap.org/v3/carbon-intensity/{path}?"
+                            + urllib.parse.urlencode(q), {"auth-token": key}, 20))
+    except urllib.error.HTTPError:
+        return None
+    return {"carbonIntensity": d.get("carbonIntensity"), "datetime": d.get("datetime"),
+            "basis": d.get("emissionFactorType", "lifecycle"), "source": "electricitymaps",
+            "resolution": "15min"}
+
+
+def _uk(zone: str, at: datetime, live: bool) -> dict | None:
+    if zone != "GB":
+        return None
+    url = "https://api.carbonintensity.org.uk/intensity"
+    if not live:
+        url += "/" + at.strftime("%Y-%m-%dT%H:%MZ")
+    data = json.loads(_get(url, {"Accept": "application/json"})).get("data") or []
+    if not data:
+        return None
+    d = data[0]
+    v = d["intensity"]["actual"] if d["intensity"].get("actual") is not None else d["intensity"]["forecast"]
+    return {"carbonIntensity": v, "datetime": d["from"], "basis": "NESO method (operational, incl. imports)",
+            "source": "uk-carbon-intensity" + ("" if d["intensity"].get("actual") is not None else " (forecast)"),
+            "resolution": "30min"}
+
+
+def _entsoe(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
+    eic = _CODES["entsoe"].get(zone)
+    token = secret("entsoe-api-key", "ENTSOE_API_KEY", "ENTSOE_TOKEN")
+    if not eic or not token:
+        return None
+    start = (at - timedelta(hours=3)).strftime("%Y%m%d%H00")
+    end = (at + timedelta(hours=1)).strftime("%Y%m%d%H00")
+    q = {"securityToken": token, "documentType": "A75", "processType": "A16",
+         "in_Domain": eic, "periodStart": start, "periodEnd": end}
+    try:
+        root = ET.fromstring(_get("https://web-api.tp.entsoe.eu/api?" + urllib.parse.urlencode(q), timeout=60))
+    except urllib.error.HTTPError:
+        return None
+    ns = {"n": root.tag.split("}")[0].strip("{")} if root.tag.startswith("{") else {}
+    p = "n:" if ns else ""
+    by_time: dict[datetime, dict[str, float]] = {}
+    res_seen = set()
+    for ts in root.iter(f"{{{ns['n']}}}TimeSeries" if ns else "TimeSeries"):
+        if ts.find(f"{p}outBiddingZone_Domain.mRID", ns) is not None:
+            continue  # consumption series (e.g. pumped-storage charging)
+        curve_el = ts.find(f"{p}curveType", ns)
+        curve_type = curve_el.text if curve_el is not None else "A01"
+        psr = ts.find(f"{p}MktPSRType/{p}psrType", ns)
+        fuel = ENTSOE_PSR.get(psr.text if psr is not None else "", "unknown")
+        for period in ts.findall(f"{p}Period", ns):
+            t0 = _parse_at(period.find(f"{p}timeInterval/{p}start", ns).text)
+            t_end_el = period.find(f"{p}timeInterval/{p}end", ns)
+            t_end = _parse_at(t_end_el.text) if t_end_el is not None else at + timedelta(hours=1)
+            res = period.find(f"{p}resolution", ns).text  # PT15M / PT30M / PT60M
+            res_seen.add(res)
+            step = timedelta(minutes=int(res[2:-1]) * (60 if res.endswith("H") else 1))
+            pts = sorted(
+                (int(pt.find(f"{p}position", ns).text), float(pt.find(f"{p}quantity", ns).text))
+                for pt in period.findall(f"{p}Point", ns)
+            )
+            if curve_type == "A03" and pts:
+                n_slots = max(pts[-1][0], int((t_end - t0) // step))
+                expanded = []
+                for idx, (pos, qty) in enumerate(pts):
+                    next_pos = pts[idx + 1][0] if idx + 1 < len(pts) else n_slots + 1
+                    for slot in range(pos, next_pos):
+                        expanded.append((slot, qty))
+                pts = expanded
+            for pos, qty in pts:
+                t = t0 + step * (pos - 1)
+                if t <= at:
+                    mix = by_time.setdefault(t, {})
+                    mix[fuel] = mix.get(fuel, 0) + qty
+    if not by_time:
+        return None
+    # newest interval that has most fuels reported (latest one is often partial)
+    width = max(len(m) for m in by_time.values())
+    t = max(k for k, m in by_time.items() if len(m) >= width - 1)
+    ci = _mix_to_intensity(by_time[t], basis)
+    return ci and {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
+                   "source": "entso-e", "resolution": "/".join(sorted(res_seen)), "mix_mw": by_time[t]}
+
+
+def _eia(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
+    ba = _CODES["eia"].get(zone)
+    key = secret("eia-api-key", "EIA_API_KEY", "EIA_KEY")
+    if not ba or not key:
+        return None
+    q = [("api_key", key), ("frequency", "hourly"), ("data[0]", "value"),
+         ("facets[respondent][]", ba), ("sort[0][column]", "period"), ("sort[0][direction]", "desc"),
+         ("end", at.strftime("%Y-%m-%dT%H")), ("start", (at - timedelta(hours=48)).strftime("%Y-%m-%dT%H")),
+         ("length", "1000")]
+    try:
+        rows = json.loads(_get("https://api.eia.gov/v2/electricity/rto/fuel-type-data/data/?"
+                               + urllib.parse.urlencode(q)))["response"]["data"]
+    except (urllib.error.HTTPError, KeyError):
+        return None
+    by_hour: dict[str, dict[str, float]] = {}
+    for r in rows:
+        if r.get("value") is None:
+            continue
+        fuel = EIA_FUEL.get(r["fueltype"], "unknown")
+        m = by_hour.setdefault(r["period"], {})
+        m[fuel] = m.get(fuel, 0) + float(r["value"])
+    if not by_hour:
+        return None
+    # newest hour with most fuels reported (avoid partially published latest hour)
+    width = max(len(m) for m in by_hour.values())
+    hour = max(k for k, m in by_hour.items() if len(m) >= width - 1)
+    ci = _mix_to_intensity(by_hour[hour], basis)
+    return ci and {"carbonIntensity": round(ci, 1), "datetime": hour + ":00Z", "basis": basis,
+                   "source": "eia", "resolution": "hourly", "mix_mwh": by_hour[hour]}
+
+
+# --- public -----------------------------------------------------------------
+def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecycle") -> dict | None:
+    """Carbon intensity (gCO2e/kWh) for an Electricity Maps zone key at time `at` (default now)."""
+    live = at is None
+    t = _parse_at(at)
+    k = (zone, basis, t.replace(minute=t.minute // 15 * 15, second=0, microsecond=0))
+    if k in _mem:
+        return _mem[k]
+    out = None
+    for fn in (lambda: _electricitymaps(zone, t, live), lambda: _uk(zone, t, live),
+               lambda: _entsoe(zone, t, live, basis), lambda: _eia(zone, t, live, basis)):
+        try:
+            out = fn()
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, ET.ParseError):
+            # One flaky backend (reset connection, malformed payload) must not abort the lookup.
+            out = None
+        if out and out.get("carbonIntensity") is not None:
+            break
+    if out:
+        out = {"zone": zone, **out}
+        if out["source"] != "electricitymaps" and out.get("datetime"):
+            lag = (t - _parse_at(out["datetime"])).total_seconds() / 60
+            out["lag_minutes"] = round(lag)
+        _mem[k] = out   # failures are not cached, so a transient error is retried next call
+    return out
+
+
+def data_centers(max_age_days: int = 7) -> dict:
+    """Cloud region -> zone map from electricitymaps-contrib, cached locally (not redistributed)."""
+    f = CACHE / "data_centers.json"
+    if not f.exists() or time.time() - f.stat().st_mtime > max_age_days * 86400:
+        url = ("https://raw.githubusercontent.com/electricitymaps/electricitymaps-contrib/"
+               "master/config/data_centers/data_centers.json")
+        try:
+            raw = _get(url)
+            CACHE.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(raw)
+        except (OSError, http.client.HTTPException):
+            if not f.exists():
+                return {}
+    return json.loads(f.read_text())
+
+
+def resolve_zone(z: str) -> str:
+    """Accepts a zone key ('SE-SE3') or a cloud region ('aws:us-east-1', 'gcp-us-central1')."""
+    key = z.replace(":", "-").lower()
+    if key.split("-")[0] in {"aws", "gcp", "azure", "ovh", "meta"}:
+        dc = data_centers().get(key)
+        if not dc:
+            raise KeyError(f"Unknown data centre {z!r}; see {CACHE / 'data_centers.json'}")
+        return dc["zoneKey"]
+    return z
+
+
+if __name__ == "__main__":
+    import sys
+    for z in sys.argv[1:] or ["GB", "FR", "US-CAL-CISO"]:
+        print(json.dumps(intensity(resolve_zone(z)), indent=1, default=str))

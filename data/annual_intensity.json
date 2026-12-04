@@ -1,0 +1,79 @@
+{
+  "_meta": {
+    "description": "Sourced annual average electricity carbon intensity (gCO2e/kWh), used only when no live grid backend answers.",
+    "fetched": "2026-12-04",
+    "sources": {
+      "ember": {
+        "name": "Ember Yearly Electricity Data (via Our World in Data, CC BY 4.0)",
+        "url": "https://ourworldindata.org/grapher/carbon-intensity-electricity",
+        "basis": "lifecycle",
+        "note": "Full lifecycle emissions (IPCC 2014 medians) divided by total generation; national-level values used as proxies for subnational zones where noted."
+      },
+      "egrid2023": {
+        "name": "US EPA eGRID2023 Rev 2 Subregion Total Output Emission Rates",
+        "url": "https://www.epa.gov/egrid",
+        "basis": "direct",
+        "note": "Direct combustion CO2e (AR5 GWPs), converted from lb/MWh (* 0.45359237). Mapped from balancing authority to containing eGRID subregion; live EIA data overrides these when EIA_KEY is set."
+      },
+      "eccc_nir": {
+        "name": "Environment and Climate Change Canada National Inventory Report (NIR)",
+        "url": "https://www.canada.ca/en/environment-climate-change/services/climate-change/greenhouse-gas-emissions/inventory.html",
+        "basis": "direct",
+        "note": "Provincial electricity generation intensity (direct/combustion; lifecycle hydro is higher, ~24 gCO2e/kWh per IPCC)."
+      },
+      "dcceew_nga": {
+        "name": "Australian DCCEEW National Greenhouse Accounts Factors 2025",
+        "url": "https://www.dcceew.gov.au/climate-change/publications/national-greenhouse-accounts-factors",
+        "basis": "direct",
+        "note": "NSW & ACT Scope 2 location-based factor (0.64 kg CO2-e/kWh)."
+      }
+    }
+  },
+  "zones": {
+    "IE": {"intensity": 256.5, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "DE": {"intensity": 329.7, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "SE-SE2": {"intensity": 35.3, "year": 2025, "source": "ember", "basis": "lifecycle", "note": "Sweden national average proxy"},
+    "SE-SE3": {"intensity": 35.3, "year": 2025, "source": "ember", "basis": "lifecycle", "note": "Sweden national average proxy"},
+    "FR": {"intensity": 41.4, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "GB": {"intensity": 217.4, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "FI": {"intensity": 57.5, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "NL": {"intensity": 253.6, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "BE": {"intensity": 149.8, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "ES": {"intensity": 153.6, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "IS": {"intensity": 27.8, "year": 2024, "source": "ember", "basis": "lifecycle"},
+    "NO": {"intensity": 28.1, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "CZ": {"intensity": 401.5, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "IT": {"intensity": 284.8, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "PL": {"intensity": 588.6, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "IL": {"intensity": 492.7, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "SG": {"intensity": 497.1, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "CN": {"intensity": 525.3, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "SA": {"intensity": 692.0, "year": 2024, "source": "ember", "basis": "lifecycle"},
+    "KR": {"intensity": 417.1, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "MY-WM": {"intensity": 602.0, "year": 2025, "source": "ember", "basis": "lifecycle", "note": "Malaysia national average proxy"},
+    "ID": {"intensity": 680.3, "year": 2024, "source": "ember", "basis": "lifecycle"},
+    "JP": {"intensity": 477.3, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "IN": {"intensity": 670.1, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "TW": {"intensity": 633.2, "year": 2025, "source": "ember", "basis": "lifecycle"},
+    "AU-NSW": {"intensity": 640.0, "year": 2025, "source": "dcceew_nga", "basis": "direct"},
+    "CA-QC": {"intensity": 2.1, "year": 2024, "source": "eccc_nir", "basis": "direct"},
+    "CA-BC": {"intensity": 16.7, "year": 2024, "source": "eccc_nir", "basis": "direct"},
+    "CA-ON": {"intensity": 64.9, "year": 2024, "source": "eccc_nir", "basis": "direct"},
+    "CA-AB": {"intensity": 335.0, "year": 2024, "source": "eccc_nir", "basis": "direct"},
+    "US-CAL-CISO": {"intensity": 195.0, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion CAMX (430.0 lb/MWh)"},
+    "US-MIDA-PJM": {"intensity": 415.5, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion RFCW (916.1 lb/MWh)"},
+    "US-TEX-ERCO": {"intensity": 334.1, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion ERCT (736.6 lb/MWh)"},
+    "US-MIDW-MISO": {"intensity": 420.3, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion MROW (926.6 lb/MWh)"},
+    "US-SE-SOCO": {"intensity": 386.0, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion SRSO (~851 lb/MWh)"},
+    "US-SW-AZPS": {"intensity": 320.3, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion AZNM (706.2 lb/MWh)"},
+    "US-NY-NYIS": {"intensity": 110.1, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NYUP (242.8 lb/MWh)"},
+    "US-TEN-TVA": {"intensity": 423.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion SRTV (933.1 lb/MWh)"},
+    "US-CENT-SWPP": {"intensity": 393.6, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion SPNO (867.7 lb/MWh)"},
+    "US-NE-ISNE": {"intensity": 246.4, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NEWE (543.2 lb/MWh)"},
+    "US-NW-BPAT": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh); NWPP is broader than BPA hydro-heavy footprint"},
+    "US-NW-AVA": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"},
+    "US-NW-NEVP": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"},
+    "US-NW-PACE": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"},
+    "US-NW-PACW": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"}
+  }
+}
