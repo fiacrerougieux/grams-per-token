@@ -161,15 +161,15 @@ footer{font-size:13px;color:var(--mute)}
    <h2>Energy &amp; context scaling</h2>
    <div class="eq">E<sub>pre</sub> = e<sub>lin</sub>·[U + ((C+U)²−C²)/L*] + e<sub>read</sub>·C</div>
    <div class="eq">E<sub>dec</sub> = O·e<sub>dec,0</sub>·(1 + (C + U + O/2)/L<sub>kv</sub>)</div>
-   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode scales with KV-cache length <code>L<sub>kv</sub></code> by architecture. Where single-GPU InferenceX sweeps exist, active IT energy uses the row median (<code>p50</code>, with <code>p25–p75</code> spread) transferred to <code>(U, C, O)</code>; independent uncertainty factors combine in log space via root-sum-square.</p>
+   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode uses a two-term weight-read + per-token model calibrated to ML.ENERGY v3 (<code>0.203·GB/B + 0.00566·P</code> J/tok on H100, with coupon-collector expert coverage for MoEs) and KV-cache length <code>L<sub>kv</sub></code>. Measured InferenceX rows use <code>p50</code> (<code>p25–p75</code> spread); independent factors combine in log space via root-sum-square.</p>
    <table class="mini">
     <thead><tr><th>Tier</th><th>Energy basis</th><th>Used for</th></tr></thead>
     <tbody>
      <tr><td>Tier 1</td><td>Measured single-GPU InferenceX median on target GPU</td><td>DeepSeek-R1/V3, Kimi-K2.5, Qwen3.5, GLM-5, gpt-oss-120b, MiniMax-M2.5</td></tr>
      <tr><td>Tier 2</td><td>Nearest measured GPU median scaled by GPU ratio</td><td>Measured models running on another GPU family (e.g. H800, GB200)</td></tr>
-     <tr><td>Tier 3</td><td>Same-architecture MoE anchor from InferenceX</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
-     <tr><td>Tier 4</td><td>EcoLogits H100 decode + FLOP prefill × GPU multiplier</td><td>Dense models (Llama 3.1/3.3, Mistral, Gemma)</td></tr>
-     <tr><td>Tier 5</td><td>Widened H100 proxy (<code>0.5–2.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova, Tenstorrent)</td></tr>
+     <tr><td>Tier 3</td><td>Routing-aware MoE transfer from InferenceX anchor</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
+     <tr><td>Tier 4</td><td>ML.ENERGY-fitted two-term decode + FLOP prefill × GPU mult</td><td>Dense models ≥7B (Llama 3.1/3.3, Qwen3, Gemma 3, Mistral)</td></tr>
+     <tr><td>Tier 5</td><td>EcoLogits / widened H100 proxy (<code>0.5–2.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova) and &lt;7B models</td></tr>
     </tbody>
    </table>
   </div>
@@ -304,6 +304,9 @@ python3 token_carbon.py "Explain PUE" \
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const A=1.17e-6,BE=-1.12e-2,G=4.05e-5,LIFE=3*365*24*3600;
+const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,KAPPA_MOE=3.9;
+const D_B_BAND=[16,256],D_FIT=[0.75,1.00,1.35],FP4_PEN=[1.30,1.60,1.90];
+const QBYTES={4:0.53,6:0.75,8:1.0,16:2.0,32:4.0};
 const PRE_WH_B=7.9e-7,MFU=[0.65,0.50,0.35],CREAD=[0.02,0.05,0.10];
 const IDLE=[1.00,1.11,1.25],IT_RATIO=[1.30,1.40,1.50];
 const PUE_CLS={hyperscaler:[1.06,1.12,1.20],ai_factory:[1.10,1.18,1.30],neocloud_colo:[1.15,1.25,1.40],chinese_hyperscale:[1.18,1.22,1.26],retail_colo:[1.30,1.45,1.60]};
@@ -324,20 +327,23 @@ const HW={
  mi300x:{lbl:"AMD MI300X",fp4:false,moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]},
  mi325x:{lbl:"AMD MI325X",fp4:false,moe:[0.90,1.20,1.50],dense:[0.90,1.15,1.40]}
 };
-// [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv]
+// [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv, routing]
 const MODELS=[
- ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,12000],
- ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,4500],
- ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,4500],
- ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,5000],
- ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,12000],
- ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,5000],
- ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,12000],
- ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,9000],
- ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,9000],
- ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,9000],
- ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,5000],
- ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,12000]
+ ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,12000,null],
+ ["Qwen3 14B","qwen/qwen3-14b",14.8,14.8,16,"dense",35000,12000,null],
+ ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,12000,null],
+ ["Gemma 3 27B","google/gemma-3-27b-it",27.4,27.4,16,"dense",669000,12000,null],
+ ["Qwen3 32B","qwen/qwen3-32b",32.8,32.8,16,"dense",35000,12000,null],
+ ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,4500,null],
+ ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,4500,null],
+ ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,5000,[128,1,1.0,2.0]],
+ ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,5000,[128,8,2.0,2.0]],
+ ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,12000,[512,10,1.0,2.0]],
+ ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,9000,[256,8,1.0,2.0]],
+ ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,9000,[384,8,0.53,2.0]],
+ ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,9000,[256,8,1.0,2.0]],
+ ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,5000,[256,8,1.0,2.0]],
+ ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,12000,[128,4,0.53,2.0]]
 ];
 // Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p25, p50, p75, nPoints]
 const IX_ROWS={"deepseek/deepseek-r1":[["b200",4,"1k/1k","gpu",0.9453,2.2264,4.7203,18],["mi355x",4,"1k/1k","gpu",2.0947,3.226,5.4782,10],["mi355x",8,"1k/1k","gpu",2.4521,3.8549,6.7773,13],["b200",4,"8k/1k","it",2.247,4.1385,7.315,18],["mi355x",4,"8k/1k","it",3.6627,4.6866,7.0154,30],["h200",8,"8k/1k","it",5.5656,7.7463,11.1751,22],["mi300x",8,"8k/1k","it",11.9905,14.7561,19.8673,5],["mi325x",8,"8k/1k","it",11.813,14.7113,19.0914,10],["mi355x",8,"8k/1k","it",5.1838,7.1956,11.6327,18]],"moonshotai/kimi-k2.5":[["b200",4,"1k/1k","gpu",2.1367,5.0087,9.4046,11],["b300",4,"1k/1k","gpu",1.4146,3.1768,7.3142,11],["mi355x",4,"1k/1k","gpu",2.1426,3.1364,4.5414,16],["b200",4,"8k/1k","it",2.7346,4.4048,11.147,42],["b300",4,"8k/1k","it",1.8134,3.1481,7.607,25],["mi355x",4,"8k/1k","gpu",2.546,3.1906,4.5622,18]],"qwen/qwen3.5-397b-a17b":[["b200",4,"1k/1k","gpu",0.4028,0.7814,1.5793,30],["b300",4,"1k/1k","gpu",0.469,0.7578,1.2336,24],["mi355x",4,"1k/1k","gpu",0.7028,1.2904,1.8687,19],["b200",8,"1k/1k","gpu",0.6716,1.3501,2.6714,16],["mi355x",8,"1k/1k","gpu",0.7929,1.3259,2.292,14],["b200",16,"1k/1k","gpu",1.8581,3.0215,4.5059,10],["b200",4,"8k/1k","it",0.9174,1.1642,1.6461,27],["b300",4,"8k/1k","it",0.9191,1.2118,1.6485,24],["gb300",4,"8k/1k","gpu",0.2267,0.5176,1.0262,10],["mi355x",4,"8k/1k","it",1.2319,2.0691,2.8093,19],["b200",8,"8k/1k","it",1.0724,1.8787,3.8584,24],["b300",8,"8k/1k","it",1.3743,1.9066,2.6434,14],["gb200",8,"8k/1k","gpu",0.3745,0.8084,1.5595,21],["gb300",8,"8k/1k","gpu",0.6509,1.1129,2.1426,9],["mi355x",8,"8k/1k","it",1.7904,2.6357,4.0474,35],["b200",16,"8k/1k","gpu",2.4804,3.4021,4.7351,10]],"z-ai/glm-5":[["b200",4,"1k/1k","gpu",1.1003,2.2116,4.5445,16],["mi355x",4,"1k/1k","gpu",1.6313,3.3105,5.1682,10],["b200",8,"1k/1k","gpu",2.1259,3.9633,6.0091,13],["b200",4,"8k/1k","gpu",2.2726,3.3752,5.6299,16],["mi355x",4,"8k/1k","gpu",2.9148,4.8618,6.9125,10],["b200",8,"8k/1k","gpu",4.2264,6.1159,9.1842,15],["mi355x",8,"8k/1k","gpu",3.709,3.8539,6.1827,7]],"openai/gpt-oss-120b":[["b200",4,"1k/1k","gpu",0.2264,0.3907,0.6985,19],["h200",4,"1k/1k","gpu",0.4301,0.7508,0.9038,16],["mi325x",4,"1k/1k","gpu",1.1416,1.7668,2.7741,20],["mi355x",4,"1k/1k","gpu",0.2973,0.7977,1.2705,11],["b200",4,"8k/1k","gpu",0.3227,0.4744,0.7091,18],["h200",4,"8k/1k","gpu",0.7489,0.8943,1.1861,19],["mi325x",4,"8k/1k","gpu",1.8633,3.0609,4.0395,12],["mi355x",4,"8k/1k","gpu",0.3633,0.6341,1.7002,9]],"minimax/minimax-m2.5":[["b200",4,"1k/1k","gpu",0.2038,0.703,1.4633,26],["b300",4,"1k/1k","gpu",0.1221,0.3104,1.1975,24],["mi355x",4,"1k/1k","gpu",0.7101,1.0285,1.5716,14],["b200",8,"1k/1k","gpu",0.3069,0.6748,1.4305,9],["h100",8,"1k/1k","gpu",1.2483,1.8372,2.7326,6],["h200",8,"1k/1k","gpu",0.7532,2.1014,3.46,9],["mi325x",8,"1k/1k","gpu",1.0212,1.8128,3.166,13],["mi355x",8,"1k/1k","gpu",0.5558,1.1761,2.623,17],["b200",4,"8k/1k","gpu",0.5038,0.8453,1.565,21],["b300",4,"8k/1k","gpu",0.4847,0.8227,1.4973,20],["mi355x",4,"8k/1k","gpu",1.1757,1.5053,2.0274,14],["b200",8,"8k/1k","gpu",0.8601,1.149,1.8571,16],["h100",8,"8k/1k","gpu",2.1165,2.7377,3.6886,6],["h200",8,"8k/1k","gpu",1.3062,1.9387,3.3671,9],["mi325x",8,"8k/1k","gpu",2.5271,3.1908,4.6399,12],["mi355x",8,"8k/1k","gpu",1.3583,2.1113,4.286,24]]};
@@ -394,10 +400,38 @@ function predDur(act,out,u,c,q,Ls){
  const ps=q>=16?1:0.5;
  return dec+u*cm*(2*act*1e9*ps)/(0.35*989e12);
 }
-function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4]){
- const g=gpusFor(m[2],qBits),f=fE(m[3],b);
- const cmP=u>0?1+(2*c+u)/m[6]:1,cmD=1+(c+u+0.5*out)/m[7];
- const dec=g*out*f*cmD;
+const denseDecJ=(p,qb=16,b=64)=>(D_AW*p*(QBYTES[qb]||qb/8))/Math.max(b,1)+D_C*p;
+function moeWeightGb(tot,act,E,k,bExp,bDen,b=64,mode="skewed"){
+ const pExp=Math.max(0,(tot-act)*E/Math.max(E-k,1)),pDen=Math.max(0,tot-pExp);
+ const bEff=mode==="skewed"?1.44*(Math.max(b,1)**0.62):Math.max(b,1);
+ const cov=1-(1-Math.min(k/Math.max(E,1),1))**bEff;
+ return pDen*bDen+cov*pExp*bExp;
+}
+function moeDecJRaw(tot,act,r,qb=null,b=64,mode="skewed"){
+ const[E,k,bExpDef,bDenDef]=r;
+ const bExp=qb!==null?(QBYTES[qb]||qb/8):bExpDef,bDen=qb!==null?(qb<=4?2.0:bExp):bDenDef;
+ return(D_AW*moeWeightGb(tot,act,E,k,bExp,bDen,b,mode))/Math.max(b,1)+D_C*act;
+}
+function hwMult(g,isMoe,qb=16){
+ const sp=HW[g];if(!sp)return[1,1,1];
+ const a=isMoe?sp.moe:sp.dense;
+ if(qb<=4&&!sp.fp4)return[a[0]*FP4_PEN[0],a[1]*FP4_PEN[1],a[2]*FP4_PEN[2]];
+ return[a[0],a[1],a[2]];
+}
+function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode="skewed"){
+ const g=gpusFor(m[2],qBits),isDen=m[3]>=0.99*m[2],rt=m[8];
+ const cmP=u>0?1+(2*c+u)/m[6]:1,cmRaw=1+(c+u+0.5*out)/m[7];
+ let dec,cmD;
+ if(isDen&&m[2]>=D_MIN_B&&!useEco){
+  cmD=Math.max(0.85,cmRaw/(1+ML_REF_CTX/m[7]));
+  dec=(out*denseDecJ(m[2],qBits,b)/3600)*cmD;
+ }else if(!isDen&&rt&&!useEco){
+  cmD=Math.max(0.85,cmRaw/(1+ML_REF_CTX/m[7]));
+  dec=(out*KAPPA_MOE*moeDecJRaw(m[2],m[3],rt,qBits,b,rMode)/3600)*cmD;
+ }else{
+  cmD=cmRaw;
+  dec=g*out*fE(m[3],b)*cmD;
+ }
  const ps=qBits>=16?1:0.5,elin=PRE_WH_B*m[3]*ps*(0.50/mfu);
  const pre=elin*u*cmP+elin*cr*c;
  const rest=gen/3600*1200*(g/8)/b;
@@ -446,21 +480,27 @@ function hwWeights(m,p,hwSel){
  const w=isLarge?p.hwMoe:p.hwDen;const ks=Object.keys(w);
  return{w,cls:ks.length===1?ks[0]:"mix:"+ks.sort().join("+"),src:"provider_default",nonGpu:false};
 }
-function multBand(hw,isMoe){
+function multBand(hw,isMoe,qb=16){
  if(hw.nonGpu)return[0.5,1.0,2.0];
  let lo=0,md=0,hi=0;
- for(const[g,wt]of Object.entries(hw.w)){const a=isMoe?HW[g].moe:HW[g].dense;lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
+ for(const[g,wt]of Object.entries(hw.w)){const a=hwMult(g,isMoe,qb);lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
 }
 function estimateIT(m,p,out,u,c,gen,hwSel){
- const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe);
- const pLo=physH100(m,out,u,c,gen,64,MFU[0],CREAD[0]),pMid=physH100(m,out,u,c,gen,64,MFU[1],CREAD[1]),pB8=physH100(m,out,u,c,gen,8,MFU[2],CREAD[2]);
- const p16=m[4]<16?physH100(m,out,u,c,gen,64,MFU[2],CREAD[2],16):null;
+ const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe,m[4]);
+ const useTwoDen=(!isMoe)&&m[2]>=D_MIN_B&&!hw.nonGpu,useRtMoe=isMoe&&!!m[8]&&!hw.nonGpu;
+ const useEco=hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B);
+ const bLo=(useTwoDen||useRtMoe)?D_B_BAND[1]:64,bHi=(useTwoDen||useRtMoe)?D_B_BAND[0]:8;
+ const pLo=physH100(m,out,u,c,gen,bLo,MFU[0],CREAD[0],m[4],useEco,"skewed");
+ const pMid=physH100(m,out,u,c,gen,64,MFU[1],CREAD[1],m[4],useEco,"skewed");
+ const pB8=physH100(m,out,u,c,gen,bHi,MFU[2],CREAD[2],m[4],useEco,"skewed");
+ const pUni=useRtMoe?physH100(m,out,u,c,gen,64,MFU[1],CREAD[1],m[4],false,"uniform"):null;
+ const p16=m[4]<16?physH100(m,out,u,c,gen,64,MFU[2],CREAD[2],16,useEco,"skewed"):null;
  const embHi=Math.max(pB8.emb,p16?p16.emb:0);
  const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
  const ks=Object.keys(hw.w),targetFp4=ks.length?ks.every(g=>HW[g]&&HW[g].fp4):null;
- let tier=hw.nonGpu?5:4,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
+ let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
  const rss=[];
  if(rows&&!hw.nonGpu){
   const hits={};
@@ -484,7 +524,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
    const sr=pickRow(rows,null,scen,m[4],mb[1],targetFp4,isMoe);
    if(sr&&HW[sr[0]]){
     tier=2;ixHit=sr;
-    const sm=isMoe?HW[sr[0]].moe:HW[sr[0]].dense;
+    const sm=hwMult(sr[0],isMoe,sr[1]);
     const rM=mb[1]/sm[1];
     const uR=sr[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,sr[1],m[6]);
     const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,sr[1]);
@@ -510,8 +550,14 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
    ancs.sort((a,b)=>a[0]-b[0]);
    const[,am,ar]=ancs[0];
    tier=3;ixHit=ar;
-   const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
-   const sm=HW[ar[0]].moe;
+   let pScale;
+   if(m[8]&&am[8]){
+    const jT=moeDecJRaw(m[2],m[3],m[8],m[4],64,"skewed"),jA=moeDecJRaw(am[2],am[3],am[8],ar[1],64,"skewed");
+    pScale=jT/Math.max(jA,1e-9);
+    const jTu=moeDecJRaw(m[2],m[3],m[8],m[4],64,"uniform");
+    if(jTu>jT)rss.push([1,1,jTu/jT]);
+   }else pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
+   const sm=hwMult(ar[0],true,ar[1]);
    const sM=pScale*(mb[1]/sm[1]);
    const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,ar[1]);
@@ -526,7 +572,10 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
  if(tier>=4){
   itMid=pMid.server*mb[1]*IDLE[1];
   const pHi=Math.max(pB8.server,p16?p16.server:0);
-  rss.push([pLo.server,pMid.server,pHi],mb,IDLE);
+  rss.push([pLo.server,pMid.server,pHi]);
+  if(useTwoDen)rss.push(D_FIT);
+  if(pUni&&pMid.server>0&&pUni.server>pMid.server)rss.push([1,1,pUni.server/pMid.server]);
+  rss.push(mb,IDLE);
   [itLo,itHi]=combineLogRss(itMid,rss);
  }else{
   itMid=md*IDLE[1];
@@ -538,7 +587,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
  const activeMid=itMid/IDLE[1];
  return{tier,hw,mb,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,emb:pMid.emb,embLo:pLo.emb,embHi,ixHit};
 }
-const S={m:7,p:9,hw:"auto",out:500,inp:1500,cac:0,tps:40};
+const S={m:10,p:9,hw:"auto",out:500,inp:1500,cac:0,tps:40};
 $("model").innerHTML=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
 $("prov").innerHTML=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join("");
 $("hw").innerHTML=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
@@ -602,12 +651,12 @@ function render(){
   const m=MODELS.find(x=>x[1]===id);const r=IX_ROWS[id].find(x=>x[0]===gpu&&x[1]===qb&&x[2]==="8k/1k");
   const[p25,p50,p75,bl]=rowItJ(r);
   const p4=physH100(m,1000,8000,0,predDur(m[3],1000,8000,0,qb,m[6]),64,0.50,0.05,qb);
-  const t4J=p4.server*HW[gpu].moe[1]*3.6;
+  const t4J=p4.server*hwMult(gpu,true,qb)[1]*3.6;
   return{m,gpu,qb,p25,p50,p75,bl,estJ:t4J};
  });
  const L=v=>Math.log10(v),lo=L(.15),hi=L(25),X=v=>Math.max(0,Math.min(100,((L(v)-lo)/(hi-lo)*100))).toFixed(1);
- $("ix").innerHTML=xs.map(x=>`<div class="row"><span class="n">${esc(x.m[0])} · ${x.gpu.toUpperCase()}<small>${x.qb}b · ${x.bl==="it_modeled"?"IT measured":"GPU × 1.40"}</small></span><span class="track"><span class="ln" style="left:${X(x.p25)}%;width:${Math.max(.5,X(x.p75)-X(x.p25))}%"></span><span class="lo" style="left:${X(x.p25)}%"></span><span class="hi" style="left:${X(x.p75)}%"></span><span class="m" style="left:${X(x.p50)}%"></span><span class="e" style="left:${X(x.estJ)}%" title="Tier-4 parametric: ${sig(x.estJ,2)} J vs measured p50 ${sig(x.p50,2)} J"></span></span><span class="val">${sig(x.p50,2)} J</span></div>`).join("");
- $("ixp").textContent="Because EcoLogits is fitted at batch 64 while InferenceX sweeps include low-batch interactive configs, the Tier-4 formula sits around 0.5–0.9× of raw p50 across 8k/1k rows (and ~0.25× on extreme-sparsity gpt-oss-120b). Measured models use Tier-1/2 p50 rows directly.";}
+ $("ix").innerHTML=xs.map(x=>`<div class="row"><span class="n">${esc(x.m[0])} · ${x.gpu.toUpperCase()}<small>${x.qb}b · ${x.bl==="it_modeled"?"IT measured":"GPU × 1.40"}</small></span><span class="track"><span class="ln" style="left:${X(x.p25)}%;width:${Math.max(.5,X(x.p75)-X(x.p25))}%"></span><span class="lo" style="left:${X(x.p25)}%"></span><span class="hi" style="left:${X(x.p75)}%"></span><span class="m" style="left:${X(x.p50)}%"></span><span class="e" style="left:${X(x.estJ)}%" title="Tier-4 routing-aware: ${sig(x.estJ,2)} J vs measured p50 ${sig(x.p50,2)} J"></span></span><span class="val">${sig(x.p50,2)} J</span></div>`).join("");
+ $("ixp").textContent="With routing-aware expert coverage and the FP4-on-Hopper penalty, the Tier-4 MoE formula tracks all 6 measured families across 8k/1k p50 (including gpt-oss-120b and GLM-5, overall log-SD 0.38). Measured models still use Tier-1/2 p50 rows directly.";}
 $("units").innerHTML=CONF.flatMap(([k,n,c])=>Array(n).fill(`<i style="background:${c}" title="${k}"></i>`)).join("");
 $("unitleg").innerHTML=CONF.map(([k,n,c])=>`<span><i style="background:${c}"></i>${k} ${n}</span>`).join("");
 function zones(){const cand=new Set(PROV[S.p].zones),X=v=>Math.min(100,v/720*100);

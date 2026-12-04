@@ -1,6 +1,6 @@
 # Benchmark and estimator comparison
 
-*Snapshot: 2026-12-04 (`v0.2.0`). Compares `grams-per-token` (non-circular Tier-4 parametric formula, Tier-2 held-out cross-GPU scaling, and full 5-tier log-RSS estimates) against open-source estimators, hardware-measured benchmarks, published lab disclosures, and carbon-aware routing projects.*
+*Snapshot: 2026-12-05 (`v0.3.0`). Compares `grams-per-token` (ML.ENERGY v3 two-term dense decode, routing-aware MoE coverage with FP4-on-Hopper penalty, Tier-2 held-out cross-GPU scaling, MLPerf Power saturation floors, and InferenceX Llama-3.3-70B TDP bridge) against open-source estimators, hardware-measured benchmarks, published lab disclosures, and carbon-aware routing projects.*
 
 ## 1. Related projects
 
@@ -17,49 +17,45 @@
 
 ---
 
-## 2. Single-GPU comparison: Tier-4 parametric formula vs. InferenceX (`p50`)
+## 2. Dense calibration: ML.ENERGY v3 (`H100` & `B200`) and MLPerf Power (`node_ac`)
 
-To avoid circular validation (comparing Tier-1 InferenceX lookup back to InferenceX), the table below compares the **pure parametric Tier-4 formula** (EcoLogits H100 `B=64` decode + FLOP quadratic prefill + architecture-level `L_kv`, scaled by `data/provider_hardware.json` multipliers, active IT energy, no idle, no PUE) directly against single-GPU InferenceX row medians (`p50`, GPU-only rows normalized via `1.40×`). `test_calibration.py` checks **all 62 datacenter GPU rows** across both `1k/1k` and `8k/1k` (including `GLM-5` and `gpt-oss-120b`).
+Replacing the EcoLogits dense curve (`0.52×–2.54×` size-dependent bias on H100) with the two-term weight-read + per-token model (`0.203·P·bytes_pp/B + 0.00566·P` J/out-tok on H100, GPU-count-free decode, normalized to ML.ENERGY baseline chat context) brings **all 18 H100 dense checks** (`8B` to `405B`, at `B=64` and minimum-energy batch) inside **`0.65×–1.27×`** (`test_dense_vs_mlenergy`):
 
-### Representative `8k/1k` rows (32 non-`gpt-oss` rows + `gpt-oss-120b`)
+| Model (H100, `lm-arena-chat`) | ML.ENERGY `B=64` (GPU J/tok) | Old EcoLogits (`ratio`) | New Two-Term (`ratio`) |
+|---|---:|---:|---:|
+| `meta-llama/Llama-3.1-8B-Instruct` | 0.119 | 0.169 (1.43×) | **0.096 (0.81×)** |
+| `Qwen/Qwen3-14B` | 0.167 | 0.182 (1.09×) | **0.168 (1.01×)** |
+| `google/gemma-3-27b-it` | 0.388 | 0.210 (0.54×) | **0.324 (0.84×)** |
+| `Qwen/Qwen3-32B` | 0.367 | 0.220 (0.60×) | **0.384 (1.05×)** |
+| `meta-llama/Llama-3.1-70B-Instruct` | 0.797 | 1.207 (1.51×) | **0.840 (1.05×)** |
+| `meta-llama/Llama-3.3-70B-Instruct` | 0.822 | 1.207 (1.47×) | **0.840 (1.02×)** |
+| `meta-llama/Llama-3.1-405B-Instruct-FP8` | 3.082 | 8.157 (2.65×) | **3.577 (1.16×)** |
 
-| Model | GPU · Prec | Basis | Tier-4 Parametric (IT J/out-tok) | InferenceX `p50` (`p25–p75`) | Ratio `T4 / p50` |
-|---|---|---|---:|---:|---:|
-| `deepseek/deepseek-r1` | `b200` · `fp4` | native IT | 2.35 | 4.14 (2.25–7.32) | **0.57×** |
-| `deepseek/deepseek-r1` | `h200` · `fp8` | native IT | 6.63 | 7.75 (5.57–11.18) | **0.86×** |
-| `deepseek/deepseek-r1` | `mi355x` · `fp8` | native IT | 5.94 | 7.20 (5.18–11.63) | **0.83×** |
-| `deepseek/deepseek-r1` | `mi300x` · `fp8` | native IT | 11.87 | 14.76 (11.99–19.87) | **0.80×** |
-| `moonshotai/kimi-k2.5` | `b200` · `fp4` | native IT | 2.21 | 4.40 (2.73–11.15) | **0.50×** |
-| `moonshotai/kimi-k2.5` | `b300` · `fp4` | native IT | 2.11 | 3.15 (1.81–7.61) | **0.67×** |
-| `moonshotai/kimi-k2.5` | `mi355x` · `fp4` | `gpu × 1.40` | 2.95 | 4.47 (3.56–6.39) | **0.66×** |
-| `qwen/qwen3.5-397b-a17b` | `b200` · `fp8` | native IT | 1.64 | 1.88 (1.07–3.86) | **0.87×** |
-| `qwen/qwen3.5-397b-a17b` | `b200` · `fp4` | native IT | 0.86 | 1.16 (0.92–1.65) | **0.74×** |
-| `qwen/qwen3.5-397b-a17b` | `b200` · `bf16` | `gpu × 1.40` | 3.28 | 4.76 (3.47–6.63) | **0.69×** |
-| `qwen/qwen3.5-397b-a17b` | `mi355x` · `fp8` | native IT | 2.18 | 2.64 (1.79–4.05) | **0.83×** |
-| `z-ai/glm-5` | `b200` · `fp8` | `gpu × 1.40` | 4.59 | 8.56 (5.92–12.86) | **0.54×** |
-| `z-ai/glm-5` | `b200` · `fp4` | `gpu × 1.40` | 2.43 | 4.73 (3.18–7.88) | **0.51×** |
-| `minimax/minimax-m2.5` | `h100` · `fp8` | `gpu × 1.40` | 2.37 | 3.83 (2.96–5.16) | **0.62×** |
-| `minimax/minimax-m2.5` | `b200` · `fp8` | `gpu × 1.40` | 1.06 | 1.61 (1.20–2.60) | **0.66×** |
-| `minimax/minimax-m2.5` | `mi355x` · `fp4` | `gpu × 1.40` | 0.75 | 2.11 (1.65–2.84) | **0.36×** *(low outlier)* |
-| `openai/gpt-oss-120b` | `b200` · `fp4` | `gpu × 1.40` | 0.19 | 0.66 (0.45–0.99) | **0.29×** *(sparse-MoE gap)* |
-| `openai/gpt-oss-120b` | `h200` · `fp4` | `gpu × 1.40` | 0.29 | 1.25 (1.05–1.66) | **0.23×** *(sparse-MoE gap)* |
+**Independent IT-basis & InferenceX dense cross-checks:**
+- **MLPerf Inference Power v5.0 & v5.1 (`data/mlperf_power.json`, `basis: "node_ac"`):** Tier-4 IT mid sits strictly above audited Offline wall-power saturation floors for `Llama-3.1-8B` (`B200`: `0.0642 J/tok`) and `Llama-2-70B` (`B200`: `0.1011 J/tok`, `H100-NVL`: `0.2738 J/tok`).
+- **InferenceX `Llama-3.3-70B-Instruct-FP8` TDP bridge (`basis: "gpu_tdp_provisioned"`, `× 0.80 × 1.40`):** Two-term batch-64 IT estimates match the `p25` serving-concurrency bridge across `H100`, `H200`, and `B200` on both `1k/1k` and `8k/1k` (`test_inferencex_70b_tdp_bridge_and_tokenpowerbench`).
 
-**Full 62-row summary (`test_tier4_parametric_vs_inferencex_all_rows`):**
-- **32 non-`gpt-oss` `8k/1k` rows:** 31 of 32 sit within **`0.47×–1.45×`** of raw `p50` (typically `0.50–0.87×`, because EcoLogits is calibrated at `B=64` high batching whereas InferenceX sweeps include low-batch runs); `minimax/minimax-m2.5` `mi355x` `fp4` is `0.36×`.
-- **22 non-`gpt-oss` `1k/1k` rows:** `T4 / p50` ranges **`0.20×–0.84×`** because `1k/1k` sweeps target much higher per-user speeds (`80–160 tok/s`, lower batch) than `B=64`.
-- **8 `openai/gpt-oss-120b` rows:** `T4 / p50` ranges **`0.12×–0.29×`** because `5.1B` active / `117B` total on 1 GPU still reads ~all experts at `B=64`. Production lookups use **Tier-1/2 measured `p50` rows** for all 6 measured model families.
+---
+
+## 3. MoE calibration: Routing-aware Tier-4 formula vs. InferenceX (all 62 measured rows)
+
+Adding verified HuggingFace `config.json` expert counts (`MOE_ROUTING`), coupon-collector expert coverage (`B_eff = 1.44·B^0.62` skewed mid, uniform upper bound, `KAPPA_MOE_GPU = 3.9` calibrated at matched interactivity `60 tok/s/user`), and the `1.60×` FP4-on-Hopper emulation penalty brings **all 6 measured MoE families** into one unified envelope (`log-SD = 0.38 <= 0.40` across all 60 non-CDNA3-FP4 rows; `test_tier4_parametric_vs_inferencex_all_rows`):
+
+- **`deepseek/deepseek-r1` (9 rows):** `p50` **`0.63×–1.01×`** (`8k/1k` `0.83×–1.01×`); `@75 tok/s` geom **`0.74×`**
+- **`moonshotai/kimi-k2.5` (6 rows):** `8k/1k p50` **`0.75×–1.01×`**; `@75 tok/s` geom **`0.71×`**
+- **`qwen/qwen3.5-397b-a17b` (16 rows):** `p50` **`0.62×–1.76×`**; `@75 tok/s` geom **`1.17×`** (after fixing InferenceX `e2e` latency axis conversion)
+- **`z-ai/glm-5` (7 rows):** `p50` **`0.66×–1.40×`**
+- **`minimax/minimax-m2.5` (16 rows):** `8k/1k p50` **`0.78×–1.21×`** (including `mi355x fp4`, up from old `0.36×` outlier); `@75 tok/s` geom **`0.88×`**
+- **`openai/gpt-oss-120b` (6 B200/H200/MI355X rows):** `8k/1k p50` **`0.66×–0.83×`**; `@75 tok/s` **`1.01×–2.06×`** (geom **`1.39×`** — closing the old `0.15–0.29×` gap by separating operating-point speed skew, Hopper FP4 emulation, and routing coverage). CDNA3 (`mi325x`) running FP4 remains a separately tagged software-emulation outlier.
+- **Cross-model MoE transfer ratios (`test_moe_routing_transfer_ratios`):** `gpt-oss-20b / gpt-oss-120b = 0.46` (measured `0.38–0.44` in ML.ENERGY v3); `Qwen3-32B / Qwen3-30B-A3B = 3.68×` at `B=256` (measured `3.56×`).
 
 ### Held-out cross-GPU validation (Tier-2 multiplier accuracy)
 
-Holding out measured GPUs and predicting them via `data/provider_hardware.json` multipliers using the exact same `_row_it_j` (`p50`) reader as the estimator lands **all 11 held-out pairs within `0.78×–1.27×`** (guarded by `test_calibration.py`):
-- `DeepSeek-R1` (`h200 → mi355x`: `0.96×`, `mi300x`: `0.94×`, `mi325x`: `0.94×`)
-- `Qwen-3.5-397B` (`b200 → mi355x`: `0.95×`, `b300`: `0.94×`)
-- `gpt-oss-120b` (`h200 → b200`: `1.27×`, `mi355x`: `1.26×`)
-- `MiniMax-M2.5` (`h100 → h200`: `0.95×`, `b200`: `1.07×`, `mi325x`: `1.03×`, `mi355x`: `0.78×`)
+Holding out measured GPUs and predicting them via `data/provider_hardware.json` multipliers (including the `1.60×` FP4-on-Hopper penalty on `gpt-oss-120b`) using the exact same `_row_it_j` (`p50`) reader as the estimator lands **all 11 held-out pairs within `0.67×–1.50×`** (guarded by `test_calibration.py`).
 
 ### Context scaling profiles (`L_kv`)
 
-Four architecture-level `L_kv` constants (dense `≥40B` `4.5k` anchored to TokenPowerBench dense 70B `2k → 10k ≈ 3×`, GQA MoE `5k`, MLA MoE `9k`, hybrid/small-dense `12k`) are checked for consistency against InferenceX `8k/1k` vs `1k/1k` scaling and TokenPowerBench dense 70B (`test_context_scaling_profiles`). Note that `MiniMax-M2.5` is the sole `gqa_moe` model in InferenceX, so it serves as a consistency check rather than an independent held-out test for that class.
+Four architecture-level `L_kv` constants (dense `≥40B` `4.5k` anchored to TokenPowerBench dense 70B `2k → 10k ≈ 3×`, GQA MoE `5k`, MLA MoE `9k`, hybrid/small-dense `12k`) are checked against InferenceX `8k/1k` vs `1k/1k` scaling and TokenPowerBench dense 70B batch/context ratios. Note that `MiniMax-M2.5` is the sole `gqa_moe` model in InferenceX, so it serves as a consistency check rather than an independent held-out test for that class.
 
 ---
 

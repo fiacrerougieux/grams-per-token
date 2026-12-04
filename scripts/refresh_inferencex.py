@@ -33,7 +33,16 @@ TARGETS: dict[str, str] = {
     "z-ai/glm-5": "GLM-5",
     "openai/gpt-oss-120b": "gpt-oss-120b",
     "minimax/minimax-m2.5": "MiniMax-M2.5",
-    "meta-llama/llama-3.3-70b-instruct": "Llama-3.3-70B-Instruct",
+}
+
+# Dense TDP-provisioned bridge targets (no measured power in InferenceX yet; stored as basis="gpu_tdp_provisioned").
+TDP_TARGETS: dict[str, str] = {
+    "meta-llama/llama-3.3-70b-instruct": "Llama-3.3-70B-Instruct-FP8",
+}
+
+# Watcher list for upcoming measured dense models (automatically picked up if InferenceX publishes rows).
+DENSE_WATCH: dict[str, str] = {
+    "qwen/qwen3.8-27b": "Qwen3.8-27B",
 }
 
 # Alias model IDs that share identical architecture + precision with a canonical entry.
@@ -111,9 +120,31 @@ def _fetch(ix_model: str, scenario_param: str, precision: str) -> tuple[str, dic
         return url, None
 
 
+def _fetch_tdp(ix_model: str, scenario_param: str) -> tuple[str, dict | None]:
+    qs = urllib.parse.urlencode({
+        "model": ix_model,
+        "metric": "y_gpuProvisionedJPerOutputToken",
+        "scenario": scenario_param,
+        "optimal": "false",
+        "best": "false",
+        "allPoints": "true",
+    })
+    url = f"{API_BASE}?{qs}"
+    req = urllib.request.Request(url, headers={"User-Agent": "grams-per-token/0.3"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return url, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        print(f"  [skip] {ix_model} {scenario_param} tdp: HTTP {e.code}", file=sys.stderr)
+        return url, None
+    except Exception as e:
+        print(f"  [warn] {ix_model} {scenario_param} tdp: {e}", file=sys.stderr)
+        return url, None
+
+
 def collect() -> dict:
     models_out: dict[str, dict] = {}
-    for or_model, ix_model in TARGETS.items():
+    for or_model, ix_model in {**TARGETS, **DENSE_WATCH}.items():
         rows_out: list[dict] = []
         for scen_param, scen_label in SCENARIOS:
             for prec in PRECISIONS:
@@ -123,6 +154,7 @@ def collect() -> dict:
                 table_rows = payload.get("tableRows") or []
                 if not table_rows:
                     continue
+                x_mode = (payload.get("xAxis") or {}).get("mode", "interactivity")
                 # Group strictly by single gpu_family + actual row precision
                 by_key: dict[tuple[str, str], list[dict]] = defaultdict(list)
                 for r in table_rows:
@@ -147,7 +179,9 @@ def collect() -> dict:
                         out_tput = m.get("outputTputPerGpu")
                         watts = r.get("measuredGpuWatts")
                         it_j = m.get("itModeledJPerOutputToken")
-                        tps_val = float(r["x"]) if (r.get("x") is not None and r["x"] > 0) else None
+                        raw_x = float(r["x"]) if (r.get("x") is not None and r["x"] > 0) else None
+                        # Convert e2e latency (s for 1k out tokens) to interactivity tok/s/user when API defaults to e2e
+                        tps_val = (1000.0 / raw_x) if (raw_x is not None and x_mode == "e2e") else raw_x
                         gpu_j = (watts / out_tput) if (watts and out_tput and watts > 0 and out_tput > 0) else None
                         if gpu_j is not None:
                             gpu_js.append(gpu_j)
@@ -217,6 +251,58 @@ def collect() -> dict:
             print(f"[ok] {or_model} ({ix_model}): {len(rows_out)} single-GPU rows", file=sys.stderr)
         else:
             print(f"[empty] {or_model} ({ix_model}): 0 rows", file=sys.stderr)
+
+    # Dense TDP-provisioned bridge rows (semi-measured: measured throughput + GPU TDP, scaled by measured_to_tdp)
+    for or_model, ix_model in TDP_TARGETS.items():
+        tdp_rows: list[dict] = []
+        for scen_param, scen_label in SCENARIOS:
+            url, payload = _fetch_tdp(ix_model, scen_param)
+            if not payload:
+                continue
+            by_gpu: dict[tuple[str, str], list[dict]] = defaultdict(list)
+            for s in payload.get("series") or []:
+                gpu = (s.get("gpu") or "").lower().strip()
+                hw_key = s.get("hwKey") or s.get("framework") or ""
+                for pt in s.get("points") or []:
+                    prec = (pt.get("precision") or "fp8").lower().strip()
+                    y = pt.get("y")
+                    if not gpu or y is None or float(y) <= 0:
+                        continue
+                    by_gpu[(gpu, prec)].append({**pt, "hwKey": hw_key})
+            for (gpu, prec), pts in sorted(by_gpu.items()):
+                js = [float(p["y"]) for p in pts]
+                pairs = [(float(p["x"]), float(p["y"])) for p in pts if p.get("x") and float(p["x"]) > 0]
+                intvtys = [p[0] for p in pairs]
+                dates = [str(p["date"]) for p in pts if p.get("date")]
+                run_ids = [str(p["runId"]) for p in pts if p.get("runId") is not None]
+                hw_keys = sorted({p["hwKey"] for p in pts if p.get("hwKey")})
+                entry = {
+                    "gpu_family": gpu,
+                    "precision": prec,
+                    "scenario": scen_label,
+                    "basis": "gpu_tdp_provisioned",
+                    "measured_to_tdp": [0.70, 0.80, 0.95],
+                    "n_points": len(js),
+                    "frameworks": hw_keys,
+                    "interactivity_tok_s_p50": round(statistics.median(intvtys), 2) if intvtys else None,
+                    "run_id": run_ids[-1] if run_ids else None,
+                    "date": max(dates) if dates else None,
+                    "source": url,
+                    "gpu_j_p10": round(_quantile(js, 0.10), 4),
+                    "gpu_j_p25": round(_quantile(js, 0.25), 4),
+                    "gpu_j_p50": round(_quantile(js, 0.50), 4),
+                    "gpu_j_p75": round(_quantile(js, 0.75), 4),
+                    "gpu_j_p90": round(_quantile(js, 0.90), 4),
+                }
+                if pairs:
+                    entry["curve_gpu"] = _binned_median_curve(pairs)
+                tdp_rows.append(entry)
+        if tdp_rows:
+            models_out[or_model] = {
+                "ix_model": ix_model,
+                "rows": tdp_rows,
+            }
+            print(f"[ok-tdp] {or_model} ({ix_model}): {len(tdp_rows)} TDP-provisioned rows", file=sys.stderr)
 
     # Filter aliases to those whose target was actually populated.
     aliases_out = {k: v for k, v in ALIASES.items() if v in models_out}

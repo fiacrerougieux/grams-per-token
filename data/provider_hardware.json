@@ -1,8 +1,9 @@
 {
   "_meta": {
-    "checked": "2026-12-04",
-    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, evidenced provider-model hardware overrides, and dated fleet defaults.",
+    "checked": "2026-12-05",
+    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, FP4-emulation penalty for non-FP4-native GPUs, evidenced provider-model hardware overrides, and dated fleet defaults.",
     "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), and ML.ENERGY Benchmark v3 (Apache-2.0).",
+    "fp4_emulation_penalty": [1.30, 1.60, 1.90],
     "caveat": "Provider fleet compositions evolve rapidly; multipliers represent typical inference deployment efficiency relative to an H100 SXM baseline. Pass hardware= or --hardware to override."
   },
   "hardware": {

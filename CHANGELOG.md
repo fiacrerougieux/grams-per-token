@@ -2,6 +2,22 @@
 
 All notable changes to `grams-per-token` are documented in this file.
 
+## [0.3.0] - 2026-12-05
+
+### Added
+- **ML.ENERGY v3 dense calibration anchor (`data/mlenergy_v3.json`, `scripts/refresh_mlenergy.py`):**
+  - Vendored 453 Apache-2.0 GPU-measured steady-state sweeps (`H100` & `B200`) across 10 dense models (`8B` to `405B`) and 8 MoE models from `ml-energy/leaderboard@2bdd007`, with optional `--with-hf-prompts` hook for gated `prompt_tokens`.
+  - Replaced EcoLogits dense decode (`0.52–2.54×` size-dependent bias) with the measured two-term weight-read + per-token model (`0.203·P·bytes_pp/B + 0.00566·P` J/tok on H100, `B = 64`, band `16–256`, fit residual `0.75–1.35×`, normalized to ML.ENERGY reference context `500` tokens). GPU count now drives host power and embodied carbon only. EcoLogits remains as Tier-5 fallback for non-GPU and `<7B` models.
+- **Routing-aware MoE weight reads & FP4-on-Hopper penalty (`token_carbon.py`, `data/provider_hardware.json`):**
+  - Added `MOE_ROUTING` verified directly from primary HuggingFace `config.json` files (14 MoE architectures), `moe_weight_gb`, and `moe_decode_j_raw` (`B_eff = 1.44·B^0.62` skewed mid, uniform routing upper band).
+  - Replaced Tier-3 heuristic `0.7·act + 0.3·tot` transfer with the routing-aware two-term ratio, and calibrated Tier-4 MoE `KAPPA_MOE_GPU = 3.9` strictly at matched interactivity (`60 tok/s/user`, `log-SD <= 0.40`).
+  - Applied `FP4_EMULATION_PENALTY_BAND = (1.30, 1.60, 1.90)` in `_hw_mult` when `<=4`-bit checkpoints run on non-FP4-native GPUs (Hopper/CDNA3).
+- **MLPerf Inference Power floor & InferenceX Llama-3.3-70B TDP bridge:**
+  - Vendored `data/mlperf_power.json` (`scripts/refresh_mlperf.py`, 12 audited whole-node AC wall-power rows from MLCommons v5.0 & v5.1, Apache-2.0) and added `test_mlperf_node_ac_floor`.
+  - Added `Llama-3.3-70B-Instruct-FP8` (`basis: "gpu_tdp_provisioned"`, `measured_to_tdp = [0.70, 0.80, 0.95]`) to `data/inferencex_power.json` and fixed `Qwen-3.5-397B-A17B` `xAxis.mode == "e2e"` conversion (`1000 / e2el_s`) in `scripts/refresh_inferencex.py`.
+- **Expanded dense catalog & HTML calculator parity:**
+  - Added `qwen/qwen3-8b`, `qwen/qwen3-14b`, `google/gemma-3-12b-it`, `mistralai/mistral-7b-instruct`, `mistralai/mistral-nemo`, and `google/gemma-2-9b-it` to `MODELS`, synced `docs/index.html`, and expanded `data/calculator_parity_cases.json` to 17 cases (`<1%` tolerance).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

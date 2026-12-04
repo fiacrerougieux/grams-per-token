@@ -1,7 +1,7 @@
 # grams-per-token
 
 > [!WARNING]
-> **DISCLAIMER: EXPERIMENTAL ESTIMATES ONLY (v0.2.0)**
+> **DISCLAIMER: EXPERIMENTAL ESTIMATES ONLY (v0.3.0)**
 >
 > This repository is an early work in progress. Every number it produces is a rough, range-based estimate, **not** metered facility telemetry or audited carbon accounting.
 >
@@ -12,7 +12,7 @@
 
 Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter LLM calls. Uses the Python standard library only.
 
-- **Interactive calculator:** [docs/index.html](./docs/index.html) (parity-tested against Python in [`test_calculator_parity.py`](./test_calculator_parity.py))
+- **Interactive calculator:** [fiacrerougieux.github.io/grams-per-token](https://fiacrerougieux.github.io/grams-per-token/) (source in [docs/index.html](./docs/index.html), parity-tested against Python in [`test_calculator_parity.py`](./test_calculator_parity.py))
 - **Carbon-aware router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by worst-case `PUE_high × I_high`, reports grid data sources, and prints a drop-in OpenRouter `provider` filter.
 - **Request footprint:** [`token_carbon.py`](./token_carbon.py) wraps OpenRouter calls and estimates operational and amortized hardware CO2e per request from measured GPU sweeps, hardware multipliers, prompt/cache/output token counts, facility PUE, and grid or on-site gas intensity.
 - **Grid intensity:** [`grid.py`](./grid.py) fetches live average grid carbon intensity from public operators and falls back to annual zone averages offline.
@@ -61,7 +61,7 @@ security add-generic-password -s eia-api-key -a "$USER" -w "<eia-key>"
 
 | Item | Included | Notes |
 |---|---|---|
-| Operational electricity (GPU, host, idle, PUE) | Yes | Measured InferenceX sweeps where available, EcoLogits + FLOP prefill otherwise; independent factors combined via log-space RSS |
+| Operational electricity (GPU, host, idle, PUE) | Yes | Measured InferenceX sweeps where available; ML.ENERGY v3 two-term decode + routing-aware MoE coverage + FLOP prefill otherwise; independent factors combined via log-space RSS |
 | Hardware embodied emissions | Yes | Inference server and GPU manufacturing amortized over 3 years (`embodied_g`) |
 | Reasoning / chain-of-thought tokens | Yes | Included in OpenRouter's `native_tokens_completion` count; noted when `native_tokens_reasoning` is reported |
 | Model training amortization | No | Not attributed per inference call |
@@ -95,26 +95,31 @@ Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resol
 
 ## Data and reports
 
-- [`data/inferencex_power.json`](./data/inferencex_power.json): single-GPU, single-precision `J/out-tok` sweeps (`1k/1k` and `8k/1k`) and speed-vs-energy curves from SemiAnalysis InferenceX (Apache-2.0). Refresh quarterly with `python3 scripts/refresh_inferencex.py`.
-- [`data/provider_hardware.json`](./data/provider_hardware.json): H100-relative GPU multipliers (`H200`, `B200`, `B300`, `GB200`, `GB300`, `MI355X`, `MI300X/325X`), known `(provider, model)` deployments, and default fleet mixes. Override any call with `--hardware`.
+- [`data/inferencex_power.json`](./data/inferencex_power.json): single-GPU, single-precision `J/out-tok` sweeps (`1k/1k` and `8k/1k`) and binned speed-vs-energy curves from SemiAnalysis InferenceX (Apache-2.0), plus TDP-provisioned `Llama-3.3-70B-Instruct-FP8` bridge rows. Refresh quarterly with `python3 scripts/refresh_inferencex.py`.
+- [`data/mlenergy_v3.json`](./data/mlenergy_v3.json): 453 steady-state GPU energy sweeps (`H100` and `B200`) across 10 dense models (`8B` to `405B`) and 8 MoE models from ML.ENERGY Benchmark v3 (Apache-2.0, pinned to `ml-energy/leaderboard@2bdd007`). Refresh with `python3 scripts/refresh_mlenergy.py` (or `--with-hf-prompts` with `HF_TOKEN`).
+- [`data/mlperf_power.json`](./data/mlperf_power.json): audited whole-node AC wall-power saturation floors (`Llama-3.1-8B`, `Llama-2-70B`, `Llama-3.1-405B`) from MLCommons MLPerf Inference Power v5.0 and v5.1 (Apache-2.0). Refresh with `python3 scripts/refresh_mlperf.py`.
+- [`data/provider_hardware.json`](./data/provider_hardware.json): H100-relative GPU multipliers (`H200`, `B200`, `B300`, `GB200`, `GB300`, `MI355X`, `MI300X/325X`), FP4-emulation penalty for non-FP4-native GPUs (`1.30–1.90×`), known `(provider, model)` deployments, and default fleet mixes. Override any call with `--hardware`.
 - [`data/provider_zones.json`](./data/provider_zones.json): 73 OpenRouter providers mapped to grid zones with confidence tags, published fleet PUEs (Google `1.09`, AWS `1.14`, Azure `1.17`, Baidu `1.20`, Nebius `1.25`), facility-class PUE bands, and zone-scoped on-site gas blends (xAI, OpenAI ERCOT, MARA ERCOT).
 - [`data/annual_intensity.json`](./data/annual_intensity.json): annual grid averages for 45 zones (Ember 2024/2025, US EPA eGRID2023 Rev 2, ECCC NIR, Australian DCCEEW NGA Factors 2025).
-- [`reports/Benchmark and estimator comparison.md`](./reports/Benchmark%20and%20estimator%20comparison.md): calibration checks against InferenceX, ML.ENERGY, Google Gemini (`0.24 Wh`), Epoch AI, OpenAI, TokenPowerBench, Mistral LCA, and `llm-carbon-index`.
+- [`reports/Model validation.md`](./reports/Model%20validation.md): offline non-circular LOMO cross-validation, unseen Tier-3 MoE checks, GPQA/chat `L_kv` checks, uncertainty band coverage, and variance attribution (reproducible via `python3 scripts/validate_model.py`).
+- [`reports/Benchmark and estimator comparison.md`](./reports/Benchmark%20and%20estimator%20comparison.md): calibration checks against ML.ENERGY v3, MLPerf Power, InferenceX, Google Gemini (`0.24 Wh`), Epoch AI, OpenAI, TokenPowerBench, Mistral LCA, and `llm-carbon-index`.
 - [`reports/Accuracy deep research.md`](./reports/Accuracy%20deep%20research.md): notes on provider infrastructure, post-H100 GPU fleets, long-context prefill/KV scaling, and marginal grid APIs.
 - [`reports/OpenRouter provider data centre locations.md`](./reports/OpenRouter%20provider%20data%20centre%20locations.md): source notes for the 73 provider location mappings.
 
-`test_calibration.py` warns if any reference JSON file is more than 180 days old. If you run an OpenRouter endpoint and want to correct its hardware, regions, PUE, or power source, open a [Provider Data Correction](../../issues/new?template=provider-data-correction.yml) issue.
+`test_calibration.py` warns if any reference JSON file is more than 180 days old. If you run an OpenRouter endpoint and want to correct its hardware, regions, PUE, or power source, open a [Provider Data Correction](https://github.com/fiacrerougieux/grams-per-token/issues/new?template=provider-data-correction.yml) issue.
 
 ## Limitations
 
 - **Provider locations:** OpenRouter names the provider, not the facility. Unpinned providers (OpenAI, Anthropic, Google AI Studio, untagged Mistral/Fireworks, brokers, and decentralised pools) produce wide ranges.
 - **Non-GPU accelerators:** Groq, Cerebras, SambaNova, and Tenstorrent have no audited batched `J/tok` benchmarks and fall back to a widened H100 proxy (`0.5–2.0×`).
-- **Dense models and sparse MoEs without measured rows:** InferenceX covers 6 large MoE families and publishes no dense model rows, so every dense model (Llama 3.1/3.3, Mistral, Gemma) relies on the parametric Tier-4 formula. The parametric fallback also underpredicts extreme-sparsity MoEs (`openai/gpt-oss-120b`, 5.1B active of 117B total) because it scales decode by active parameters even when large batches touch all experts; models in `inferencex_power.json` use measured `p50` rows instead.
+- **Unobserved serving batch and routing skew:** Production per-replica batch sizes and live expert-routing skew are not disclosed by API providers. Dense models carry a `B = 16–256` batch band plus a `0.75–1.35×` fit residual; unmeasured MoEs carry a skewed-to-uniform routing-coverage band (widest for top-1 routers like Llama 4 Maverick).
 - **Grid mix basis and lag:** Free feeds (ENTSO-E, EIA, NESO) report local generation rather than consumption-based cross-border flows. EIA lags by roughly 15–18 hours. Annual fallbacks mix lifecycle (Ember) and direct (eGRID, NIR, NGA) factors; mixed ranges are flagged, and on-site gas blends match each zone's basis.
 
 ## References
 
-- GPU decode curve: Rincé, S. & Banse, A. (2025), *EcoLogits: Evaluating the Environmental Impacts of Generative AI*, JOSS 10(111), 7471.
-- Empirical power benchmarks: SemiAnalysis InferenceX (`inferencex.semianalysis.com`, Apache-2.0) and ML.ENERGY Benchmark v3 (Apache-2.0).
-- Long-context scaling: Krupp et al. (`arXiv:2610.39621`), TokenPowerBench (AAAI 2026), Microsoft Research (`arXiv:2603.17280`).
+- Dense & MoE empirical sweeps: Chung, J.-W. et al. (2025), *The ML.ENERGY Benchmark*, NeurIPS 2025 D&B (`arXiv:2505.06371`, Apache-2.0) and `arXiv:2601.22076`.
+- Frontier MoE & TDP sweeps: SemiAnalysis InferenceX (`inferencex.semianalysis.com`, Apache-2.0).
+- Audited node wall power: MLCommons MLPerf Inference Power v5.0 & v5.1 (Apache-2.0).
+- Tier-5 fallback decode curve: Rincé, S. & Banse, A. (2025), *EcoLogits: Evaluating the Environmental Impacts of Generative AI*, JOSS 10(111), 7471.
+- Long-context & routing scaling: Krupp et al. (`arXiv:2610.39621`), TokenPowerBench (AAAI 2026, `arXiv:2512.03024`), `arXiv:2510.08055`, `arXiv:2610.28576`.
 - Zone codes and fuel emission factors: `electricitymaps-contrib`.

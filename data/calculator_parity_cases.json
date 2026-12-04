@@ -157,6 +157,39 @@
       "cached_in": 0,
       "out_tokens": 1000,
       "tps": 60
+    },
+    {
+      "name": "gemma_27b_h100_two_term_dense",
+      "model": "google/gemma-3-27b-it",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "h100",
+      "uncached_in": 1500,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 60
+    },
+    {
+      "name": "llama4_maverick_tier3_top1_routing",
+      "model": "meta-llama/llama-4-maverick",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "b200",
+      "uncached_in": 2000,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 60
+    },
+    {
+      "name": "gpt_oss_120b_h100_fp4_hopper_penalty",
+      "model": "openai/gpt-oss-120b",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "h100",
+      "uncached_in": 8000,
+      "cached_in": 0,
+      "out_tokens": 1000,
+      "tps": 80
     }
   ]
 }

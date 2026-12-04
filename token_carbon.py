@@ -28,15 +28,31 @@ from pathlib import Path
 import grid
 from grid import secret
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 OPENROUTER = "https://openrouter.ai/api/v1"
 DATA = Path(__file__).parent / "data"
 
 # --- Core energy model constants --------------------------------------------
-# EcoLogits H100 decode fit (ecologits.ai, LLM inference methodology)
+# EcoLogits H100 decode fit (retained as Tier-5 fallback for non-GPU and <7B models)
 ALPHA, BETA, GAMMA, BATCH = 1.17e-6, -1.12e-2, 4.05e-5, 64
 BATCH_LOW_CONCURRENCY = 8        # interactive / low-batch sensitivity bound
+
+# Two-term weight-read + per-token dense decode (H100 GPU-only J/out-tok, fitted to ML.ENERGY v3):
+#   J_gpu(P, b_pp, B) = 0.203 * (P * b_pp) / B + 0.00566 * P
+# GPU count no longer enters decode energy (kept for host power & embodied carbon only).
+DENSE_A_W_J_PER_GB = 0.203          # J per GB of weights read per decode step (H100 & B200)
+DENSE_C_J_PER_B_TOK_H100 = 0.00566  # J per token per billion params (compute + baseline KV on H100)
+DENSE_DEFAULT_BATCH = 64
+DENSE_BATCH_BAND = (16, 256)        # (high-energy low batch, low-energy high batch)
+DENSE_FIT_RESIDUAL_BAND = (0.75, 1.00, 1.35)
+DENSE_MIN_PARAMS_B = 7.0            # below 7B, fixed GPU static power dominates -> EcoLogits fallback
+MLENERGY_REF_CONTEXT = 500.0        # baseline chat context (~300 prompt + 0.5*400 output) in ML.ENERGY v3
+QUANT_TO_BYTES: dict[int, float] = {4: 0.53, 6: 0.75, 8: 1.0, 16: 2.0, 32: 4.0}
+# Routing-aware MoE decode residual calibrated at matched interactivity (60 tok/s/user on unclamped
+# InferenceX rows, accounting for multi-GPU static power, all-to-all comm, and ~45-49% small-expert HBM bw).
+KAPPA_MOE_GPU = 3.9
+FP4_EMULATION_PENALTY_BAND = (1.30, 1.60, 1.90)  # non-FP4-native GPUs (Hopper/CDNA3) running FP4/MXFP4
 
 # First-principles H100 BF16 compute-bound prefill energy per active B params per token:
 #   2 * 1e9 FLOPs / (0.50 MFU * 989e12 FLOP/s) * 700 W / 3600 s/h = 7.86e-7 ~= 7.9e-7 Wh
@@ -78,8 +94,10 @@ MODELS: dict[str, tuple[float, float]] = {
     "meta-llama/llama-4-maverick": (400, 17),
     "mistralai/mixtral-8x7b-instruct": (46.7, 12.9),
     "mistralai/mixtral-8x22b-instruct": (141, 39),
+    "mistralai/mistral-7b-instruct": (7.2, 7.2),      # ML.ENERGY v2 ratio check: ~0.9x Llama-8B
+    "mistralai/mistral-nemo": (12.2, 12.2),           # ML.ENERGY v2 ratio check
     "mistralai/mistral-small-3.1-24b-instruct": (24, 24),
-    "mistralai/mistral-large-2411": (123, 123),
+    "mistralai/mistral-large-2411": (123, 123),       # ML.ENERGY v2 ratio check: ~1.76x Llama-70B
     "deepseek/deepseek-chat": (671, 37),          # DeepSeek V3
     "deepseek/deepseek-chat-v3": (671, 37),       # returned by OpenRouter /generation for deepseek-chat
     "deepseek/deepseek-chat-v3-0324": (671, 37),
@@ -87,11 +105,15 @@ MODELS: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-r1": (671, 37),
     "deepseek/deepseek-r1-0528": (671, 37),
     "qwen/qwen-2.5-72b-instruct": (72.7, 72.7),
+    "qwen/qwen3-8b": (8.2, 8.2),                      # ML.ENERGY v3 anchored
+    "qwen/qwen3-14b": (14.8, 14.8),                   # ML.ENERGY v3 anchored
     "qwen/qwen3-32b": (32.8, 32.8),
     "qwen/qwen3-30b-a3b": (30.5, 3.3),
     "qwen/qwen3-235b-a22b": (235, 22),
     "qwen/qwen3.5-397b-a17b": (397, 17),
+    "google/gemma-2-9b-it": (9.2, 9.2),               # ML.ENERGY v2 ratio check
     "google/gemma-2-27b-it": (27.2, 27.2),
+    "google/gemma-3-12b-it": (12.2, 12.2),            # ML.ENERGY v3 anchored
     "google/gemma-3-27b-it": (27.4, 27.4),
     "openai/gpt-oss-120b": (117, 5.1),
     "openai/gpt-oss-20b": (21, 3.6),
@@ -170,6 +192,31 @@ MODEL_CONTEXT_PROFILE: dict[str, tuple[float, float]] = {
         else ARCH_DEFAULT_CONTEXT[MODEL_ARCH.get(m, "dense" if a >= 0.99 * t else "gqa_moe")][1],
     )
     for m, (t, a) in MODELS.items()
+}
+
+# Verified MoE routing metadata from primary HF config.json / model cards:
+#   model -> (E_routed_experts, k_active_experts, b_exp_bytes_default, b_dense_bytes_default)
+MOE_ROUTING: dict[str, tuple[int, int, float, float]] = {
+    "deepseek/deepseek-chat": (256, 8, 1.0, 2.0),         # deepseek-ai/DeepSeek-V3 config.json
+    "deepseek/deepseek-chat-v3": (256, 8, 1.0, 2.0),
+    "deepseek/deepseek-chat-v3-0324": (256, 8, 1.0, 2.0),
+    "deepseek/deepseek-v3.1": (256, 8, 1.0, 2.0),
+    "deepseek/deepseek-r1": (256, 8, 1.0, 2.0),           # deepseek-ai/DeepSeek-R1-0528 config.json
+    "deepseek/deepseek-r1-0528": (256, 8, 1.0, 2.0),
+    "moonshotai/kimi-k2": (384, 8, 1.0, 2.0),             # moonshotai/Kimi-K2 config.json
+    "moonshotai/kimi-k2.5": (384, 8, 0.53, 2.0),          # moonshotai/Kimi-K2.5 config.json (compressed-tensors)
+    "z-ai/glm-5": (256, 8, 1.0, 2.0),                     # zai-org/GLM-5 config.json
+    "z-ai/glm-4.5": (160, 8, 2.0, 2.0),                   # zai-org/GLM-4.5 config.json
+    "qwen/qwen3.5-397b-a17b": (512, 10, 1.0, 2.0),        # Qwen/Qwen3.5-397B-A17B config.json
+    "qwen/qwen3-235b-a22b": (128, 8, 2.0, 2.0),           # Qwen/Qwen3-235B-A22B-Instruct-2507 config.json
+    "qwen/qwen3-30b-a3b": (128, 8, 2.0, 2.0),             # Qwen/Qwen3-30B-A3B-Instruct-2507 config.json
+    "minimax/minimax-m2.5": (256, 8, 1.0, 2.0),           # MiniMaxAI/MiniMax-M2.5 config.json
+    "openai/gpt-oss-120b": (128, 4, 0.53, 2.0),           # openai/gpt-oss-120b config.json (mxfp4)
+    "openai/gpt-oss-20b": (32, 4, 0.53, 2.0),             # openai/gpt-oss-20b config.json (mxfp4)
+    "mistralai/mixtral-8x7b-instruct": (8, 2, 2.0, 2.0),  # mistralai/Mixtral-8x7B-Instruct-v0.1 config.json
+    "mistralai/mixtral-8x22b-instruct": (8, 2, 2.0, 2.0), # mistralai/Mixtral-8x22B-Instruct-v0.1 config.json
+    "meta-llama/llama-4-maverick": (128, 1, 1.0, 2.0),    # Llama-4-Maverick-17B-128E (top-1 router)
+    "meta-llama/llama-4-scout": (16, 1, 2.0, 2.0),        # Llama-4-Scout-17B-16E (top-1 router)
 }
 
 # Models trained/released natively at lower precision (avoids 32-GPU FP16 inflation).
@@ -402,12 +449,21 @@ def grid_intensity(zone: str, at_iso: str | None = None) -> dict:
 
 
 # --- Hardware resolution & 5-tier empirical-to-parametric energy lookup ------
-def _hw_mult(gpu_family: str, is_moe: bool) -> tuple[float, float, float]:
+def _hw_mult(gpu_family: str, is_moe: bool, quant_bits: int = QUANT_BITS) -> tuple[float, float, float]:
+    """Return (low, mid, high) H100-relative energy multiplier for a GPU family.
+
+    Applies the FP4-emulation penalty (1.30-1.90x, mid 1.60x) when a checkpoint uses
+    <=4-bit weights on hardware lacking native FP4 Tensor Cores (e.g. Hopper, CDNA3).
+    """
     spec = PROVIDER_HARDWARE.get("hardware", {}).get(gpu_family)
     if not spec:
         return (1.0, 1.0, 1.0)
     arr = spec["mult_moe"] if is_moe else spec["mult_dense"]
-    return (float(arr[0]), float(arr[1]), float(arr[2]))
+    lo, mid, hi = float(arr[0]), float(arr[1]), float(arr[2])
+    if quant_bits <= 4 and not spec.get("fp4_native", False):
+        pen = PROVIDER_HARDWARE.get("_meta", {}).get("fp4_emulation_penalty") or FP4_EMULATION_PENALTY_BAND
+        lo, mid, hi = lo * float(pen[0]), mid * float(pen[1]), hi * float(pen[2])
+    return (lo, mid, hi)
 
 
 def _weights_from_spec(spec: str | dict[str, float]) -> dict[str, float]:
@@ -418,7 +474,7 @@ def _weights_from_spec(spec: str | dict[str, float]) -> dict[str, float]:
 
 
 def resolve_hardware(provider: str | None, model: str, total_b: float, active_b: float,
-                     hardware: str | None = None) -> dict:
+                     hardware: str | None = None, quant_bits: int = QUANT_BITS) -> dict:
     """Resolve target GPU family (or weighted fleet mix) and H100-relative multiplier band."""
     is_moe = active_b < 0.99 * total_b
     is_large_moe = is_moe and total_b >= 100.0
@@ -428,7 +484,7 @@ def resolve_hardware(provider: str | None, model: str, total_b: float, active_b:
         g = hardware.lower().strip()
         if g not in hw_specs:
             raise ValueError(f"Unknown hardware {hardware!r}; expected one of {sorted(hw_specs)}")
-        mult = _hw_mult(g, is_moe)
+        mult = _hw_mult(g, is_moe, quant_bits=quant_bits)
         return {
             "hardware_class": g,
             "weights": {g: 1.0},
@@ -450,33 +506,33 @@ def resolve_hardware(provider: str | None, model: str, total_b: float, active_b:
     for ov in PROVIDER_HARDWARE.get("provider_model_overrides", []):
         if ov.get("provider") == provider and model in ov.get("models", []):
             weights = _weights_from_spec(ov["hardware"])
-            return _pack_hw(weights, is_moe, "provider_model_override")
+            return _pack_hw(weights, is_moe, "provider_model_override", quant_bits=quant_bits)
 
     # Provider-class default
     pdef = PROVIDER_HARDWARE.get("provider_defaults", {}).get(provider or "")
     if pdef:
         spec = pdef["large_moe"] if is_large_moe else pdef["dense_or_small"]
         weights = _weights_from_spec(spec)
-        return _pack_hw(weights, is_moe, "provider_default")
+        return _pack_hw(weights, is_moe, "provider_default", quant_bits=quant_bits)
 
     # Dated global fallback blend
     gf = PROVIDER_HARDWARE.get("global_fallback", {})
     spec = (gf.get("large_moe") if is_large_moe else gf.get("dense_or_small")) or "h100"
     as_of = gf.get("as_of", "2026-12-04")
     weights = _weights_from_spec(spec)
-    return _pack_hw(weights, is_moe, f"global_blend_{as_of}")
+    return _pack_hw(weights, is_moe, f"global_blend_{as_of}", quant_bits=quant_bits)
 
 
-def _pack_hw(weights: dict[str, float], is_moe: bool, source: str) -> dict:
+def _pack_hw(weights: dict[str, float], is_moe: bool, source: str, quant_bits: int = QUANT_BITS) -> dict:
     if len(weights) == 1:
         g = next(iter(weights))
         cls = g
-        mult = _hw_mult(g, is_moe)
+        mult = _hw_mult(g, is_moe, quant_bits=quant_bits)
     else:
         cls = "mix:" + "+".join(sorted(weights))
-        lo = sum(w * _hw_mult(g, is_moe)[0] for g, w in weights.items())
-        mid = sum(w * _hw_mult(g, is_moe)[1] for g, w in weights.items())
-        hi = sum(w * _hw_mult(g, is_moe)[2] for g, w in weights.items())
+        lo = sum(w * _hw_mult(g, is_moe, quant_bits=quant_bits)[0] for g, w in weights.items())
+        mid = sum(w * _hw_mult(g, is_moe, quant_bits=quant_bits)[1] for g, w in weights.items())
+        hi = sum(w * _hw_mult(g, is_moe, quant_bits=quant_bits)[2] for g, w in weights.items())
         mult = (round(lo, 4), round(mid, 4), round(hi, 4))
     return {
         "hardware_class": cls,
@@ -533,8 +589,10 @@ def _pick_ix_row(rows: list[dict], gpu_family: str | None, scenario: str,
                  target_hw_mid: float | None = None,
                  target_fp4: bool | None = None,
                  is_moe: bool = True) -> dict | None:
-    """Pick the best single-GPU InferenceX row matching gpu_family (if given), scenario, and precision."""
-    cands = rows
+    """Pick the best single-GPU measured InferenceX row matching gpu_family (if given), scenario, and precision."""
+    cands = [r for r in rows if r.get("basis") != "gpu_tdp_provisioned"]
+    if not cands:
+        return None
     if gpu_family is not None:
         cands = [r for r in cands if r["gpu_family"] == gpu_family]
         if not cands:
@@ -606,29 +664,80 @@ class Energy:
     context_decode_mult: float = 1.0
 
 
+def dense_decode_j(total_b: float, quant_bits: int = QUANT_BITS, batch: float = DENSE_DEFAULT_BATCH) -> float:
+    """H100 GPU-only dense decode energy (J/out-tok): weight-read (a_w*P*bpp/B) + per-token (c*P)."""
+    bpp = QUANT_TO_BYTES.get(quant_bits, quant_bits / 8.0)
+    return (DENSE_A_W_J_PER_GB * total_b * bpp) / max(float(batch), 1.0) + DENSE_C_J_PER_B_TOK_H100 * total_b
+
+
+def moe_weight_gb(total_b: float, active_b: float, num_experts: int, active_experts: int,
+                  b_exp: float, b_dense: float, batch: float = DENSE_DEFAULT_BATCH,
+                  mode: str = "skewed") -> float:
+    """Effective weight GB read per MoE decode step using coupon-collector expert coverage.
+
+    mode='skewed' uses empirical ShareGPT coverage B_eff = 1.44 * B^0.62 (arXiv:2510.08055);
+    mode='uniform' uses B_eff = B (upper routing-coverage bound).
+    """
+    denom = max(num_experts - active_experts, 1)
+    p_exp = max(0.0, (total_b - active_b) * num_experts / denom)
+    p_dense = max(0.0, total_b - p_exp)
+    b_eff = (1.44 * (max(float(batch), 1.0) ** 0.62)) if mode == "skewed" else max(float(batch), 1.0)
+    cov = 1.0 - (1.0 - min(active_experts / max(num_experts, 1), 1.0)) ** b_eff
+    return p_dense * b_dense + cov * p_exp * b_exp
+
+
+def moe_decode_j_raw(total_b: float, active_b: float, routing: tuple[int, int, float, float],
+                     quant_bits: int | None = None, batch: float = DENSE_DEFAULT_BATCH,
+                     mode: str = "skewed") -> float:
+    """Raw two-term MoE GPU decode energy (J/out-tok, before kappa_moe): weight read + per-token."""
+    e_cnt, k_cnt, b_exp_def, b_den_def = routing
+    if quant_bits is not None:
+        b_exp = QUANT_TO_BYTES.get(quant_bits, quant_bits / 8.0)
+        b_den = 2.0 if quant_bits <= 4 else b_exp
+    else:
+        b_exp, b_den = b_exp_def, b_den_def
+    gb_step = moe_weight_gb(total_b, active_b, e_cnt, k_cnt, b_exp, b_den, batch=batch, mode=mode)
+    return (DENSE_A_W_J_PER_GB * gb_step) / max(float(batch), 1.0) + DENSE_C_J_PER_B_TOK_H100 * active_b
+
+
 def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
            quant_bits: int = QUANT_BITS, uncached_in_tokens: int = 0,
            cached_in_tokens: int = 0, batch: int = BATCH,
            prefill_mfu: float = PREFILL_MFU_BAND[1],
            cache_read_fraction: float = CACHE_READ_FRACTION_BAND[1],
            l_star: float = DEFAULT_L_STAR, l_kv: float = DEFAULT_L_KV,
-           idle_overhead: float = 1.0) -> Energy:
-    """H100 baseline energy: EcoLogits decode (KV-scaled) + FLOP quadratic prefill + cache read + host."""
+           idle_overhead: float = 1.0, use_ecologits_decode: bool = False,
+           routing: tuple[int, int, float, float] | None = None,
+           routing_mode: str = "skewed") -> Energy:
+    """H100 baseline energy: two-term dense/MoE decode + FLOP prefill + host (EcoLogits as Tier-5 fallback)."""
     u = max(0, uncached_in_tokens)
     c = max(0, cached_in_tokens)
     o = max(0, out_tokens)
+    is_dense = active_b >= 0.99 * total_b
 
     # Context scaling multipliers
     ctx_pre_mult = (1.0 + (2.0 * c + u) / l_star) if (u > 0 and l_star > 0) else 1.0
-    ctx_dec_mult = (1.0 + (c + u + 0.5 * o) / l_kv) if l_kv > 0 else 1.0
+    ctx_dec_raw = (1.0 + (c + u + 0.5 * o) / l_kv) if l_kv > 0 else 1.0
 
-    # GPU count from total weights (H100 80 GB baseline)
+    # GPU count from total weights (H100 80 GB baseline; drives host overhead & embodied carbon)
     mem = MEM_OVERHEAD * total_b * quant_bits / 8
     gpus = 2 ** math.ceil(math.log2(max(1, math.ceil(mem / GPU_MEM_GB))))
 
-    # Memory-bandwidth-bound decode (scales with gpus via EcoLogits fit)
-    f_e = ALPHA * math.exp(BETA * batch) * active_b + GAMMA          # Wh/decode-token/GPU
-    e_decode_total = gpus * o * f_e * ctx_dec_mult
+    # Decode energy
+    if is_dense and total_b >= DENSE_MIN_PARAMS_B and not use_ecologits_decode:
+        ctx_ref = (1.0 + MLENERGY_REF_CONTEXT / l_kv) if l_kv > 0 else 1.0
+        ctx_dec_mult = max(0.85, ctx_dec_raw / ctx_ref)
+        e_decode_total = (o * dense_decode_j(total_b, quant_bits, batch) / 3600.0) * ctx_dec_mult
+    elif (not is_dense) and (routing is not None) and (not use_ecologits_decode):
+        ctx_ref = (1.0 + MLENERGY_REF_CONTEXT / l_kv) if l_kv > 0 else 1.0
+        ctx_dec_mult = max(0.85, ctx_dec_raw / ctx_ref)
+        e_decode_total = (
+            o * KAPPA_MOE_GPU * moe_decode_j_raw(total_b, active_b, routing, quant_bits=quant_bits, batch=batch, mode=routing_mode) / 3600.0
+        ) * ctx_dec_mult
+    else:
+        ctx_dec_mult = ctx_dec_raw
+        f_e = ALPHA * math.exp(BETA * batch) * active_b + GAMMA          # Wh/decode-token/GPU
+        e_decode_total = gpus * o * f_e * ctx_dec_mult
 
     # Compute-bound FLOP prefill + cache read (invariant to GPU count)
     prec_scale = 1.0 if quant_bits >= 16 else 0.5
@@ -655,7 +764,8 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                             req_tot_b: float, req_act_b: float,
                             l_star: float, l_kv: float,
                             t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
-                            scale_mid: float) -> tuple[float, float, float, float, str, float | None]:
+                            scale_mid: float,
+                            routing: tuple[int, int, float, float] | None = None) -> tuple[float, float, float, float, str, float | None]:
     """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O) request.
 
     Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, median_tps) in Wh (no idle/PUE).
@@ -666,10 +776,10 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
 
     e_ref = energy(ref_tot_b, ref_act_b, o_ref, ref_gen_s, quant_bits=row_q_bits,
                    uncached_in_tokens=u_ref, cached_in_tokens=0, batch=BATCH,
-                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing)
     e_act = energy(req_tot_b, req_act_b, t_out, gen_s, quant_bits=row_q_bits,
                    uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached, batch=BATCH,
-                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing)
     transfer = (e_act.server_wh / e_ref.server_wh) if e_ref.server_wh > 0 else (max(t_out, 1) / o_ref)
 
     j_lo, j_mid, j_hi, basis_label, op_tps = _row_it_j(row)
@@ -688,33 +798,52 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        is_unlisted_model: bool = False) -> dict:
     """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty."""
     l_star, l_kv = model_context_profile(model, total_b, active_b)
-    hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware)
+    hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware, quant_bits=q_bits)
     is_moe = active_b < 0.99 * total_b
+    routing = MOE_ROUTING.get(model) if is_moe else None
     hw_lo, hw_mid, hw_hi = hw["mult_band"]
     weights = hw["weights"]
 
     # Always compute H100 parametric baseline (gives embodied carbon, context multipliers, and Tier 4/5 fallback)
+    use_two_term_dense = (not is_moe) and (total_b >= DENSE_MIN_PARAMS_B) and (not hw["is_non_gpu"])
+    use_routing_moe = is_moe and (routing is not None) and (not hw["is_non_gpu"])
+    use_eco = hw["is_non_gpu"] or ((not is_moe) and total_b < DENSE_MIN_PARAMS_B)
+    b_lo_energy = DENSE_BATCH_BAND[1] if (use_two_term_dense or use_routing_moe) else BATCH
+    b_hi_energy = DENSE_BATCH_BAND[0] if (use_two_term_dense or use_routing_moe) else BATCH_LOW_CONCURRENCY
     e_lo_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                        uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
-                       batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[0],
+                       batch=b_lo_energy, prefill_mfu=PREFILL_MFU_BAND[0],
                        cache_read_fraction=CACHE_READ_FRACTION_BAND[0],
-                       l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+                       l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
+                       use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
     e_mid_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                         uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                         batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[1],
                         cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
-                        l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+                        l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
+                        use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
     e_hi_b8_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                           uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
-                          batch=BATCH_LOW_CONCURRENCY, prefill_mfu=PREFILL_MFU_BAND[2],
+                          batch=b_hi_energy, prefill_mfu=PREFILL_MFU_BAND[2],
                           cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
-                          l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+                          l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
+                          use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
+    e_hi_uniform_h100 = (
+        energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
+               uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
+               batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[1],
+               cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
+               l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
+               use_ecologits_decode=False, routing=routing, routing_mode="uniform")
+        if use_routing_moe else None
+    )
     e_hi_16b_h100 = (
         energy(total_b, active_b, t_out, gen_s, quant_bits=QUANT_BITS,
                uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[2],
                cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
-               l_star=l_star, l_kv=l_kv, idle_overhead=1.0)
+               l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
+               use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
         if widen_quant else None
     )
     emb_lo = e_lo_h100.embodied_g
@@ -724,8 +853,8 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     target_scenario = "1k/1k" if (t_in_uncached + t_cached) < 4000 else "8k/1k"
     strict_prec = quant_source in {"user", "openrouter", "endpoint_tag"}
 
-    tier = 5 if hw["is_non_gpu"] else 4
-    energy_source = "tier5_parametric_h100_fallback" if hw["is_non_gpu"] else "tier4_parametric_hw"
+    tier = 5 if (hw["is_non_gpu"] or ((not is_moe) and total_b < DENSE_MIN_PARAMS_B)) else 4
+    energy_source = "tier5_parametric_h100_fallback" if tier == 5 else "tier4_parametric_hw"
     energy_basis = "parametric_it"
     matched_row: dict | None = None
     operating_tps: float | None = None
@@ -755,7 +884,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 r = exact_hits[g]
                 lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
                     r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, 1.0,
+                    t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing,
                 )
                 act_lo += w * lo_g
                 act_mid += w * mid_g
@@ -785,11 +914,12 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             if src_row and src_row["gpu_family"] in hw_table:
                 tier = 2
                 energy_source = "tier2_empirical_scaled"
-                src_m_lo, src_m_mid, src_m_hi = _hw_mult(src_row["gpu_family"], is_moe)
+                src_q = QUANT_TO_BITS.get(src_row["precision"], q_bits)
+                src_m_lo, src_m_mid, src_m_hi = _hw_mult(src_row["gpu_family"], is_moe, quant_bits=src_q)
                 r_mid = hw_mid / src_m_mid
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, r_mid,
+                    t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing,
                 )
                 matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -822,12 +952,23 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
             tier = 3
             energy_source = "tier3_arch_interpolated"
-            param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
-            src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True)
+            r_tgt = MOE_ROUTING.get(model)
+            r_anc = MOE_ROUTING.get(anc_m)
+            anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
+            if r_tgt and r_anc:
+                j_tgt = moe_decode_j_raw(total_b, active_b, r_tgt, quant_bits=q_bits, batch=BATCH, mode="skewed")
+                j_anc = moe_decode_j_raw(a_tot, a_act, r_anc, quant_bits=anc_q, batch=BATCH, mode="skewed")
+                param_scale = j_tgt / max(j_anc, 1e-9)
+                j_tgt_u = moe_decode_j_raw(total_b, active_b, r_tgt, quant_bits=q_bits, batch=BATCH, mode="uniform")
+                if j_tgt_u > j_tgt:
+                    rss_factors.append((1.0, 1.0, j_tgt_u / j_tgt))
+            else:
+                param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
+            src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
             scale_mid = param_scale * (hw_mid / src_m_mid)
             act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                 anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
-                t_out, t_in_uncached, t_cached, gen_s, scale_mid,
+                t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing,
             )
             matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
             rss_factors.append((act_lo, act_mid, act_hi))
@@ -842,9 +983,13 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         active_mid = e_mid_h100.server_wh * hw_mid
         it_mid = active_mid * idle_mid
         prefill_it_mid = e_mid_h100.prefill_wh * hw_mid * idle_mid
-        # Parametric operational spread (batch/MFU/quant) + hardware multiplier + idle + unlisted size via log-RSS
+        # Parametric operational spread (batch/MFU/quant) + fit/routing residual + hardware + idle via log-RSS
         param_hi = max(e_hi_b8_h100.server_wh, e_hi_16b_h100.server_wh if e_hi_16b_h100 else 0.0)
         rss_factors.append((e_lo_h100.server_wh, e_mid_h100.server_wh, param_hi))
+        if use_two_term_dense:
+            rss_factors.append(DENSE_FIT_RESIDUAL_BAND)
+        if e_hi_uniform_h100 and e_mid_h100.server_wh > 0 and e_hi_uniform_h100.server_wh > e_mid_h100.server_wh:
+            rss_factors.append((1.0, 1.0, e_hi_uniform_h100.server_wh / e_mid_h100.server_wh))
         rss_factors.append((hw_lo, hw_mid, hw_hi))
         if apply_idle:
             rss_factors.append((IDLE_OVERHEAD_LOW, IDLE_OVERHEAD_MID, IDLE_OVERHEAD_HIGH_B64))
