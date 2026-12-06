@@ -176,6 +176,39 @@ class RouterTests(unittest.TestCase):
         self.assertLess(by_lv["L4_infra"]["mean_regret_pct"], by_lv["L0a_opaque"]["mean_regret_pct"])
         self.assertGreater(res["asymmetric_same_ix"]["high_false_disclosure_reward_pct"], 0.0)
 
+    def test_swebench_pareto_study_offline(self):
+        import json
+        from scripts import pareto_study as ps
+        self.assertTrue(ps.DATA_PATH.exists(), "Cached SWE-bench Pareto sample missing")
+        dataset = json.loads(ps.DATA_PATH.read_text())
+        res = ps.analyze(dataset)
+        self.assertEqual(len(res["open_models"]), 10)
+        self.assertEqual(len(res["models"]), 15)
+        by_key = {r["key"]: r for r in res["open_models"]}
+        # Cheapest model (DeepSeek V3.2 Reasoner) is strictly higher carbon than MiniMax M2.5
+        self.assertLess(by_key["deepseek-v3.2-reasoner"]["cost_per_solved_usd"], by_key["minimax-m2.5"]["cost_per_solved_usd"])
+        self.assertGreater(by_key["deepseek-v3.2-reasoner"]["std_pjm_g_per_solved"], by_key["minimax-m2.5"]["std_pjm_g_per_solved"] * 5.0)
+        # Pareto dominance holds strictly for every reported frontier model
+        pf = set(res["pareto"]["std_pjm_per_solved"])
+        self.assertIn("minimax-m2.5", pf)
+        for k in pf:
+            rk = by_key[k]
+            for other in res["open_models"]:
+                if other["key"] == k:
+                    continue
+                self.assertFalse(
+                    other["std_pjm_g_per_solved"] <= rk["std_pjm_g_per_solved"]
+                    and other["resolved_sample_pct"] >= rk["resolved_sample_pct"]
+                    and (
+                        other["std_pjm_g_per_solved"] < rk["std_pjm_g_per_solved"]
+                        or other["resolved_sample_pct"] > rk["resolved_sample_pct"]
+                    )
+                )
+        # Empirical cascade MiniMax M2.5 -> GLM 5 beats GLM 5 alone on both resolve rate and g/solved
+        mm_glm = next(c for c in res["cascades"] if c["stage1"] == "minimax-m2.5" and c["stage2"] == "glm-5")
+        self.assertGreater(mm_glm["resolved_pct"], by_key["glm-5"]["resolved_sample_pct"])
+        self.assertLess(mm_glm["g_per_solved"], by_key["glm-5"]["std_pjm_g_per_solved"])
+
 
 if __name__ == "__main__":
     unittest.main()
