@@ -804,10 +804,11 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     hw_lo, hw_mid, hw_hi = hw["mult_band"]
     weights = hw["weights"]
 
-    # Always compute H100 parametric baseline (gives embodied carbon, context multipliers, and Tier 4/5 fallback)
-    use_two_term_dense = (not is_moe) and (total_b >= DENSE_MIN_PARAMS_B) and (not hw["is_non_gpu"])
-    use_routing_moe = is_moe and (routing is not None) and (not hw["is_non_gpu"])
-    use_eco = hw["is_non_gpu"] or ((not is_moe) and total_b < DENSE_MIN_PARAMS_B)
+    # Always compute H100 parametric baseline (gives embodied carbon, context multipliers, and Tier 4/5 fallback).
+    # Non-GPU providers still stay Tier 5 with the widened 0.5-2.0x H100 proxy band, anchored to the calibrated H100 curve.
+    use_two_term_dense = (not is_moe) and (total_b >= DENSE_MIN_PARAMS_B)
+    use_routing_moe = is_moe and (routing is not None)
+    use_eco = (not is_moe) and (total_b < DENSE_MIN_PARAMS_B)
     b_lo_energy = DENSE_BATCH_BAND[1] if (use_two_term_dense or use_routing_moe) else BATCH
     b_hi_energy = DENSE_BATCH_BAND[0] if (use_two_term_dense or use_routing_moe) else BATCH_LOW_CONCURRENCY
     e_lo_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,

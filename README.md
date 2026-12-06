@@ -13,7 +13,7 @@
 Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter LLM calls. Uses the Python standard library only.
 
 - **Interactive calculator:** [fiacrerougieux.github.io/grams-per-token](https://fiacrerougieux.github.io/grams-per-token/) (source in [docs/index.html](./docs/index.html), parity-tested against Python in [`test_calculator_parity.py`](./test_calculator_parity.py))
-- **Carbon-aware router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by worst-case `PUE_high × I_high`, reports grid data sources, and prints a drop-in OpenRouter `provider` filter.
+- **Carbon-aware router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by full per-request operational CO2e (`IT energy × PUE × grid intensity`), compares against grid-only and price baselines, and prints a drop-in OpenRouter `provider` filter.
 - **Request footprint:** [`token_carbon.py`](./token_carbon.py) wraps OpenRouter calls and estimates operational and amortized hardware CO2e per request from measured GPU sweeps, hardware multipliers, prompt/cache/output token counts, facility PUE, and grid or on-site gas intensity.
 - **Grid intensity:** [`grid.py`](./grid.py) fetches live average grid carbon intensity from public operators and falls back to annual zone averages offline.
 - **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
@@ -102,6 +102,8 @@ Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resol
 - [`data/provider_zones.json`](./data/provider_zones.json): 73 OpenRouter providers mapped to grid zones with confidence tags, published fleet PUEs (Google `1.09`, AWS `1.14`, Azure `1.17`, Baidu `1.20`, Nebius `1.25`), facility-class PUE bands, and zone-scoped on-site gas blends (xAI, OpenAI ERCOT, MARA ERCOT).
 - [`data/annual_intensity.json`](./data/annual_intensity.json): annual grid averages for 45 zones (Ember 2024/2025, US EPA eGRID2023 Rev 2, ECCC NIR, Australian DCCEEW NGA Factors 2025).
 - [`reports/Model validation.md`](./reports/Model%20validation.md): offline non-circular LOMO cross-validation, unseen Tier-3 MoE checks, GPQA/chat `L_kv` checks, uncertainty band coverage, and variance attribution (reproducible via `python3 scripts/validate_model.py`).
+- [`reports/Router baseline audit.md`](./reports/Router%20baseline%20audit.md): comparison of full task-carbon routing against grid-only (`PUE × I`), cheapest (`:floor`), and speed baselines across live OpenRouter multi-endpoint open models (reproducible via `python3 scripts/audit_router_baselines.py`).
+- [`reports/Minimum provider disclosure.md`](./reports/Minimum%20provider%20disclosure.md): simulated information-hiding ablation across InferenceX and ML.ENERGY v3 deployments measuring ranking accuracy, carbon regret, abstention precision, and asymmetric disclosure bias (reproducible via `python3 scripts/disclosure_study.py`).
 - [`reports/Benchmark and estimator comparison.md`](./reports/Benchmark%20and%20estimator%20comparison.md): calibration checks against ML.ENERGY v3, MLPerf Power, InferenceX, Google Gemini (`0.24 Wh`), Epoch AI, OpenAI, TokenPowerBench, Mistral LCA, and `llm-carbon-index`.
 - [`reports/Accuracy deep research.md`](./reports/Accuracy%20deep%20research.md): notes on provider infrastructure, post-H100 GPU fleets, long-context prefill/KV scaling, and marginal grid APIs.
 - [`reports/OpenRouter provider data centre locations.md`](./reports/OpenRouter%20provider%20data%20centre%20locations.md): source notes for the 73 provider location mappings.

@@ -89,6 +89,93 @@ class RouterTests(unittest.TestCase):
             ranked = router.rank_endpoints(eps, strategy="high")
         self.assertEqual(ranked[0].tag, "amazon-bedrock/eu-west-1")
 
+    @mock.patch("grid.intensity", return_value=None)
+    def test_full_task_carbon_can_override_cleaner_grid_and_compare_baselines(self, *_):
+        # Endpoint A (cleaner grid IE=257, older/heavier H100 BF16) vs Endpoint B (dirtier grid US-CAL-CISO=272? Use GB=185 vs IE=257 or DE=385 vs IE=257)
+        # Together runs GB200 on DeepSeek-R1 (~2.5x more efficient than DeepSeek H800). Give Together IE (257) and DeepSeek BE (150):
+        # Grid-only prefers BE (150 * 1.26 = 189) < IE (257 * 1.40 = 360), whereas full task carbon prefers GB200 on IE!
+        eps = [
+            {
+                "provider_name": "DeepSeek", "tag": "deepseek/fp8", "model_id": "deepseek/deepseek-r1",
+                "quantization": "fp8", "status": 0,
+                "pricing": {"prompt": "0.0000005", "completion": "0.000002"},
+                "throughput_last_30m": {"p50": 45.0}, "latency_last_30m": {"p50": 800.0},
+            },
+            {
+                "provider_name": "Together", "tag": "together/fp8", "model_id": "deepseek/deepseek-r1",
+                "quantization": "fp8", "status": 0,
+                "pricing": {"prompt": "0.0000010", "completion": "0.000003"},
+                "throughput_last_30m": {"p50": 95.0}, "latency_last_30m": {"p50": 420.0},
+            },
+        ]
+        zone_map = {
+            "DeepSeek": (["BE"], "official"),     # ~150 gCO2e/kWh (cleaner grid)
+            "Together": (["IE"], "official"),     # ~257 gCO2e/kWh (dirtier grid, GB200 hardware)
+        }
+        with mock.patch("token_carbon.provider_zones", side_effect=lambda p, *_: zone_map[p]):
+            by_grid = router.rank_endpoints(eps, model="deepseek/deepseek-r1", strategy="mid", rank_by="grid")
+            by_carbon = router.rank_endpoints(eps, model="deepseek/deepseek-r1", strategy="mid", rank_by="carbon")
+            by_price = router.rank_endpoints(eps, model="deepseek/deepseek-r1", strategy="mid", rank_by="price")
+            by_tps = router.rank_endpoints(eps, model="deepseek/deepseek-r1", strategy="mid", rank_by="throughput")
+            by_lat = router.rank_endpoints(eps, model="deepseek/deepseek-r1", strategy="mid", rank_by="latency")
+            by_emb = router.rank_endpoints(eps, model="deepseek/deepseek-r1", strategy="mid", rank_by="carbon", include_embodied=True)
+
+        self.assertEqual(by_grid[0].tag, "deepseek/fp8")
+        self.assertEqual(by_carbon[0].tag, "together/fp8")
+        self.assertEqual(by_price[0].tag, "deepseek/fp8")
+        self.assertEqual(by_tps[0].tag, "together/fp8")
+        self.assertEqual(by_lat[0].tag, "together/fp8")
+        self.assertGreater(by_emb[0].carbon_g_mid, by_carbon[0].carbon_g_mid)
+
+        cmp = router.compare_policies(by_carbon, strategy="mid")
+        self.assertTrue(cmp["grid_only"]["disagrees_with_carbon"])
+        self.assertGreater(cmp["grid_only"]["carbon_mid_saved_pct"], 0.0)
+        self.assertTrue(cmp["cheapest"]["disagrees_with_carbon"])
+        self.assertGreater(cmp["cheapest"]["cost_delta_pct"], 0.0)
+        self.assertEqual(cmp["fastest"]["tag"], "together/fp8")
+        self.assertEqual(cmp["lowest_latency"]["tag"], "together/fp8")
+        table = router.format_table(by_carbon, strategy="mid")
+        self.assertIn("mgCO2e", table)
+        self.assertIn("Baselines:", table)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_exact_carbon_tie_breaks_by_cheaper_price(self, *_):
+        eps = [
+            {
+                "provider_name": "DeepInfra", "tag": "deepinfra/fp8", "quantization": "fp8", "status": 0,
+                "pricing": {"prompt": "0.0000005", "completion": "0.0000010"},
+            },
+            {
+                "provider_name": "DeepInfra", "tag": "deepinfra/fp8/flex", "quantization": "fp8", "status": 0,
+                "pricing": {"prompt": "0.0000004", "completion": "0.0000008"},
+            },
+        ]
+        ranked = router.rank_endpoints(eps, model="qwen/qwen3-32b", strategy="high", rank_by="carbon")
+        self.assertEqual(ranked[0].tag, "deepinfra/fp8/flex")
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_non_gpu_tier5_moe_does_not_undercut_measured_b200_fp4(self, *_):
+        # Regression: SambaNova (Tier-5 non-GPU proxy) on gpt-oss-120b must anchor to the calibrated
+        # routing-aware H100 MoE baseline, not legacy EcoLogits, so B200 FP4 on Nebius stays lower-carbon.
+        eps = [
+            {"provider_name": "SambaNova", "tag": "sambanova", "quantization": "fp4", "status": 0},
+            {"provider_name": "Nebius", "tag": "nebius/fp4", "quantization": "fp4", "status": 0},
+        ]
+        ranked = router.rank_endpoints(eps, model="openai/gpt-oss-120b", strategy="high", rank_by="carbon")
+        self.assertEqual(ranked[0].tag, "nebius/fp4")
+        by_tag = {s.tag: s for s in ranked}
+        self.assertEqual(by_tag["sambanova"].energy_tier, 5)
+        self.assertGreater(by_tag["sambanova"].it_wh_mid, by_tag["nebius/fp4"].it_wh_mid)
+
+    def test_disclosure_study_monotonicity(self):
+        from scripts import disclosure_study as ds
+        res = ds.run_study(seed=7, n_pairs=120)
+        by_lv = {r["level"]: r for r in res["ladder_same_ix"]}
+        self.assertGreater(by_lv["L5_telemetry"]["acc_mid_pct"], by_lv["L4_infra"]["acc_mid_pct"])
+        self.assertGreater(by_lv["L4_infra"]["acc_mid_pct"], by_lv["L0a_opaque"]["acc_mid_pct"])
+        self.assertLess(by_lv["L4_infra"]["mean_regret_pct"], by_lv["L0a_opaque"]["mean_regret_pct"])
+        self.assertGreater(res["asymmetric_same_ix"]["high_false_disclosure_reward_pct"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

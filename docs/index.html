@@ -488,8 +488,8 @@ function multBand(hw,isMoe,qb=16){
 }
 function estimateIT(m,p,out,u,c,gen,hwSel){
  const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe,m[4]);
- const useTwoDen=(!isMoe)&&m[2]>=D_MIN_B&&!hw.nonGpu,useRtMoe=isMoe&&!!m[8]&&!hw.nonGpu;
- const useEco=hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B);
+ const useTwoDen=(!isMoe)&&m[2]>=D_MIN_B,useRtMoe=isMoe&&!!m[8];
+ const useEco=(!isMoe)&&m[2]<D_MIN_B;
  const bLo=(useTwoDen||useRtMoe)?D_B_BAND[1]:64,bHi=(useTwoDen||useRtMoe)?D_B_BAND[0]:8;
  const pLo=physH100(m,out,u,c,gen,bLo,MFU[0],CREAD[0],m[4],useEco,"skewed");
  const pMid=physH100(m,out,u,c,gen,64,MFU[1],CREAD[1],m[4],useEco,"skewed");
