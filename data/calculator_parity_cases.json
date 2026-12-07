@@ -190,6 +190,39 @@
       "cached_in": 0,
       "out_tokens": 1000,
       "tps": 80
+    },
+    {
+      "name": "cerebras_non_gpu_tier5_proxy",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "provider_name": "Cerebras",
+      "provider_tag": "cerebras",
+      "hardware": "auto",
+      "uncached_in": 1500,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 450
+    },
+    {
+      "name": "sambanova_non_gpu_tier5_proxy",
+      "model": "deepseek/deepseek-r1",
+      "provider_name": "SambaNova",
+      "provider_tag": "sambanova",
+      "hardware": "auto",
+      "uncached_in": 2000,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 200
+    },
+    {
+      "name": "tenstorrent_non_gpu_tier5_proxy",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "provider_name": "Tenstorrent",
+      "provider_tag": "tenstorrent",
+      "hardware": "auto",
+      "uncached_in": 1500,
+      "cached_in": 0,
+      "out_tokens": 500,
+      "tps": 72
     }
   ]
 }

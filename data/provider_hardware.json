@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "checked": "2026-12-07",
-    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, evidenced provider-model hardware overrides, and dated fleet defaults.",
-    "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), and ML.ENERGY Benchmark v3 (Apache-2.0).",
+    "checked": "2026-12-08",
+    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, evidenced provider-model hardware overrides, non-GPU accelerator proxy profiles, and dated fleet defaults.",
+    "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), ML.ENERGY Benchmark v3 (Apache-2.0), Tenstorrent tt-metal (Apache-2.0), and public arXiv papers.",
     "fp4_emulation_penalty": [1.00, 1.00, 1.00],
     "fp4_penalty_note": "Removed unmeasured 1.60x Hopper FP4 cliff (QUANT_TO_BYTES already models 4-bit HBM weight reads; ML.ENERGY H100 vs B200 MXFP4 sweeps show no 1.6x Hopper penalty).",
     "caveat": "Provider fleet compositions evolve rapidly; multipliers represent typical inference deployment efficiency relative to an H100 SXM baseline. Pass hardware= or --hardware to override."
@@ -184,6 +184,51 @@
     "Amazon Bedrock": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "AWS managed inference fleet spans Hopper, Blackwell, and custom Trainium silicon.", "sources": ["https://aws.amazon.com/bedrock/"]},
     "Azure": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Azure AI Foundry fleet spans ND H100/H200 and GB200/B200 clusters.", "sources": ["https://learn.microsoft.com/en-us/azure/ai-foundry/"]},
     "Google": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Vertex AI runs open models on H100/H200/B200 (Gemini first-party models run on TPUs).", "sources": ["https://cloud.google.com/vertex-ai"]}
+  },
+  "non_gpu_profiles": {
+    "Groq": {
+      "label": "Groq LPU (v1 14nm / Groq 3)",
+      "mult_band": [0.80, 2.50, 10.00],
+      "hardware_source": "non_gpu_evidenced_proxy",
+      "idle_tdp_note": "Deterministic clock; 14nm LPU v1 requires ~576 chips (~230 kW, SemiAnalysis) to hold Llama 70B in 230 MB/chip SRAM (~24 J/tok even at B=32 ceiling vs 1.05 J/tok batched H100). 4nm Groq 3 LPX (256 LPUs, 128 GB SRAM/rack) has no published rack kW.",
+      "sources": [
+        "https://arxiv.org/abs/2604.10852",
+        "https://semianalysis.com/2024/02/21/groq-inference-tokenomics-speed-but/",
+        "https://www.nvidia.com/en-us/data-center/"
+      ]
+    },
+    "Cerebras": {
+      "label": "Cerebras CS-3 (WSE-3)",
+      "mult_band": [0.90, 2.50, 8.00],
+      "hardware_source": "non_gpu_evidenced_proxy",
+      "idle_tdp_note": "CS-3 draws ~23 kW/chassis (15 kW wafer; 8-node cluster ~240 kW) and idles at ~80% of peak TDP (~18-20 kW, arXiv:2604.10852). 44 GB on-wafer SRAM holds 8B on 1 wafer (~12.8 J/tok at B=1, ~0.40 J/tok ceiling at B=32 vs 0.16 J/tok H100) and shards 70B across 2-4 wafers (46-92 kW).",
+      "sources": [
+        "https://arxiv.org/abs/2604.10852",
+        "https://www.cerebras.ai/systems"
+      ]
+    },
+    "SambaNova": {
+      "label": "SambaNova SN40L RDU",
+      "mult_band": [0.60, 1.40, 5.00],
+      "hardware_source": "non_gpu_evidenced_proxy",
+      "idle_tdp_note": "16-socket air-cooled SambaRack SN40L draws ~10 kW typical (7-14.5 kW, 500 W/RDU TDP) with 1 TB HBM + 24 TB DDR (arXiv:2405.07518), fitting 70B-671B on one rack. Idles at ~40% TDP and draws ~75% TDP in decode (arXiv:2604.10852); batched aggregate tok/s is unverified (~1.0-2.0 J/tok batched est. vs ~20 J/tok at B=1 on 70B).",
+      "sources": [
+        "https://arxiv.org/abs/2405.07518",
+        "https://arxiv.org/abs/2604.10852",
+        "https://sambanova.ai/products/enterprise-ai-platform-sambanova-suite"
+      ]
+    },
+    "Tenstorrent": {
+      "label": "Tenstorrent Galaxy (Wormhole/Blackhole)",
+      "mult_band": [1.20, 2.00, 3.80],
+      "hardware_source": "non_gpu_evidenced_proxy",
+      "idle_tdp_note": "Only non-GPU vendor publishing batch-32 aggregate tok/s + 6U wall power (8-10 kW avg, 12 kW peak; p150 idle ~25% TDP). Open tt-metal Wormhole Galaxy Llama 3.3 70B B=32: 2,268.8 tok/s at ~8 kW = 3.53 J/tok (~3.4x H100 FP8); Blackhole Galaxy 70B B=32: 4,000-5,000 tok/s at ~9 kW = 2.00 J/tok (~1.9x H100 FP8).",
+      "sources": [
+        "https://github.com/tenstorrent/tt-metal",
+        "https://tenstorrent.com/hardware/galaxy",
+        "https://www.businesswire.com/news/home/20260504509508/en/Cirrascale-Cloud-Services-Adds-Tenstorrent-Galaxy-Blackhole-to-Its-AI-Innovation-Cloud"
+      ]
+    }
   },
   "global_fallback": {
     "large_moe": {"h200": 0.50, "b200": 0.50},

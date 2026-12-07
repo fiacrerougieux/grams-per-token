@@ -257,13 +257,23 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertEqual(fp_t4.provenance["grid_live_share"], 0.0)
         self.assertEqual(fp_t4.provenance["lca_scope"], "inference_operational_and_server_embodied")
 
-        # Tier 5: Non-GPU provider (Groq) -> parametric H100 proxy
-        fp_t5 = tc.footprint({
-            "model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "Groq",
-            "native_tokens_prompt": 500, "native_tokens_completion": 200, "generation_time": 500,
-        }, zones=["FR"])
-        self.assertEqual(fp_t5.provenance["energy_tier"], 5)
-        self.assertEqual(fp_t5.provenance["hardware_class"], "non_gpu")
+        # Tier 5: Non-GPU providers -> vendor-specific evidenced H100 proxy bands
+        expected_bands = {
+            "Groq": (0.80, 2.50, 10.00),
+            "Cerebras": (0.90, 2.50, 8.00),
+            "SambaNova": (0.60, 1.40, 5.00),
+            "Tenstorrent": (1.20, 2.00, 3.80),
+        }
+        for prov, band in expected_bands.items():
+            fp_t5 = tc.footprint({
+                "model": "meta-llama/llama-3.1-8b-instruct", "provider_name": prov,
+                "native_tokens_prompt": 500, "native_tokens_completion": 200, "generation_time": 500,
+            }, zones=["FR"])
+            self.assertEqual(fp_t5.provenance["energy_tier"], 5)
+            self.assertEqual(fp_t5.provenance["hardware_class"], "non_gpu")
+            self.assertEqual(fp_t5.provenance["hardware_source"], "non_gpu_evidenced_proxy")
+            self.assertEqual(fp_t5.provenance["hardware_multiplier"], band[1])
+            self.assertTrue(any(f"mid {band[1]:.2f}x" in n for n in fp_t5.notes))
 
         # User hardware override
         fp_ov = tc.footprint({

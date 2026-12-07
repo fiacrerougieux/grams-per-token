@@ -497,11 +497,13 @@ def resolve_hardware(provider: str | None, model: str, total_b: float, active_b:
         }
 
     if provider in NON_GPU_PROVIDERS:
+        prof = PROVIDER_HARDWARE.get("non_gpu_profiles", {}).get(provider, {})
+        mb = prof.get("mult_band", [0.50, 1.00, 5.00])
         return {
             "hardware_class": "non_gpu",
             "weights": {"h100": 1.0},
-            "mult_band": (0.50, 1.00, 5.00),
-            "hardware_source": "non_gpu_unmeasured_h100_proxy",
+            "mult_band": (float(mb[0]), float(mb[1]), float(mb[2])),
+            "hardware_source": prof.get("hardware_source", "non_gpu_unmeasured_h100_proxy"),
             "is_non_gpu": True,
         }
 
@@ -1313,7 +1315,13 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     elif provider_btm(provider):
         notes.append(f"{provider} has reported behind-the-meter gas generation on some sites (none of the selected candidate zones affected)")
     if provider in NON_GPU_PROVIDERS:
-        notes.append(f"{provider} runs {NON_GPU_PROVIDERS[provider]}; no audited batched J/tok benchmark exists (unmeasured asymmetric 0.5-5.0x H100 proxy)")
+        prof = PROVIDER_HARDWARE.get("non_gpu_profiles", {}).get(provider, {})
+        chip_lbl = prof.get("label", NON_GPU_PROVIDERS[provider])
+        mb = est["hardware_mult_band"]
+        notes.append(
+            f"{provider} runs {chip_lbl}; no audited MLPerf Power / InferenceX batched curve exists "
+            f"(evidenced {mb[0]:.2f}-{mb[2]:.2f}x H100 proxy, mid {mb[1]:.2f}x; see reports/Non-GPU accelerators.md)"
+        )
     if active_b > 200 and est["energy_tier"] >= 4:
         notes.append("active params >200B: outside EcoLogits fit range")
     if t_cached:

@@ -276,7 +276,7 @@ footer{font-size:13px;color:var(--mute)}
      <tr><td>Tier 2</td><td>Nearest measured GPU median scaled by GPU ratio</td><td>Measured models running on another GPU family (e.g. H800, GB200)</td></tr>
      <tr><td>Tier 3</td><td>Routing-aware MoE physics (HF config, jointly calibrated)</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
      <tr><td>Tier 4</td><td>ML.ENERGY-fitted two-term decode + excess FLOP prefill × GPU mult</td><td>Dense models ≥7B (Llama 3.1/3.3, Qwen3, Gemma 3, Mistral)</td></tr>
-     <tr><td>Tier 5</td><td>EcoLogits / unmeasured asymmetric H100 proxy (<code>0.5–5.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova) and &lt;7B models</td></tr>
+     <tr><td>Tier 5</td><td>EcoLogits (&lt;7B) / evidenced non-GPU H100 proxy bands</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova, Tenstorrent) and &lt;7B models</td></tr>
     </tbody>
    </table>
   </div>
@@ -365,7 +365,7 @@ footer{font-size:13px;color:var(--mute)}
    <li><b>Unpinned providers:</b>OpenAI, Anthropic, Google AI Studio, untagged Mistral and Fireworks, brokers, and decentralised pools span multiple grids and give wide ranges.</li>
    <li><b>Closed models:</b>GPT, Claude, Gemini, and Grok are omitted from <code>MODELS</code>. In Python, pass <code>total_b</code> and <code>active_b</code> manually for an <code>[estimated size]</code> run with an extra ±50% size band.</li>
    <li><b>Hardware fleets:</b>Provider GPU mixes change quickly. Pass <code>--hardware</code> (or pick a GPU above) when you know the cluster SKU.</li>
-   <li><b>Custom silicon:</b>Groq, Cerebras, SambaNova, and Tenstorrent lack audited batched J/tok data and use a widened H100 proxy (0.5–2.0×).</li>
+   <li><b>Custom silicon:</b>Groq, Cerebras, SambaNova, and Tenstorrent lack audited MLPerf Power / InferenceX batched curves and use vendor-specific evidenced H100 proxy bands (<code>0.6–10×</code> depending on cluster power, SRAM sprawl, and idle floor; see <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Non-GPU%20accelerators.md">Non-GPU accelerators</a>).</li>
    <li><b>Mixed emission bases:</b>Ember and Electricity Maps are lifecycle; eGRID, NIR, NGA, and NESO are direct. On-site gas blends match each zone's basis.</li>
    <li><b>Production vs. consumption:</b>Free feeds report local generation rather than cross-border flows. EIA lags roughly 15–18 hours.</li>
    <li><b>Average vs. marginal:</b>Routing uses live average carbon intensity (Scope 2). Free global marginal APIs are not available after Electricity Maps retired its marginal endpoints in 2025.</li>
@@ -478,7 +478,10 @@ const PROV=[
  ["Fireworks · us","fireworks/us","reported",null,"neocloud_colo",["US-MIDW-MISO","US-MIDA-PJM","US-CAL-CISO","US-NW-BPAT","US-SE-SOCO","US-SW-AZPS"],{b200:1},{h200:1}],
  ["Together · us","together/us","inferred",null,"neocloud_colo",["@US"],{b200:1},{h200:1}],
  ["OpenAI (US + ERCOT BTM)","openai","inferred",null,"ai_factory",["azure:eastus","azure:eastus2","US-TEX-ERCO"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_OAI],
- ["Groq","groq","official",null,"neocloud_colo",["US-NW-AVA","US-MIDW-MISO","US-TEX-ERCO","CA-BC","CA-QC","CA-AB","FI","GB","AU-NSW","SA"],{h100:1},{h100:1},"Groq LPU"],
+ ["Groq","groq","official",null,"neocloud_colo",["US-NW-AVA","US-MIDW-MISO","US-TEX-ERCO","CA-BC","CA-QC","CA-AB","FI","GB","AU-NSW","SA"],{h100:1},{h100:1},"Groq LPU (v1 14nm / Groq 3)"],
+ ["Cerebras","cerebras","official",null,"neocloud_colo",["US-CAL-CISO","US-TEX-ERCO","US-CENT-SWPP","US-MIDW-MISO","CA-QC"],{h100:1},{h100:1},"Cerebras CS-3 (WSE-3)"],
+ ["SambaNova","sambanova","inferred",null,"neocloud_colo",["US-CAL-CISO"],{h100:1},{h100:1},"SambaNova SN40L RDU"],
+ ["Tenstorrent","tenstorrent","declared",null,"neocloud_colo",["@US"],{h100:1},{h100:1},"Tenstorrent Galaxy (Wormhole/Blackhole)"],
  ["xAI (TVA + BTM gas)","xai","reported",null,"ai_factory",["US-TEN-TVA"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_XAI],
  ["Alibaba (SG)","alibaba","official",null,"chinese_hyperscale",["SG"],{h100:.5,h200:.5},{h100:1}],
  ["DeepSeek (H800)","deepseek","official",null,"chinese_hyperscale",["CN"],{h800:1},{h800:1}],
@@ -588,17 +591,18 @@ function pickRow(rows,gpu,scen,qBits,targetHwMid=null,targetFp4=null,isMoe=true)
  const cmp=(a,b)=>{const ka=key(a),kb=key(b);for(let i=0;i<ka.length;i++)if(kb[i]!==ka[i])return kb[i]-ka[i];return 0};
  return[...c].sort(cmp)[0];
 }
+const NON_GPU_BANDS={groq:[0.80,2.50,10.00],cerebras:[0.90,2.50,8.00],sambanova:[0.60,1.40,5.00],tenstorrent:[1.20,2.00,3.80]};
 function hwWeights(m,p,hwSel){
  const isMoe=m[3]<0.99*m[2],isLarge=isMoe&&m[2]>=100;
  if(hwSel!=="auto")return{w:{[hwSel]:1},cls:hwSel,src:"user",nonGpu:false};
- if(p.chip)return{w:{h100:1},cls:"non_gpu",src:"non_gpu_proxy",nonGpu:true};
+ if(p.chip)return{w:{h100:1},cls:"non_gpu",src:"non_gpu_evidenced_proxy",nonGpu:true,nonGpuBand:NON_GPU_BANDS[p.tag]||[0.5,1.0,5.0]};
  if(p.tag==="together/us"&&m[1]==="deepseek/deepseek-r1")return{w:{gb200:1},cls:"gb200",src:"provider_model_override",nonGpu:false};
  if(p.tag==="fireworks/us"&&m[1]==="meta-llama/llama-3.1-405b-instruct")return{w:{mi300x:1},cls:"mi300x",src:"provider_model_override",nonGpu:false};
  const w=isLarge?p.hwMoe:p.hwDen;const ks=Object.keys(w);
  return{w,cls:ks.length===1?ks[0]:"mix:"+ks.sort().join("+"),src:"provider_default",nonGpu:false};
 }
 function multBand(hw,isMoe,qb=16){
- if(hw.nonGpu)return[0.5,1.0,5.0];
+ if(hw.nonGpu)return hw.nonGpuBand||[0.5,1.0,5.0];
  let lo=0,md=0,hi=0;
  for(const[g,wt]of Object.entries(hw.w)){const a=hwMult(g,isMoe,qb);lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
@@ -747,7 +751,7 @@ function render(){
  $("big").textContent=`${sig(lo)}–${sig(hi)} mg`;
  $("bigsub").textContent=`mid ${sig(mid)} mg (${sig(mid/S.out*1000,2)} µgCO2e/out-tok) · energy ${sig(r.meterLo*1000)}–${sig(r.meterHi*1000)} mWh`;
  const notes=[];
- if(p.chip)notes.push(`${p.name} uses ${p.chip}; GPU curves do not apply (widened H100 proxy)`);
+ if(p.chip)notes.push(`${p.name} uses ${p.chip}; no audited batched J/tok curve exists (evidenced ${e.mb[0].toFixed(2)}–${e.mb[2].toFixed(2)}× H100 proxy, mid ${e.mb[1].toFixed(2)}×)`);
  if(r.zs.some(z=>z.blended))notes.push(`${p.name}: on-site gas blend applied to affected zones (${Math.round(p.btm.f[0]*100)}–${Math.round(p.btm.f[1]*100)}% BTM)`);
  if(m[3]>200&&e.tier>=4)notes.push("active >200B: extrapolated EcoLogits fit");
  if(S.cac>0)notes.push(`${S.cac.toLocaleString("en")}/${(S.inp+S.cac).toLocaleString("en")} input tokens cached (KV read + cross-attention only)`);
