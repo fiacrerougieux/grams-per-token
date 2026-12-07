@@ -226,13 +226,22 @@ class TokenCarbonTests(unittest.TestCase):
         # H800 should use substantially more energy per token than B200/H200 and GB200
         self.assertGreater(fp_t2.energy_wh, 1.5 * fp_t1.energy_wh)
 
-        # Tier 3: Unlisted MoE (qwen3-235b-a22b) -> same-arch gqa_moe interpolation
+        # Tier 3: Unlisted MoE (qwen3-235b-a22b) -> calibrated routing-aware MoE physics
         fp_t3 = tc.footprint({
             "model": "qwen/qwen3-235b-a22b", "provider_name": "DeepInfra",
             "native_tokens_prompt": 2000, "native_tokens_completion": 500, "generation_time": 5000,
         }, zones=["FR"])
         self.assertEqual(fp_t3.provenance["energy_tier"], 3)
-        self.assertEqual(fp_t3.provenance["energy_source"], "tier3_arch_interpolated")
+        self.assertEqual(fp_t3.provenance["energy_source"], "tier3_moe_routing_physics")
+
+        # Large-EP disaggregated serving regime matches DeepSeek Day-6 fleet disclosure scale (~1.0-2.5 Wh for 2k/4k R1)
+        fp_ep = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepSeek",
+            "native_tokens_prompt": 2000, "native_tokens_completion": 4000, "generation_time": 40000,
+        }, zones=["CN"], serving_regime="large_ep")
+        self.assertEqual(fp_ep.provenance["serving_regime"], "large_ep")
+        self.assertLess(fp_ep.energy_wh, 3.0)
+        self.assertGreater(fp_ep.energy_wh, 0.8)
 
         # Tier 4: Dense model (Llama 3.1 8B) on DeepInfra -> parametric_hw
         fp_t4 = tc.footprint({

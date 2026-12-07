@@ -21,21 +21,30 @@ VERSIONS = ["v5.0", "v5.1"]
 URL_TMPL = "https://raw.githubusercontent.com/mlcommons/inference_results_{ver}/main/summary_results.json"
 
 MODEL_MAP = {
-    "llama3.1-8b": ("meta-llama/llama-3.1-8b-instruct", 8.0),
-    "llama2-70b-99": ("meta-llama/llama-3.1-70b-instruct", 70.0),
-    "llama2-70b-99.9": ("meta-llama/llama-3.1-70b-instruct", 70.0),
-    "llama3.1-405b": ("meta-llama/llama-3.1-405b-instruct", 405.0),
+    "llama3.1-8b": ("llama3.1-8b", "meta-llama/llama-3.1-8b-instruct", 8.0, 8.0),
+    "llama2-70b-99": ("llama2-70b", "meta-llama/llama-3.1-70b-instruct", 70.0, 70.0),
+    "llama2-70b-99.9": ("llama2-70b", "meta-llama/llama-3.1-70b-instruct", 70.0, 70.0),
+    "llama2-70b-interactive-99": ("llama2-70b-interactive", "meta-llama/llama-3.1-70b-instruct", 70.0, 70.0),
+    "llama2-70b-interactive-99.9": ("llama2-70b-interactive", "meta-llama/llama-3.1-70b-instruct", 70.0, 70.0),
+    "llama3.1-405b": ("llama3.1-405b", "meta-llama/llama-3.1-405b-instruct", 405.0, 405.0),
+    "mixtral-8x7b": ("mixtral-8x7b", "mistralai/mixtral-8x7b-instruct", 46.7, 12.9),
 }
 
 
 def _gpu_family(accel: str) -> str | None:
     a = (accel or "").lower()
-    if "b200" in a:
-        return "b200"
     if "gb200" in a:
         return "gb200"
+    if "gb300" in a:
+        return "gb300"
+    if "b300" in a:
+        return "b300"
+    if "b200" in a:
+        return "b200"
     if "h200" in a:
         return "h200"
+    if "h100" in a and "nvl" in a:
+        return "h100_nvl"
     if "h100" in a:
         return "h100"
     return None
@@ -55,7 +64,7 @@ def collect() -> dict:
             m_raw = str(rec.get("Model") or "").lower().strip()
             if m_raw not in MODEL_MAP:
                 continue
-            or_id, params_b = MODEL_MAP[m_raw]
+            base_model, or_id, params_b, active_b = MODEL_MAP[m_raw]
             watts = rec.get("Power_Result")
             perf = rec.get("Performance_Result") or rec.get("Result")
             units = str(rec.get("Units") or rec.get("Performance_Units") or "")
@@ -70,15 +79,17 @@ def collect() -> dict:
             j_per_tok = float(watts) / float(perf)
             scen = str(rec.get("Scenario") or "")
             sys_name = str(rec.get("System") or "")
-            key = (ver, m_raw, sys_name, scen)
+            # Deduplicate -99 and -99.9 accuracy targets of the exact same run
+            key = (ver, base_model, sys_name, scen)
             if key in seen:
                 continue
             seen.add(key)
             rows_out.append({
                 "mlperf_version": ver,
-                "mlperf_model": m_raw,
+                "mlperf_model": base_model,
                 "openrouter_id": or_id,
                 "params_b": params_b,
+                "active_params_b": active_b,
                 "gpu_family": gpu,
                 "accelerator": str(rec.get("Accelerator") or ""),
                 "system": sys_name,

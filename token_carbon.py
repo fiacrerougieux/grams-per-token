@@ -45,14 +45,20 @@ DENSE_A_W_J_PER_GB = 0.203          # J per GB of weights read per decode step (
 DENSE_C_J_PER_B_TOK_H100 = 0.00566  # J per token per billion params (compute + baseline KV on H100)
 DENSE_DEFAULT_BATCH = 64
 DENSE_BATCH_BAND = (16, 256)        # (high-energy low batch, low-energy high batch)
+LARGE_EP_DEFAULT_BATCH = 4096       # disaggregated large-EP production MoE fleet (e.g. DeepSeek EP144)
+LARGE_EP_BATCH_BAND = (1024, 16384)
 DENSE_FIT_RESIDUAL_BAND = (0.75, 1.00, 1.35)
 DENSE_MIN_PARAMS_B = 7.0            # below 7B, fixed GPU static power dominates -> EcoLogits fallback
-MLENERGY_REF_CONTEXT = 500.0        # baseline chat context (~300 prompt + 0.5*400 output) in ML.ENERGY v3
+MLENERGY_REF_CONTEXT = 500.0        # mid-decode chat context (~300 prompt + 0.5*400 output = 500; 700 total seq)
+MLENERGY_FOLDED_IN_PER_OUT = 0.75   # ~300 prompt / ~400 output chunked prefill already folded into ML.ENERGY decode
 QUANT_TO_BYTES: dict[int, float] = {4: 0.53, 6: 0.75, 8: 1.0, 16: 2.0, 32: 4.0}
-# Routing-aware MoE decode residual calibrated at matched interactivity (60 tok/s/user on unclamped
-# InferenceX rows, accounting for multi-GPU static power, all-to-all comm, and ~45-49% small-expert HBM bw).
-KAPPA_MOE_GPU = 3.9
-FP4_EMULATION_PENALTY_BAND = (1.30, 1.60, 1.90)  # non-FP4-native GPUs (Hopper/CDNA3) running FP4/MXFP4
+# Routing-aware MoE decode residual jointly calibrated across ML.ENERGY B=64 (~2.1-2.8) and InferenceX
+# single-node sweeps (~3.8-4.2), with explicit residual uncertainty band (0.70-1.45x).
+KAPPA_MOE_GPU = 3.0
+KAPPA_MOE_BAND = (0.70, 1.00, 1.45)
+# Retained for backward-compatible import; unmeasured FP4-on-Hopper penalty removed because QUANT_TO_BYTES
+# already models 4-bit weight reads and ML.ENERGY H100 vs B200 MXFP4 sweeps show no 1.6x Hopper cliff.
+FP4_EMULATION_PENALTY_BAND = (1.00, 1.00, 1.00)
 
 # First-principles H100 BF16 compute-bound prefill energy per active B params per token:
 #   2 * 1e9 FLOPs / (0.50 MFU * 989e12 FLOP/s) * 700 W / 3600 s/h = 7.86e-7 ~= 7.9e-7 Wh
@@ -452,17 +458,14 @@ def grid_intensity(zone: str, at_iso: str | None = None) -> dict:
 def _hw_mult(gpu_family: str, is_moe: bool, quant_bits: int = QUANT_BITS) -> tuple[float, float, float]:
     """Return (low, mid, high) H100-relative energy multiplier for a GPU family.
 
-    Applies the FP4-emulation penalty (1.30-1.90x, mid 1.60x) when a checkpoint uses
-    <=4-bit weights on hardware lacking native FP4 Tensor Cores (e.g. Hopper, CDNA3).
+    Weight-byte savings from <=4-bit quantization enter via QUANT_TO_BYTES; no unmeasured
+    Hopper FP4 emulation cliff is stacked on top.
     """
     spec = PROVIDER_HARDWARE.get("hardware", {}).get(gpu_family)
     if not spec:
         return (1.0, 1.0, 1.0)
     arr = spec["mult_moe"] if is_moe else spec["mult_dense"]
     lo, mid, hi = float(arr[0]), float(arr[1]), float(arr[2])
-    if quant_bits <= 4 and not spec.get("fp4_native", False):
-        pen = PROVIDER_HARDWARE.get("_meta", {}).get("fp4_emulation_penalty") or FP4_EMULATION_PENALTY_BAND
-        lo, mid, hi = lo * float(pen[0]), mid * float(pen[1]), hi * float(pen[2])
     return (lo, mid, hi)
 
 
@@ -497,8 +500,8 @@ def resolve_hardware(provider: str | None, model: str, total_b: float, active_b:
         return {
             "hardware_class": "non_gpu",
             "weights": {"h100": 1.0},
-            "mult_band": (0.50, 1.00, 2.00),
-            "hardware_source": "non_gpu_h100_proxy",
+            "mult_band": (0.50, 1.00, 5.00),
+            "hardware_source": "non_gpu_unmeasured_h100_proxy",
             "is_non_gpu": True,
         }
 
@@ -724,11 +727,13 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     gpus = 2 ** math.ceil(math.log2(max(1, math.ceil(mem / GPU_MEM_GB))))
 
     # Decode energy
-    if is_dense and total_b >= DENSE_MIN_PARAMS_B and not use_ecologits_decode:
+    use_mlenergy_dense = is_dense and total_b >= DENSE_MIN_PARAMS_B and not use_ecologits_decode
+    use_routing_moe = (not is_dense) and (routing is not None) and (not use_ecologits_decode)
+    if use_mlenergy_dense:
         ctx_ref = (1.0 + MLENERGY_REF_CONTEXT / l_kv) if l_kv > 0 else 1.0
         ctx_dec_mult = max(0.85, ctx_dec_raw / ctx_ref)
         e_decode_total = (o * dense_decode_j(total_b, quant_bits, batch) / 3600.0) * ctx_dec_mult
-    elif (not is_dense) and (routing is not None) and (not use_ecologits_decode):
+    elif use_routing_moe:
         ctx_ref = (1.0 + MLENERGY_REF_CONTEXT / l_kv) if l_kv > 0 else 1.0
         ctx_dec_mult = max(0.85, ctx_dec_raw / ctx_ref)
         e_decode_total = (
@@ -743,13 +748,24 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     prec_scale = 1.0 if quant_bits >= 16 else 0.5
     mfu_scale = PREFILL_MFU_BAND[1] / max(prefill_mfu, 1e-6)
     e_lin = PREFILL_WH_PER_B_ACTIVE_BF16 * active_b * prec_scale * mfu_scale
-    e_pre_compute = e_lin * u * ctx_pre_mult
+    if use_mlenergy_dense:
+        # ML.ENERGY v3 chunked-prefill steady state already folds ~0.75 prompt tok/out-tok into dense_decode_j;
+        # charge only excess linear prefill above that baseline plus full quadratic attention and cache reads.
+        u_folded = min(float(u), MLENERGY_FOLDED_IN_PER_OUT * float(o))
+        quad_tokens = (((c + u) ** 2 - c ** 2) / l_star) if (l_star > 0 and u > 0) else 0.0
+        e_pre_compute = e_lin * (max(0.0, float(u) - u_folded) + quad_tokens)
+    else:
+        e_pre_compute = e_lin * u * ctx_pre_mult
     e_cache_read = e_lin * cache_read_fraction * c
     e_prefill_total = e_pre_compute + e_cache_read
 
     e_gpu_total = e_decode_total + e_prefill_total
-    e_rest = (gen_time_s / 3600) * SERVER_NON_GPU_W * (gpus / 8) / batch
-    e_server = (e_rest + e_gpu_total) * idle_overhead
+    if use_mlenergy_dense or use_routing_moe:
+        # Unified hardware-tied whole-node IT/GPU model (28.6% host share, independent of API queue latency)
+        e_server = e_gpu_total * IT_TO_GPU_RATIO * idle_overhead
+    else:
+        e_rest = (gen_time_s / 3600) * SERVER_NON_GPU_W * (gpus / 8) / batch
+        e_server = (e_rest + e_gpu_total) * idle_overhead
     embodied_kg = (gpus / 8) * SERVER_EMBODIED_KG + gpus * GPU_EMBODIED_KG
     emb_g = gen_time_s / (batch * LIFETIME_S) * embodied_kg * 1000
     return Energy(
@@ -795,8 +811,17 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        q_bits: int, quant_source: str, widen_quant: bool,
                        *, user_sized: bool = False, hardware: str | None = None,
                        apply_idle: bool = True, streamed_tps: float | None = None,
-                       is_unlisted_model: bool = False) -> dict:
-    """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty."""
+                       is_unlisted_model: bool = False,
+                       serving_regime: str = "single_node") -> dict:
+    """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty.
+
+    serving_regime:
+      - 'single_node' (default): InferenceX / vLLM single-node serving (B=64, band 16-256).
+      - 'large_ep': disaggregated large Expert-Parallel fleet (B=4096, band 1024-16384),
+        calibrated to match DeepSeek Day-6 EP144 fleet disclosure order of magnitude.
+    """
+    if serving_regime not in {"single_node", "large_ep"}:
+        raise ValueError(f"Unknown serving_regime {serving_regime!r}; expected 'single_node' or 'large_ep'")
     l_star, l_kv = model_context_profile(model, total_b, active_b)
     hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware, quant_bits=q_bits)
     is_moe = active_b < 0.99 * total_b
@@ -804,13 +829,17 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     hw_lo, hw_mid, hw_hi = hw["mult_band"]
     weights = hw["weights"]
 
-    # Always compute H100 parametric baseline (gives embodied carbon, context multipliers, and Tier 4/5 fallback).
-    # Non-GPU providers still stay Tier 5 with the widened 0.5-2.0x H100 proxy band, anchored to the calibrated H100 curve.
+    # Always compute H100 parametric baseline (gives embodied carbon, context multipliers, and Tier 3/4/5).
     use_two_term_dense = (not is_moe) and (total_b >= DENSE_MIN_PARAMS_B)
     use_routing_moe = is_moe and (routing is not None)
     use_eco = (not is_moe) and (total_b < DENSE_MIN_PARAMS_B)
-    b_lo_energy = DENSE_BATCH_BAND[1] if (use_two_term_dense or use_routing_moe) else BATCH
-    b_hi_energy = DENSE_BATCH_BAND[0] if (use_two_term_dense or use_routing_moe) else BATCH_LOW_CONCURRENCY
+    if serving_regime == "large_ep" and (use_two_term_dense or use_routing_moe):
+        b_mid = LARGE_EP_DEFAULT_BATCH
+        b_lo_energy, b_hi_energy = LARGE_EP_BATCH_BAND[1], LARGE_EP_BATCH_BAND[0]
+    else:
+        b_mid = BATCH
+        b_lo_energy = DENSE_BATCH_BAND[1] if (use_two_term_dense or use_routing_moe) else BATCH
+        b_hi_energy = DENSE_BATCH_BAND[0] if (use_two_term_dense or use_routing_moe) else BATCH_LOW_CONCURRENCY
     e_lo_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                        uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                        batch=b_lo_energy, prefill_mfu=PREFILL_MFU_BAND[0],
@@ -819,7 +848,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
     e_mid_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                         uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
-                        batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[1],
+                        batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[1],
                         cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
                         l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                         use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
@@ -832,7 +861,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     e_hi_uniform_h100 = (
         energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
-               batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[1],
+               batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[1],
                cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
                l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                use_ecologits_decode=False, routing=routing, routing_mode="uniform")
@@ -841,7 +870,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     e_hi_16b_h100 = (
         energy(total_b, active_b, t_out, gen_s, quant_bits=QUANT_BITS,
                uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
-               batch=BATCH, prefill_mfu=PREFILL_MFU_BAND[2],
+               batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[2],
                cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
                l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
@@ -863,11 +892,11 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     act_lo = act_mid = act_hi = prefill_act_mid = 0.0
     rss_factors: list[tuple[float, float, float]] = []
 
-    # --- Tier 1 & Tier 2: same-model empirical InferenceX lookup ------------
+    # --- Tier 1 & Tier 2: same-model empirical InferenceX lookup (single-node sweeps) ---
     canon = _canonical_ix_model(model)
     hw_table = PROVIDER_HARDWARE.get("hardware", {})
     target_fp4 = all(bool((hw_table.get(g) or {}).get("fp4_native")) for g in weights) if weights else None
-    if canon and not hw["is_non_gpu"]:
+    if canon and not hw["is_non_gpu"] and serving_regime == "single_node":
         ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
         ix_entry = INFERENCEX_POWER[canon]
         rows = ix_entry.get("rows", [])
@@ -929,58 +958,59 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 if "gpu_measured" in energy_basis:
                     rss_factors.append(IT_TO_GPU_RATIO_BAND)
 
-    # --- Tier 3: same-architecture MoE interpolation from InferenceX --------
+    # --- Tier 3: unmeasured MoE routing-aware physics (or arch interpolation fallback) ---
     if tier >= 4 and not user_sized and not hw["is_non_gpu"] and is_moe:
-        arch = model_arch(model, total_b, active_b)
-        arch_anchors = []
-        for anc_m, anc_entry in INFERENCEX_POWER.items():
-            if anc_m not in MODELS:
-                continue
-            a_tot, a_act = MODELS[anc_m]
-            if model_arch(anc_m, a_tot, a_act) != arch:
-                continue
-            anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False, is_moe=True)
-            if not anc_row:
-                anc_row = _pick_ix_row(
-                    anc_entry.get("rows", []), None, target_scenario, q_bits, False,
-                    target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
-                )
-            if anc_row and anc_row["gpu_family"] in hw_table:
-                dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
-                arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
-        if arch_anchors:
-            arch_anchors.sort(key=lambda x: x[0])
-            _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
+        if use_routing_moe:
+            # Verified HF config.json MoE routing architecture: evaluate directly with the
+            # jointly calibrated routing-aware physics (avoids inheriting mismatched-interactivity
+            # sweep bias from a different InferenceX model; halves unseen ML.ENERGY MoE error).
             tier = 3
-            energy_source = "tier3_arch_interpolated"
-            r_tgt = MOE_ROUTING.get(model)
-            r_anc = MOE_ROUTING.get(anc_m)
-            anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
-            if r_tgt and r_anc:
-                j_tgt = moe_decode_j_raw(total_b, active_b, r_tgt, quant_bits=q_bits, batch=BATCH, mode="skewed")
-                j_anc = moe_decode_j_raw(a_tot, a_act, r_anc, quant_bits=anc_q, batch=BATCH, mode="skewed")
-                param_scale = j_tgt / max(j_anc, 1e-9)
-                j_tgt_u = moe_decode_j_raw(total_b, active_b, r_tgt, quant_bits=q_bits, batch=BATCH, mode="uniform")
-                if j_tgt_u > j_tgt:
-                    rss_factors.append((1.0, 1.0, j_tgt_u / j_tgt))
-            else:
-                param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
-            src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
-            scale_mid = param_scale * (hw_mid / src_m_mid)
-            act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
-                anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
-                t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing,
+            energy_source = (
+                "tier3_moe_routing_large_ep" if serving_regime == "large_ep" else "tier3_moe_routing_physics"
             )
-            matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
-            rss_factors.append((act_lo, act_mid, act_hi))
-            rss_factors.append((0.75, 1.00, 1.35))  # cross-model interpolation uncertainty
-            rss_factors.append((hw_lo, hw_mid, hw_hi))
-            if "gpu_measured" in energy_basis:
-                rss_factors.append(IT_TO_GPU_RATIO_BAND)
+            energy_basis = "parametric_it"
+        elif serving_regime == "single_node":
+            arch = model_arch(model, total_b, active_b)
+            arch_anchors = []
+            for anc_m, anc_entry in INFERENCEX_POWER.items():
+                if anc_m not in MODELS:
+                    continue
+                a_tot, a_act = MODELS[anc_m]
+                if model_arch(anc_m, a_tot, a_act) != arch:
+                    continue
+                anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False, is_moe=True)
+                if not anc_row:
+                    anc_row = _pick_ix_row(
+                        anc_entry.get("rows", []), None, target_scenario, q_bits, False,
+                        target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
+                    )
+                if anc_row and anc_row["gpu_family"] in hw_table:
+                    dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
+                    arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
+            if arch_anchors:
+                arch_anchors.sort(key=lambda x: x[0])
+                _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
+                tier = 3
+                energy_source = "tier3_arch_interpolated"
+                param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
+                anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
+                src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
+                scale_mid = param_scale * (hw_mid / src_m_mid)
+                act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
+                    anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
+                    t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing,
+                )
+                matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
+                rss_factors.append((act_lo, act_mid, act_hi))
+                rss_factors.append((0.75, 1.00, 1.35))  # cross-model interpolation uncertainty
+                rss_factors.append((hw_lo, hw_mid, hw_hi))
+                if "gpu_measured" in energy_basis:
+                    rss_factors.append(IT_TO_GPU_RATIO_BAND)
 
-    # --- Tier 4 & Tier 5: parametric EcoLogits + FLOP prefill ---------------
+    # --- Tier 3 (routing physics) / Tier 4 / Tier 5 parametric evaluation ---
     idle_mid = IDLE_OVERHEAD_MID if apply_idle else 1.0
-    if tier >= 4:
+    use_parametric_eval = tier >= 4 or energy_source in {"tier3_moe_routing_physics", "tier3_moe_routing_large_ep"}
+    if use_parametric_eval:
         active_mid = e_mid_h100.server_wh * hw_mid
         it_mid = active_mid * idle_mid
         prefill_it_mid = e_mid_h100.prefill_wh * hw_mid * idle_mid
@@ -989,6 +1019,10 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         rss_factors.append((e_lo_h100.server_wh, e_mid_h100.server_wh, param_hi))
         if use_two_term_dense:
             rss_factors.append(DENSE_FIT_RESIDUAL_BAND)
+        if use_routing_moe:
+            rss_factors.append(KAPPA_MOE_BAND)
+        if use_two_term_dense or use_routing_moe:
+            rss_factors.append(IT_TO_GPU_RATIO_BAND)
         if e_hi_uniform_h100 and e_mid_h100.server_wh > 0 and e_hi_uniform_h100.server_wh > e_mid_h100.server_wh:
             rss_factors.append((1.0, 1.0, e_hi_uniform_h100.server_wh / e_mid_h100.server_wh))
         rss_factors.append((hw_lo, hw_mid, hw_hi))
@@ -1034,6 +1068,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "streamed_speed_sensitivity_j": streamed_sens_j,
         "context_prefill_mult": round(e_mid_h100.context_prefill_mult, 3),
         "context_decode_mult": round(e_mid_h100.context_decode_mult, 3),
+        "serving_regime": serving_regime,
     }
 
 
@@ -1108,7 +1143,8 @@ class Footprint:
 def footprint(gen: dict, total_b: float | None = None, active_b: float | None = None,
               zones: list[str] | None = None, pue: float | None = None,
               endpoint_tag: str | None = None, quantization: str | None = None,
-              usage: dict | None = None, hardware: str | None = None) -> Footprint:
+              usage: dict | None = None, hardware: str | None = None,
+              serving_regime: str = "single_node") -> Footprint:
     """Build a footprint from an OpenRouter /generation record."""
     model = gen["model"]
     provider = gen.get("provider_name")
@@ -1190,6 +1226,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         model, provider, total_b, active_b, t_out, t_in_uncached, t_cached, gen_s,
         q_bits, quant_source, widen_quant, user_sized=user_sized, hardware=hardware,
         streamed_tps=streamed_tps, is_unlisted_model=is_unlisted_model,
+        serving_regime=serving_regime,
     )
 
     # Combine IT energy band and PUE band in log space via root-sum-square (prevents worst-corner stacking)
@@ -1276,7 +1313,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     elif provider_btm(provider):
         notes.append(f"{provider} has reported behind-the-meter gas generation on some sites (none of the selected candidate zones affected)")
     if provider in NON_GPU_PROVIDERS:
-        notes.append(f"{provider} runs {NON_GPU_PROVIDERS[provider]}; GPU energy curves do not apply (widened H100 proxy)")
+        notes.append(f"{provider} runs {NON_GPU_PROVIDERS[provider]}; no audited batched J/tok benchmark exists (unmeasured asymmetric 0.5-5.0x H100 proxy)")
     if active_b > 200 and est["energy_tier"] >= 4:
         notes.append("active params >200B: outside EcoLogits fit range")
     if t_cached:
@@ -1286,6 +1323,10 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
             f"long-context scaling applied: prefill {est['context_prefill_mult']:.2f}x (quadratic attention), "
             f"decode {est['context_decode_mult']:.2f}x (KV-cache footprint)"
         )
+    if serving_regime == "large_ep":
+        notes.append("serving regime: disaggregated large-EP fleet (B=4096, band 1024-16384; matches DeepSeek EP144 disclosure scale)")
+    elif (active_b < 0.99 * total_b) and total_b >= 200.0:
+        notes.append("single-node/benchmark MoE concurrency (B=16-256 / InferenceX p50); large disaggregated EP fleets (e.g. DeepSeek EP144) can be ~3-7x lower (use serving_regime='large_ep')")
     notes.append(
         f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized server embodied "
         f"(excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
@@ -1304,6 +1345,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "energy_tier": est["energy_tier"],
         "energy_source": est["energy_source"],
         "energy_basis": est["energy_basis"],
+        "serving_regime": est["serving_regime"],
         "hardware_class": est["hardware_class"],
         "hardware_source": est["hardware_source"],
         "hardware_multiplier": est["hardware_multiplier"],
@@ -1378,13 +1420,15 @@ class CarbonOpenRouter:
 
     def chat(self, model: str, messages: list[dict], zones: list[str] | None = None,
              total_b: float | None = None, active_b: float | None = None,
-             quantization: str | None = None, hardware: str | None = None, **kw):
+             quantization: str | None = None, hardware: str | None = None,
+             serving_regime: str = "single_node", **kw):
         resp = _http(f"{OPENROUTER}/chat/completions", self._h(), {"model": model, "messages": messages, **kw})
         gen = self.generation(resp["id"])
         tag = _pinned_tag(kw.get("provider"))
         return resp, footprint(gen, total_b, active_b, zones, self.pue,
                                endpoint_tag=tag, quantization=quantization,
-                               usage=resp.get("usage"), hardware=hardware)
+                               usage=resp.get("usage"), hardware=hardware,
+                               serving_regime=serving_regime)
 
 
 if __name__ == "__main__":
@@ -1396,6 +1440,8 @@ if __name__ == "__main__":
     p.add_argument("--max-tokens", type=int, default=200)
     p.add_argument("--quantization", help="override weight precision, e.g. fp8, fp4, bf16")
     p.add_argument("--hardware", help="override GPU hardware family, e.g. h100, h200, b200, gb200, mi355x")
+    p.add_argument("--regime", choices=["single_node", "large_ep"], default="single_node",
+                   help="MoE serving concurrency regime: single_node (default, B=64) or large_ep (B=4096)")
     p.add_argument("--provider", help="pin a single OpenRouter provider/region tag, e.g. amazon-bedrock/eu-west-1")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
@@ -1404,7 +1450,8 @@ if __name__ == "__main__":
         kw["provider"] = {"only": [a.provider], "allow_fallbacks": False}
     resp, fp = CarbonOpenRouter().chat(a.model, [{"role": "user", "content": a.prompt}],
                                        zones=a.zones.split(",") if a.zones else None,
-                                       quantization=a.quantization, hardware=a.hardware, **kw)
+                                       quantization=a.quantization, hardware=a.hardware,
+                                       serving_regime=a.regime, **kw)
     if a.json:
         print(json.dumps(asdict(fp), indent=2))
     else:

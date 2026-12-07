@@ -94,20 +94,21 @@
       "basis": "Inferred from the name: AWS US regions (AWS 2025 Sustainability Report fleet PUE 1.14).", "sources": []
     },
     "xAI": {
-      "zones": ["US-TEN-TVA", "US-MIDW-MISO"],
-      "tags": {"us": ["US-TEN-TVA", "US-MIDW-MISO"]},
+      "zones": ["US-TEN-TVA"],
+      "tags": {"us": ["US-TEN-TVA"]},
       "pue_class": "ai_factory",
       "btm": {
-        "zones": ["US-TEN-TVA", "US-MIDW-MISO"],
-        "f_btm": [0.30, 1.00],
+        "zones": ["US-TEN-TVA"],
+        "f_btm": [0.10, 0.60],
         "ef_lifecycle": [490, 560, 700],
         "ef_direct": [450, 500, 600],
         "fuel": "simple_cycle_gas_turbines"
       },
       "confidence": "reported",
-      "basis": "Colossus, Memphis TN (TVA) and Southaven MS (MISO) reported to train and run Grok. On-site simple-cycle gas turbines blended at 30-100% BTM share.",
-      "sources": ["https://newsletter.semianalysis.com/p/xais-colossus-2-first-gigawatt-datacenter",
-                  "https://datacenterdynamics.com/en/news/spacexai-launching-two-additional-data-center-campuses-in-mississippi-to-further-expand-colossus-2"]
+      "basis": "Colossus / Colossus 2 (Memphis TN, TVA). Colossus 2 connected to TVA power grid (~1 GW) with on-site battery storage in Nov 2026; remaining on-site gas turbine share uncertain, blended at 10-60% BTM.",
+      "sources": ["https://www.wsmv.com/2026/11/30/elon-musks-mega-data-center-west-tennessee-connects-tva-power-grid/",
+                  "https://x.ai/memphis/updates",
+                  "https://www.datacenterdynamics.com/en/news/musks-xai-gets-go-ahead-for-41-natural-gas-turbines-in-mississippi-to-power-colossus-data-centers"]
     },
     "Mistral": {
       "zones": ["@GLOBAL"],
@@ -196,14 +197,14 @@
       "pue_class": "neocloud_colo",
       "btm": {
         "zones": ["US-TEX-ERCO"],
-        "f_btm": [0.50, 1.00],
+        "f_btm": [0.00, 1.00],
         "ef_lifecycle": [410, 490, 650],
         "ef_direct": [370, 400, 450],
         "fuel": "ccgt_wolf_hollow_ii"
       },
       "confidence": "reported",
-      "basis": "Declared ['US']; inference racks at Granbury TX co-located behind-the-meter with Wolf Hollow II combined-cycle gas plant (blended 50-100% CCGT).",
-      "sources": ["https://www.mara.com/"]
+      "basis": "Declared ['US']; Granbury TX site uses grid + PPA + firm interconnection co-located near Wolf Hollow II CCGT (on-site gas share uncertain, widened to 0-100% BTM).",
+      "sources": ["https://www.mara.com/operations"]
     },
 
     "Groq": {

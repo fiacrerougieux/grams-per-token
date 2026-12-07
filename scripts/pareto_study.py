@@ -24,11 +24,17 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime as dt
+import gzip
+import http.client
 import json
 import math
 from pathlib import Path
+import random
 import statistics
 import sys
+import threading
+import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -39,9 +45,32 @@ if str(ROOT) not in sys.path:
 import grid
 import token_carbon as tc
 
-DATA_PATH = ROOT / "data" / "swebench_pareto_sample.json"
+DATA_PATH = ROOT / "data" / "swebench_pareto_sample.json.gz"
+LEGACY_DATA_PATH = ROOT / "data" / "swebench_pareto_sample.json"
 REPORT_PATH = ROOT / "reports" / "Performance vs CO2e Pareto.md"
 SVG_PATH = ROOT / "reports" / "pareto_swe_bench.svg"
+
+
+def load_dataset(path: Path | None = None) -> dict:
+    p = path or (DATA_PATH if DATA_PATH.exists() else LEGACY_DATA_PATH)
+    if p.suffix == ".gz":
+        with gzip.open(p, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    return json.loads(p.read_text())
+
+
+def _mcnemar_exact_p(n10: int, n01: int) -> float:
+    """Two-sided exact binomial McNemar p-value for discordant pairs (n10, n01)."""
+    n = n10 + n01
+    if n == 0:
+        return 1.0
+    k = min(n10, n01)
+    # Sum binomial probabilities 2 * sum_{i=0..k} C(n, i) * 0.5^n in log space for numerical safety
+    log_half_n = -n * math.log(2.0)
+    tail = 0.0
+    for i in range(k + 1):
+        tail += math.exp(math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + log_half_n)
+    return min(1.0, 2.0 * tail)
 
 LEADERBOARD_URL = (
     "https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/"
@@ -239,10 +268,65 @@ FALLBACK_PRICING_PER_M = {
 }
 
 
-def _http_get_json(url: str, timeout: int = 25) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": "token-trace/0.3"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+_TLS = threading.local()
+
+
+def _http_get_json(url: str, timeout: int = 25, max_bytes: int = 40_000_000) -> dict:
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc
+    path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    conns = getattr(_TLS, "conns", None)
+    if conns is None:
+        conns = {}
+        _TLS.conns = conns
+    headers = {"User-Agent": "token-trace/0.3", "Accept-Encoding": "gzip", "Connection": "keep-alive"}
+    for attempt in range(2):
+        conn = conns.get(host)
+        if conn is None:
+            conn = http.client.HTTPSConnection(host, timeout=timeout)
+            conns[host] = conn
+        try:
+            deadline = time.monotonic() + timeout
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            if resp.status != 200:
+                resp.read()
+                raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+            clen = int(resp.getheader("Content-Length") or 0)
+            if clen > max_bytes:
+                raise ValueError(f"Oversized payload ({clen} bytes): {path}")
+            chunks: list[bytes] = []
+            got = 0
+            while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"Wall-clock deadline ({timeout}s) exceeded: {path}")
+                buf = resp.read(262144)
+                if not buf:
+                    break
+                chunks.append(buf)
+                got += len(buf)
+                if got > max_bytes:
+                    raise ValueError(f"Oversized stream (>{max_bytes} bytes): {path}")
+            raw = b"".join(chunks)
+            if resp.getheader("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conns.pop(host, None)
+            raise
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conns.pop(host, None)
+            if attempt == 1:
+                raise
+    raise RuntimeError("unreachable")
 
 
 def _extract_turn_usage(msg: dict) -> tuple[list[int] | None, str | None, float | None]:
@@ -303,7 +387,7 @@ def _extract_turn_usage(msg: dict) -> tuple[list[int] | None, str | None, float 
 def _fetch_one_traj(folder: str, iid: str, open_weight: bool) -> dict | None:
     url = f"{S3_BASE}/bash-only/{folder}/trajs/{iid}/{iid}.traj.json"
     try:
-        traj = _http_get_json(url, timeout=25)
+        traj = _http_get_json(url, timeout=15)
     except Exception:
         return None
 
@@ -374,9 +458,10 @@ def fetch_dataset(n_instances: int = 100, workers: int = 24) -> dict:
     for spec in MODEL_SPECS:
         row = by_folder[spec["folder"]]
         pid = row["per_instance_details"]
-        print(f"Fetching {len(sample_ids)} trajectories for {spec['label']} ({spec['folder']}) ...", file=sys.stderr)
+        print(f"Fetching {len(sample_ids)} trajectories for {spec['label']} ({spec['folder']}) ...", file=sys.stderr, flush=True)
 
         inst_out: dict[str, dict] = {}
+        done_n = 0
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = {
                 ex.submit(_fetch_one_traj, spec["folder"], iid, spec["open_weight"]): iid
@@ -384,7 +469,10 @@ def fetch_dataset(n_instances: int = 100, workers: int = 24) -> dict:
             }
             for fut in as_completed(futs):
                 iid = futs[fut]
+                done_n += 1
                 res = fut.result()
+                if done_n % 125 == 0:
+                    print(f"    ... {done_n}/{len(sample_ids)} ({len(inst_out)} ok)", file=sys.stderr, flush=True)
                 lb_inst = pid[iid]
                 if res is None:
                     continue
@@ -402,6 +490,7 @@ def fetch_dataset(n_instances: int = 100, workers: int = 24) -> dict:
             f"sample resolved {sample_resolved}/{len(inst_out)} ({100*sample_resolved/max(len(inst_out),1):.1f}%) "
             f"vs full-500 {row['resolved']:.1f}%",
             file=sys.stderr,
+            flush=True,
         )
         models_out[spec["key"]] = {
             "label": spec["label"],
@@ -415,6 +504,10 @@ def fetch_dataset(n_instances: int = 100, workers: int = 24) -> dict:
             "instances": {k: inst_out[k] for k in sample_ids if k in inst_out},
         }
 
+    shared_ids = sorted(set.intersection(*(set(m["instances"].keys()) for m in models_out.values())))
+    for m in models_out.values():
+        m["instances"] = {iid: m["instances"][iid] for iid in shared_ids}
+    sample_ids = shared_ids
     payload = {
         "_meta": {
             "checked": dt.date.today().isoformat(),
@@ -424,13 +517,14 @@ def fetch_dataset(n_instances: int = 100, workers: int = 24) -> dict:
             "license": "MIT (SWE-bench / SWE-bench/swe-bench.github.io)",
             "n_common_verified": len(sorted_ids),
             "n_sample": len(sample_ids),
-            "sampling_method": "deterministic_even_stride_over_sorted_repo_instance_ids",
+            "sampling_method": "full_500_verified_shared" if len(sample_ids) >= 490 else "deterministic_even_stride_over_sorted_repo_instance_ids",
             "api_spend_usd": 0.0,
         },
         "sample_ids": sample_ids,
         "models": models_out,
     }
-    DATA_PATH.write_text(json.dumps(payload, separators=(",", ":")))
+    with gzip.open(DATA_PATH, "wt", encoding="utf-8", compresslevel=9) as f:
+        json.dump(payload, f, separators=(",", ":"))
     print(f"Wrote {DATA_PATH} ({DATA_PATH.stat().st_size / 1024:.1f} KB)", file=sys.stderr)
     return payload
 
@@ -562,7 +656,7 @@ def _pareto_frontier(rows: list[dict], x_key: str, y_key: str) -> list[str]:
     return frontier
 
 
-def analyze(dataset: dict) -> dict:
+def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
     """Compute per-model energy, CO2e, cost, Pareto frontiers, and 2-stage cascades."""
     pjm_g = float(tc.ANNUAL_INTENSITY["US-MIDA-PJM"]["intensity"])
     fi_g = float(tc.ANNUAL_INTENSITY["FI"]["intensity"])
@@ -758,6 +852,92 @@ def analyze(dataset: dict) -> dict:
         model_rows.append(row)
 
     open_rows = [r for r in model_rows if r["open_weight"]]
+
+    # Paired task-level bootstrap (n_boot resamples over the shared instance IDs) for
+    # resolve-rate 95% CIs, gCO2e/solved 95% CIs, probabilistic Pareto frontier membership,
+    # and exact paired McNemar tests against the top open-weight model (minimax-m2.5).
+    sample_ids = list(dataset["sample_ids"])
+    n_tot = len(sample_ids)
+    # Build per-model boolean resolved arrays for ALL 15 models and CO2 arrays for open models
+    res_arr: dict[str, list[int]] = {}
+    co2_arr: dict[str, list[float]] = {}
+    for spec in MODEL_SPECS:
+        k = spec["key"]
+        insts = dataset["models"][k]["instances"]
+        res_arr[k] = [1 if insts[iid]["resolved"] else 0 for iid in sample_ids]
+        if spec["open_weight"]:
+            co2_arr[k] = [per_instance_std[k][iid]["co2_pjm_g"] for iid in sample_ids]
+
+    ref_key = "minimax-m2.5"
+    for r in model_rows:
+        k = r["key"]
+        if k == ref_key:
+            r["mcnemar_vs_ref_p"] = 1.0
+        else:
+            n10 = sum(1 for a, b in zip(res_arr[ref_key], res_arr[k]) if a == 1 and b == 0)
+            n01 = sum(1 for a, b in zip(res_arr[ref_key], res_arr[k]) if a == 0 and b == 1)
+            r["mcnemar_vs_ref_p"] = round(_mcnemar_exact_p(n10, n01), 4)
+
+    open_keys = [r["key"] for r in open_rows]
+    boot_res: dict[str, list[float]] = {r["key"]: [] for r in model_rows}
+    boot_g_solv: dict[str, list[float]] = {k: [] for k in open_keys}
+    pf_counts: Counter[str] = Counter()
+    if n_boot > 0 and n_tot > 0:
+        rng = random.Random(boot_seed)
+        all_keys = [r["key"] for r in model_rows]
+        for _ in range(n_boot):
+            idxs = [rng.randrange(n_tot) for _ in range(n_tot)]
+            # Count frequency of each index (fast O(n) dot product)
+            counts = Counter(idxs)
+            open_pts: list[tuple[str, float, float]] = []
+            for k in all_keys:
+                ra = res_arr[k]
+                solv = sum(cnt * ra[i] for i, cnt in counts.items())
+                pct = 100.0 * solv / n_tot
+                boot_res[k].append(pct)
+                if k in co2_arr:
+                    ca = co2_arr[k]
+                    tot_g = sum(cnt * ca[i] for i, cnt in counts.items())
+                    gs = tot_g / solv if solv > 0 else float("inf")
+                    boot_g_solv[k].append(gs)
+                    open_pts.append((k, gs, pct))
+            # Determine non-dominated open models on this resample
+            for ka, xa, ya in open_pts:
+                dom = False
+                for kb, xb, yb in open_pts:
+                    if kb == ka:
+                        continue
+                    if xb <= xa and yb >= ya and (xb < xa or yb > ya):
+                        dom = True
+                        break
+                if not dom:
+                    pf_counts[ka] += 1
+
+    def _pctile(vals: list[float], q: float) -> float:
+        if not vals:
+            return 0.0
+        sv = sorted(vals)
+        pos = q * (len(sv) - 1)
+        lo_i = int(math.floor(pos))
+        hi_i = min(len(sv) - 1, lo_i + 1)
+        frac = pos - lo_i
+        return sv[lo_i] * (1.0 - frac) + sv[hi_i] * frac
+
+    for r in model_rows:
+        k = r["key"]
+        if boot_res[k]:
+            r["res_ci_lo"] = round(_pctile(boot_res[k], 0.025), 1)
+            r["res_ci_hi"] = round(_pctile(boot_res[k], 0.975), 1)
+        else:
+            r["res_ci_lo"] = r["res_ci_hi"] = r["resolved_sample_pct"]
+        if r["open_weight"]:
+            if boot_g_solv[k]:
+                r["pjm_boot_lo"] = round(_pctile(boot_g_solv[k], 0.025), 2)
+                r["pjm_boot_hi"] = round(_pctile(boot_g_solv[k], 0.975), 2)
+                r["pf_prob_pct"] = round(100.0 * pf_counts[k] / n_boot, 1)
+            else:
+                r["pjm_boot_lo"] = r["pjm_boot_hi"] = r["std_pjm_g_per_solved"]
+                r["pf_prob_pct"] = 0.0
 
     # Pareto frontiers (open-weight models on standardized H200 US-PJM, actual provider, and cost)
     pareto_std_task = _pareto_frontier(open_rows, "std_pjm_g_mid", "resolved_sample_pct")
@@ -1094,14 +1274,12 @@ def build_report(res: dict) -> str:
         f"multiplicatively with model choice:** running `{lowest_g_solved['short']}` on a clean European grid drops carbon "
         f"to **`{lowest_g_solved['std_fi_g_per_solved']:.2f} g/solved`**.",
         f"6. **Oracle 2-stage cascade upper bound (and verifier sensitivity):** Under an *oracle* hidden-test escalation gate "
-        f"(upper bound only), `{mm_glm_cascade['label']}` reaches **`{mm_glm_cascade['resolved_pct']:.0f}%`** "
-        f"(`{mm_glm_cascade['delta_res_vs_s2_pp']:+.0f} pp` vs GLM 5 alone) at `{mm_glm_cascade['g_per_solved']:.2f} g/solved` "
-        f"(`{mm_glm_cascade['delta_g_solved_vs_s2_pct']:+.1f}%` vs GLM 5), and `{best_cascade['label']}` reaches "
-        f"`{best_cascade['resolved_pct']:.0f}%` at `{best_cascade['g_per_solved']:.2f} g/solved`. However, under a realistic "
-        f"imperfect verifier (`TPR=0.80, FPR=0.20`, excluding verifier inference energy), `{mm_glm_cascade['label']}` drops to "
-        f"`{mm_glm_cascade['noisy_resolved_pct']:.1f}%` at `{mm_glm_cascade['noisy_g_per_solved']:.1f} g/solved` and "
-        f"`{best_cascade['label']}` drops to `{best_cascade['noisy_resolved_pct']:.1f}%` at `{best_cascade['noisy_g_per_solved']:.1f} g/solved` — "
-        f"matching `{mm25_row['short']}` alone (`{mm25_row['resolved_sample_pct']:.0f}%`) at ~2-2.6x its carbon. Deployable "
+        f"(upper bound only), `{best_cascade['label']}` reaches **`{best_cascade['resolved_pct']:.0f}%`** "
+        f"(`{best_cascade['delta_res_vs_s2_pp']:+.0f} pp` vs Stage 2 alone) at `{best_cascade['g_per_solved']:.2f} g/solved` "
+        f"(`{best_cascade['delta_g_solved_vs_s2_pct']:+.1f}%` vs Stage 2). However, under a realistic imperfect verifier "
+        f"(`TPR=0.80, FPR=0.20`, excluding verifier inference energy), `{best_cascade['label']}` drops to "
+        f"`{best_cascade['noisy_resolved_pct']:.1f}%` at `{best_cascade['noisy_g_per_solved']:.1f} g/solved` — roughly "
+        f"matching `{mm25_row['short']}` alone (`{mm25_row['resolved_sample_pct']:.1f}%`) at ~2x its carbon. Deployable "
         f"cascades therefore require a near-oracle verifier.",
         "",
         "## 1. Open-weight Performance vs. Carbon table (turn-by-turn replay)",
@@ -1111,7 +1289,7 @@ def build_report(res: dict) -> str:
         "and real prompt-cache hit rates are captured accurately. Closed models are excluded from CO2e estimation because "
         "their parameter counts and serving hardware are undisclosed.",
         "",
-        "| Model | Arch (Tot/Act) | Tier | Sample Res% (500-inst) | Mean Turns | Cache Hit% | Out+Reas (k tok) | Std H200 PJM g/task [lo–hi] | Std H200 PJM g/solved | Clean FI g/solved | Actual Prov. (g/kWh) | Actual g/solved | Pareto (g/solved) |",
+        "| Model | Arch (Tot/Act) | Tier | Res% [95% CI] | p vs M2.5 | Mean Turns | Cache Hit% | Out+Reas (k) | Std H200 PJM g/solved [boot CI] | Clean FI g/solved | Actual Prov. (g/kWh) | Actual g/solved | Pareto (boot%) |",
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: |",
     ]
 
@@ -1122,13 +1300,14 @@ def build_report(res: dict) -> str:
             else f"{r['total_b']:.0f}B/{r['active_b']:.0f}B MoE"
         )
         cache_str = f"{r['cache_rate_pct']:.1f}%" if r["has_cache_telemetry"] else "omitted*"
-        pf_mark = "**FRONTIER**" if r["key"] in pf_std_solved else "dominated"
+        pf_mark = f"**FRONTIER** ({r['pf_prob_pct']:.0f}%)" if r["key"] in pf_std_solved else f"dominated ({r['pf_prob_pct']:.0f}%)"
+        p_str = "ref" if r["key"] == "minimax-m2.5" else (f"<0.001" if r["mcnemar_vs_ref_p"] < 0.001 else f"{r['mcnemar_vs_ref_p']:.3f}")
         lines.append(
             f"| {r['label']} | {arch} | T{r['energy_tier']} | "
-            f"**{r['resolved_sample_pct']:.0f}%** ({r['resolved_500_pct']:.1f}%) | "
+            f"**{r['resolved_sample_pct']:.1f}%** [{r['res_ci_lo']:.1f}–{r['res_ci_hi']:.1f}] | {p_str} | "
             f"{r['mean_turns']:.1f} | {cache_str} | {r['mean_output_k']:.1f}k ({r['mean_reason_k']:.1f}k) | "
-            f"{r['std_pjm_g_mid']:.2f} [{r['std_pjm_g_lo']:.2f}–{r['std_pjm_g_hi']:.2f}] | "
-            f"**{r['std_pjm_g_per_solved']:.2f}** | {r['std_fi_g_per_solved']:.2f} | "
+            f"**{r['std_pjm_g_per_solved']:.2f}** [{r['pjm_boot_lo']:.1f}–{r['pjm_boot_hi']:.1f}] | "
+            f"{r['std_fi_g_per_solved']:.2f} | "
             f"{r['actual_provider']} ({r['actual_grid_mid_g_kwh']:.0f}) | {r['actual_g_per_solved']:.2f} | {pf_mark} |"
         )
 
@@ -1183,9 +1362,9 @@ def build_report(res: dict) -> str:
         f"- **Open-weight Carbon Pareto frontier (`gCO2e/task`, actual logged providers):** "
         f"`{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['actual_provider_per_task'])}`",
         "",
-        "## 3. Oracle 2-stage escalation upper bounds & noisy-verifier sensitivity (same 100 instances)",
+        f"## 3. Oracle 2-stage escalation upper bounds & noisy-verifier sensitivity (same {meta['n_sample']} instances)",
         "",
-        "Because every model was evaluated on the **exact same 100 SWE-bench Verified repositories**, we can compute the "
+        f"Because every model was evaluated on the **exact same {meta['n_sample']} SWE-bench Verified repositories**, we can compute the "
         "**oracle upper bound** of 2-stage escalation (escalating on SWE-bench's hidden `FAIL_TO_PASS` `resolved` flag, which "
         "a real agent does not observe) alongside an **imperfect-verifier sensitivity check** (`TPR = 0.80` accepting passing "
         "patches, `FPR = 0.20` falsely accepting failing patches, before charging verifier inference energy). Values use standardized H200 US-PJM.",
@@ -1207,18 +1386,17 @@ def build_report(res: dict) -> str:
         "## 4. Methodological notes & caveats",
         "",
         "- **Zero API spend, 100% public data:** All trajectories come from the MIT-licensed `SWE-bench/swe-bench.github.io` "
-        "leaderboard and public `s3://swe-bench-submissions/bash-only/` bucket. The compact turn-level dataset is cached in "
-        "[swebench_pareto_sample.json](../data/swebench_pareto_sample.json) so this report reproduces offline.",
+        "leaderboard and public `s3://swe-bench-submissions/bash-only/` bucket. The compact gzipped turn-level dataset is cached in "
+        "[swebench_pareto_sample.json.gz](../data/swebench_pareto_sample.json.gz) so this report reproduces offline.",
         "- **SWE-bench Verified contamination & test-suite caveats:** OpenAI discontinued reporting SWE-bench Verified in Feb 2026 "
         "after auditing specification/test flaws and training contamination, and UTBoost documented false passes concentrated in "
-        "`django` and `sympy` (which make up 61 of our 100 sampled IDs). Memorised fixes use fewer turns and tokens, which can "
-        "bias contaminated models favourably on both axes.",
-        "- **Sample size & single-run variance:** Compare `Sample Res%` against `(500-inst)` in Table 1; with `N = 100` shared "
-        "instances and one run per model, binomial standard error is `~4-5 pp` (paired differences among top models are not "
-        "statistically significant at `N = 100`), and agent run-to-run token variance is unmeasured. Only API inference energy is "
-        "counted (container sandbox CPU, tool-wait idle time, and verifier energy are excluded).",
-        "- **Harness & cache-telemetry confounds:** `MiniMax M2` (`0%` cache) ran on `mini-SWE-agent v1.17.0` while `MiniMax M2.5` "
-        "(`94.8%` cache) ran on `v2.0.0`, and three runs omitted `cached_tokens` altogether.",
+        "`django` and `sympy`. Memorised fixes use fewer turns and tokens, which can bias contaminated models favourably on both axes.",
+        f"- **Paired bootstrap CIs & single-run variance:** Table 1 reports 95% paired task-bootstrap CIs (`2,000` resamples over "
+        f"`N = {meta['n_sample']}` shared tasks), probabilistic Pareto frontier membership (`boot%`), and exact two-sided McNemar "
+        "p-values vs `MiniMax M2.5`. Each model has only one evaluation run, so agent run-to-run token variance is unmeasured. Only "
+        "API inference energy is counted (container sandbox CPU, tool-wait idle time, and verifier energy are excluded).",
+        f"- **Harness & cache-telemetry confounds:** `MiniMax M2` (`{mm2_row['cache_rate_pct']:.1f}%` cache) ran on `mini-SWE-agent v1.17.0` "
+        f"while `MiniMax M2.5` (`{mm25_row['cache_rate_pct']:.1f}%` cache) ran on `v2.0.0`, and three runs omitted `cached_tokens` altogether.",
         "- **DeepSeek V3.2 sparse attention caveat:** DeepSeek V3.2 shares V3/R1's `671B/37B` parameter count but adds "
         "DeepSeek Sparse Attention (DSA), which reduces long-context attention FLOPs below the standard V3/R1 `L_star` "
         "curve used here; its true long-context prefill energy may be somewhat lower than reported.",
@@ -1235,16 +1413,16 @@ def build_report(res: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="SWE-bench Verified Performance vs CO2e Pareto study ($0).")
-    ap.add_argument("--fetch", action="store_true", help="Fetch 100-instance SWE-bench trajectories from public S3.")
-    ap.add_argument("--n-instances", type=int, default=100, help="Number of shared Verified instances to sample.")
-    ap.add_argument("--workers", type=int, default=24, help="Parallel S3 download workers.")
+    ap.add_argument("--fetch", action="store_true", help="Fetch SWE-bench trajectories from public S3.")
+    ap.add_argument("--n-instances", type=int, default=500, help="Number of shared Verified instances to fetch (default: all 500).")
+    ap.add_argument("--workers", type=int, default=32, help="Parallel S3 download workers.")
     ap.add_argument("--write-report", action="store_true", help="Write Markdown report and SVG chart.")
     args = ap.parse_args(argv)
 
-    if args.fetch or not DATA_PATH.exists():
+    if args.fetch or not (DATA_PATH.exists() or LEGACY_DATA_PATH.exists()):
         dataset = fetch_dataset(n_instances=args.n_instances, workers=args.workers)
     else:
-        dataset = json.loads(DATA_PATH.read_text())
+        dataset = load_dataset()
 
     res = analyze(dataset)
 

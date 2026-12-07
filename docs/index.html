@@ -214,7 +214,7 @@ footer{font-size:13px;color:var(--mute)}
  <div class="wrap">
   <div class="phead">
    <div>
-    <div class="kicker">SWE-bench Verified · N = 100 shared tasks · $0 public replay</div>
+    <div class="kicker">SWE-bench Verified · N = 500 (full benchmark) · $0 public replay</div>
     <h2>Performance vs. carbon Pareto frontier</h2>
     <p class="small mute">Resolve rate vs. operational CO2e per solved task across 10 open-weight models, replayed turn-by-turn from public <code>mini-SWE-agent</code> logs (lifecycle grid basis). Switch to Cost to see how price diverges from emissions, or toggle oracle 2-stage upper bounds.</p>
    </div>
@@ -274,9 +274,9 @@ footer{font-size:13px;color:var(--mute)}
     <tbody>
      <tr><td>Tier 1</td><td>Measured single-GPU InferenceX median on target GPU</td><td>DeepSeek-R1/V3, Kimi-K2.5, Qwen3.5, GLM-5, gpt-oss-120b, MiniMax-M2.5</td></tr>
      <tr><td>Tier 2</td><td>Nearest measured GPU median scaled by GPU ratio</td><td>Measured models running on another GPU family (e.g. H800, GB200)</td></tr>
-     <tr><td>Tier 3</td><td>Routing-aware MoE transfer from InferenceX anchor</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
-     <tr><td>Tier 4</td><td>ML.ENERGY-fitted two-term decode + FLOP prefill × GPU mult</td><td>Dense models ≥7B (Llama 3.1/3.3, Qwen3, Gemma 3, Mistral)</td></tr>
-     <tr><td>Tier 5</td><td>EcoLogits / widened H100 proxy (<code>0.5–2.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova) and &lt;7B models</td></tr>
+     <tr><td>Tier 3</td><td>Routing-aware MoE physics (HF config, jointly calibrated)</td><td>Unmeasured MoEs (Llama 4 Maverick, Qwen3-235B)</td></tr>
+     <tr><td>Tier 4</td><td>ML.ENERGY-fitted two-term decode + excess FLOP prefill × GPU mult</td><td>Dense models ≥7B (Llama 3.1/3.3, Qwen3, Gemma 3, Mistral)</td></tr>
+     <tr><td>Tier 5</td><td>EcoLogits / unmeasured asymmetric H100 proxy (<code>0.5–5.0×</code>)</td><td>Non-GPU accelerators (Groq, Cerebras, SambaNova) and &lt;7B models</td></tr>
     </tbody>
    </table>
   </div>
@@ -411,8 +411,8 @@ python3 token_carbon.py "Explain PUE" \
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const A=1.17e-6,BE=-1.12e-2,G=4.05e-5,LIFE=3*365*24*3600;
-const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,KAPPA_MOE=3.9;
-const D_B_BAND=[16,256],D_FIT=[0.75,1.00,1.35],FP4_PEN=[1.30,1.60,1.90];
+const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,ML_FOLD_IN=0.75,KAPPA_MOE=3.0;
+const D_B_BAND=[16,256],D_FIT=[0.75,1.00,1.35],KAPPA_BAND=[0.70,1.00,1.45],FP4_PEN=[1.00,1.00,1.00];
 const QBYTES={4:0.53,6:0.75,8:1.0,16:2.0,32:4.0};
 const PRE_WH_B=7.9e-7,MFU=[0.65,0.50,0.35],CREAD=[0.02,0.05,0.10];
 const IDLE=[1.00,1.11,1.25],IT_RATIO=[1.30,1.40,1.50];
@@ -461,7 +461,7 @@ const IX_SHOW=[
  ["qwen/qwen3.5-397b-a17b","b200",8],["minimax/minimax-m2.5","h100",8]
 ];
 const P=d=>d.flatMap(z=>z[0]=="@"?GR[z.slice(1)]:[z]);
-const BTM_XAI={zones:new Set(["US-TEN-TVA","US-MIDW-MISO"]),f:[0.30,1.00],efDir:[450,500,600],efLife:[490,560,700]};
+const BTM_XAI={zones:new Set(["US-TEN-TVA"]),f:[0.10,0.60],efDir:[450,500,600],efLife:[490,560,700]};
 const BTM_OAI={zones:new Set(["US-TEX-ERCO"]),f:[0.00,0.50],efDir:[450,500,600],efLife:[490,560,700]};
 // [name, tag, conf, pubPue, pueClass, zones, hwLargeMoe, hwDense, chip, btm]
 const PROV=[
@@ -479,7 +479,7 @@ const PROV=[
  ["Together · us","together/us","inferred",null,"neocloud_colo",["@US"],{b200:1},{h200:1}],
  ["OpenAI (US + ERCOT BTM)","openai","inferred",null,"ai_factory",["azure:eastus","azure:eastus2","US-TEX-ERCO"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_OAI],
  ["Groq","groq","official",null,"neocloud_colo",["US-NW-AVA","US-MIDW-MISO","US-TEX-ERCO","CA-BC","CA-QC","CA-AB","FI","GB","AU-NSW","SA"],{h100:1},{h100:1},"Groq LPU"],
- ["xAI (BTM gas)","xai","reported",null,"ai_factory",["US-TEN-TVA","US-MIDW-MISO"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_XAI],
+ ["xAI (TVA + BTM gas)","xai","reported",null,"ai_factory",["US-TEN-TVA"],{h200:.5,b200:.5},{h100:.8,b200:.2},null,BTM_XAI],
  ["Alibaba (SG)","alibaba","official",null,"chinese_hyperscale",["SG"],{h100:.5,h200:.5},{h100:1}],
  ["DeepSeek (H800)","deepseek","official",null,"chinese_hyperscale",["CN"],{h800:1},{h800:1}],
  ["Chutes","chutes","unknown",null,null,["@GLOBAL"],{h200:.5,b200:.15,h100:.35},{h200:.5,b200:.15,h100:.35}]
@@ -522,17 +522,17 @@ function moeDecJRaw(tot,act,r,qb=null,b=64,mode="skewed"){
 function hwMult(g,isMoe,qb=16){
  const sp=HW[g];if(!sp)return[1,1,1];
  const a=isMoe?sp.moe:sp.dense;
- if(qb<=4&&!sp.fp4)return[a[0]*FP4_PEN[0],a[1]*FP4_PEN[1],a[2]*FP4_PEN[2]];
  return[a[0],a[1],a[2]];
 }
 function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode="skewed"){
  const g=gpusFor(m[2],qBits),isDen=m[3]>=0.99*m[2],rt=m[8];
  const cmP=u>0?1+(2*c+u)/m[6]:1,cmRaw=1+(c+u+0.5*out)/m[7];
+ const useMlDen=isDen&&m[2]>=D_MIN_B&&!useEco,useRtMoe=!isDen&&!!rt&&!useEco;
  let dec,cmD;
- if(isDen&&m[2]>=D_MIN_B&&!useEco){
+ if(useMlDen){
   cmD=Math.max(0.85,cmRaw/(1+ML_REF_CTX/m[7]));
   dec=(out*denseDecJ(m[2],qBits,b)/3600)*cmD;
- }else if(!isDen&&rt&&!useEco){
+ }else if(useRtMoe){
   cmD=Math.max(0.85,cmRaw/(1+ML_REF_CTX/m[7]));
   dec=(out*KAPPA_MOE*moeDecJRaw(m[2],m[3],rt,qBits,b,rMode)/3600)*cmD;
  }else{
@@ -540,9 +540,19 @@ function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode
   dec=g*out*fE(m[3],b)*cmD;
  }
  const ps=qBits>=16?1:0.5,elin=PRE_WH_B*m[3]*ps*(0.50/mfu);
- const pre=elin*u*cmP+elin*cr*c;
- const rest=gen/3600*1200*(g/8)/b;
- return{g,dec,pre,gpu:dec+pre,rest,server:dec+pre+rest,cmP,cmD,emb:gen/(b*LIFE)*((g/8)*5700+g*273)*1e6};
+ let preComp;
+ if(useMlDen){
+  const uFold=Math.min(u,ML_FOLD_IN*out);
+  const qTok=(m[6]>0&&u>0)?(((c+u)**2-c**2)/m[6]):0;
+  preComp=elin*(Math.max(0,u-uFold)+qTok);
+ }else{
+  preComp=elin*u*cmP;
+ }
+ const pre=preComp+elin*cr*c;
+ const gpu=dec+pre;
+ const server=(useMlDen||useRtMoe)?(gpu*IT_RATIO[1]):(gpu+gen/3600*1200*(g/8)/b);
+ const rest=server-gpu;
+ return{g,dec,pre,gpu,rest,server,cmP,cmD,emb:gen/(b*LIFE)*((g/8)*5700+g*273)*1e6};
 }
 function combineLogRss(mid,factors){
  if(mid<=0)return[0,0];
@@ -588,7 +598,7 @@ function hwWeights(m,p,hwSel){
  return{w,cls:ks.length===1?ks[0]:"mix:"+ks.sort().join("+"),src:"provider_default",nonGpu:false};
 }
 function multBand(hw,isMoe,qb=16){
- if(hw.nonGpu)return[0.5,1.0,2.0];
+ if(hw.nonGpu)return[0.5,1.0,5.0];
  let lo=0,md=0,hi=0;
  for(const[g,wt]of Object.entries(hw.w)){const a=hwMult(g,isMoe,qb);lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
@@ -607,7 +617,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
  const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
  const ks=Object.keys(hw.w),targetFp4=ks.length?ks.every(g=>HW[g]&&HW[g].fp4):null;
- let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
+ let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,useParam=false,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
  const rss=[];
  if(rows&&!hw.nonGpu){
   const hits={};
@@ -644,43 +654,43 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
   }
  }
  if(tier>=4&&!hw.nonGpu&&isMoe){
-  const ancs=[];const firstGpu=ks[0];
-  for(const am of MODELS){
-   const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
-   const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
-   if(ar&&HW[ar[0]]){
-    const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
-    ancs.push([dist,am,ar]);
+  if(useRtMoe){
+   tier=3;useParam=true;
+  }else{
+   const ancs=[];const firstGpu=ks[0];
+   for(const am of MODELS){
+    const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
+    const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
+    if(ar&&HW[ar[0]]){
+     const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
+     ancs.push([dist,am,ar]);
+    }
    }
-  }
-  if(ancs.length){
-   ancs.sort((a,b)=>a[0]-b[0]);
-   const[,am,ar]=ancs[0];
-   tier=3;ixHit=ar;
-   let pScale;
-   if(m[8]&&am[8]){
-    const jT=moeDecJRaw(m[2],m[3],m[8],m[4],64,"skewed"),jA=moeDecJRaw(am[2],am[3],am[8],ar[1],64,"skewed");
-    pScale=jT/Math.max(jA,1e-9);
-    const jTu=moeDecJRaw(m[2],m[3],m[8],m[4],64,"uniform");
-    if(jTu>jT)rss.push([1,1,jTu/jT]);
-   }else pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
-   const sm=hwMult(ar[0],true,ar[1]);
-   const sM=pScale*(mb[1]/sm[1]);
-   const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
-   const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,ar[1]);
-   const tr=eR.server>0?eA.server/eR.server:out/oR;
-   const[j25,j50,j75,bl]=rowItJ(ar);
-   lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
-   rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
-   if(bl.includes("gpu"))rss.push(IT_RATIO);
+   if(ancs.length){
+    ancs.sort((a,b)=>a[0]-b[0]);
+    const[,am,ar]=ancs[0];
+    tier=3;ixHit=ar;
+    const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
+    const sm=hwMult(ar[0],true,ar[1]);
+    const sM=pScale*(mb[1]/sm[1]);
+    const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
+    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,ar[1]);
+    const tr=eR.server>0?eA.server/eR.server:out/oR;
+    const[j25,j50,j75,bl]=rowItJ(ar);
+    lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
+    rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
+    if(bl.includes("gpu"))rss.push(IT_RATIO);
+   }
   }
  }
  let itLo,itMid,itHi;
- if(tier>=4){
+ if(tier>=4||useParam){
   itMid=pMid.server*mb[1]*IDLE[1];
   const pHi=Math.max(pB8.server,p16?p16.server:0);
   rss.push([pLo.server,pMid.server,pHi]);
   if(useTwoDen)rss.push(D_FIT);
+  if(useRtMoe)rss.push(KAPPA_BAND);
+  if(useTwoDen||useRtMoe)rss.push(IT_RATIO);
   if(pUni&&pMid.server>0&&pUni.server>pMid.server)rss.push([1,1,pUni.server/pMid.server]);
   rss.push(mb,IDLE);
   [itLo,itHi]=combineLogRss(itMid,rss);
@@ -763,7 +773,7 @@ function render(){
  });
  const L=v=>Math.log10(v),lo=L(.15),hi=L(25),X=v=>Math.max(0,Math.min(100,((L(v)-lo)/(hi-lo)*100))).toFixed(1);
  $("ix").innerHTML=xs.map(x=>`<div class="row"><span class="n">${esc(x.m[0])} · ${x.gpu.toUpperCase()}<small>${x.qb}b · ${x.bl==="it_modeled"?"IT measured":"GPU × 1.40"}</small></span><span class="track"><span class="ln" style="left:${X(x.p25)}%;width:${Math.max(.5,X(x.p75)-X(x.p25))}%"></span><span class="lo" style="left:${X(x.p25)}%"></span><span class="hi" style="left:${X(x.p75)}%"></span><span class="m" style="left:${X(x.p50)}%"></span><span class="e" style="left:${X(x.estJ)}%" title="Tier-4 routing-aware: ${sig(x.estJ,2)} J vs measured p50 ${sig(x.p50,2)} J"></span></span><span class="val">${sig(x.p50,2)} J</span></div>`).join("");
- $("ixp").textContent="With routing-aware expert coverage and the FP4-on-Hopper penalty, the Tier-4 MoE formula tracks all 6 measured families across 8k/1k p50 (including gpt-oss-120b and GLM-5, overall log-SD 0.38). Measured models still use Tier-1/2 p50 rows directly.";}
+ $("ixp").textContent="With jointly calibrated routing-aware expert coverage (kappa = 3.0) and unified IT/GPU host overhead (1.40x), the parametric MoE formula tracks both InferenceX single-node sweeps (log-SD 0.39) and unseen ML.ENERGY B=64 MoEs (1.21x geom mean, 10/10 band coverage). Measured models still use Tier-1/2 p50 rows directly.";}
 $("units").innerHTML=CONF.flatMap(([k,n,c])=>Array(n).fill(`<i style="background:${c}" title="${k}"></i>`)).join("");
 $("unitleg").innerHTML=CONF.map(([k,n,c])=>`<span><i style="background:${c}"></i>${k} ${n}</span>`).join("");
 function zones(){const cand=new Set(PROV[S.p].zones),X=v=>Math.min(100,v/720*100);
@@ -786,27 +796,27 @@ sync();
 
 // --- Interactive SWE-bench Verified Pareto Frontier ($0 public replay) ---
 const PARETO_MODELS=[
- {k:"minimax-m2.5",lbl:"MiniMax M2.5 (high)",s:"MiniMax M2.5",ow:true,res:73,res500:75.8,turns:62.4,cache:94.8,hasC:true,outK:11.9,reasK:4.2,cost:0.0787,costS:0.1078,totB:230,actB:10,tier:1,pjm:13.20,pjmLo:8.59,pjmHi:23.28,pjmInf:13.20,fi:1.83,act:8.04,actProv:"Novita",actG:415,calcIdx:13,note:"Sparse 10B-active MoE with 94.8% cache hit rate and tight 11.9k output budget. Lowest gCO2e/solved across open-weight models in this N=100 replay (single run; SWE-bench Verified caveat applies)."},
- {k:"deepseek-v3.2",lbl:"DeepSeek V3.2 (high)",s:"DeepSeek V3.2",ow:true,res:67,res500:70.0,turns:87.7,cache:67.7,hasC:true,outK:26.9,reasK:15.5,cost:0.4353,costS:0.6497,totB:671,actB:37,tier:1,pjm:100.61,pjmLo:71.13,pjmHi:147.89,pjmInf:100.61,fi:13.94,act:60.70,actProv:"AtlasCloud",actG:257,note:"Strong accuracy (70.0% full-500), but 87.7 turns, lower cache reuse (67.7%), and 15.5k reasoning tokens on 671B/37B drive 7.6× more CO2e/solved than MiniMax M2.5."},
- {k:"glm-5",lbl:"GLM 5 (high)",s:"GLM 5",ow:true,res:65,res500:72.8,turns:84.1,cache:86.5,hasC:true,outK:15.0,reasK:4.7,cost:0.6526,costS:1.0039,totB:744,actB:40,tier:2,pjm:39.95,pjmLo:28.81,pjmHi:78.13,pjmInf:39.95,fi:5.54,act:58.39,actProv:"Novita",actG:415,calcIdx:12,note:"High full-500 score (72.8% vs 65% on this 100-task slice), 40B active parameters and 84.1 turns per task."},
- {k:"kimi-k2.5",lbl:"Kimi K2.5 (high)",s:"Kimi K2.5",ow:true,res:65,res500:70.8,turns:53.2,cache:90.6,hasC:true,outK:10.7,reasK:4.2,cost:0.1684,costS:0.2591,totB:1000,actB:32,tier:2,pjm:34.40,pjmLo:21.77,pjmHi:69.11,pjmInf:34.40,fi:4.77,act:29.74,actProv:"Moonshot AI",actG:497,calcIdx:11,note:"Native 4-bit 1T/32B MoE with concise 10.7k outputs and 90.6% cache hits. Lowest carbon among 30B+ active open models."},
- {k:"minimax-m2",lbl:"MiniMax M2",s:"MiniMax M2",ow:true,res:61,res500:61.0,turns:70.3,cache:0.0,hasC:true,outK:36.6,reasK:26.7,cost:0.3776,costS:0.6191,totB:230,actB:10,tier:1,pjm:79.13,pjmLo:52.04,pjmHi:139.70,pjmInf:79.13,fi:10.96,act:48.66,actProv:"Novita",actG:415,note:"Same 230B/10B architecture as MiniMax M2.5, yet emits 6× more carbon per solved task due to 0% cache hits and 3× longer reasoning traces (note: coincides with mini-SWE-agent v1.17 -> v2.0 harness change)."},
- {k:"kimi-k2-thinking",lbl:"Kimi K2 Thinking",s:"Kimi K2 Think",ow:true,res:58,res500:63.4,turns:48.5,cache:0.0,hasC:false,outK:15.9,reasK:0.0,cost:0.4953,costS:0.8539,totB:1000,actB:32,tier:2,pjm:67.33,pjmLo:42.60,pjmHi:135.24,pjmInf:48.41,fi:9.33,act:58.20,actProv:"Moonshot AI",actG:497,note:"Same 1T/32B architecture as Kimi K2.5; API omitted cached_tokens telemetry. Drops from 67.3 g to 48.4 g/solved when multi-turn prefix caching is inferred."},
- {k:"deepseek-v3.2-reasoner",lbl:"DeepSeek V3.2 Reasoner",s:"DS-V3.2 Reas.",ow:true,res:58,res500:60.0,turns:49.0,cache:96.5,hasC:true,outK:56.0,reasK:46.2,cost:0.0304,costS:0.0524,totB:671,actB:37,tier:1,pjm:148.46,pjmLo:104.96,pjmHi:218.24,pjmInf:148.46,fi:20.57,act:303.30,actProv:"DeepSeek",actG:525,calcIdx:10,trap:true,note:"Cheapest option in the entire 15-model suite ($0.052/solved, on the Cost Pareto frontier), yet emits 11.2× more CO2e than MiniMax M2.5 on H200 (38× on actual CN H800 host) due to 46.2k reasoning tokens."},
- {k:"devstral-small-2512",lbl:"Devstral Small 2 (24B)",s:"Devstral 24B",ow:true,res:58,res500:56.4,turns:82.0,cache:0.0,hasC:false,outK:14.9,reasK:0.0,cost:0.2079,costS:0.3584,cProxy:true,totB:24,actB:24,tier:4,pjm:35.25,pjmLo:23.22,pjmHi:60.35,pjmInf:3.80,fi:4.88,act:26.64,actProv:"Mistral",actG:257,calcIdx:2,note:"24B dense Apache-2.0 coding model. Mistral API omitted cached_tokens telemetry; toggle 'Infer omitted cache' to see it drop from 35.3 g to 3.8 g/solved onto the Pareto frontier."},
- {k:"glm-4.6",lbl:"GLM 4.6 (T=1)",s:"GLM 4.6",ow:true,res:52,res500:55.4,turns:43.4,cache:77.1,hasC:true,outK:8.3,reasK:0.0,cost:0.1078,costS:0.2073,totB:355,actB:32,tier:3,pjm:27.41,pjmLo:15.56,pjmHi:59.86,pjmInf:27.41,fi:3.80,act:27.89,actProv:"Z.AI",actG:497,note:"Compact 43.4-turn traces with only 8.3k output tokens, keeping energy moderate (27.4 g/solved) despite 32B active parameters."},
- {k:"devstral-2512",lbl:"Devstral 2 (123B)",s:"Devstral 123B",ow:true,res:52,res500:53.8,turns:84.5,cache:0.0,hasC:false,outK:16.8,reasK:0.0,cost:0.7867,costS:1.5130,cProxy:true,totB:123,actB:123,tier:4,pjm:200.86,pjmLo:131.50,pjmHi:362.18,pjmInf:49.57,fi:27.83,act:151.81,actProv:"Mistral",actG:257,note:"123B dense weights over 84.5 turns make uncached prefill expensive (200.9 g/solved; 49.6 g/solved with inferred prefix caching)."},
- {k:"claude-4.5-opus",lbl:"Claude 4.5 Opus (high)",s:"Claude 4.5 Opus",ow:false,res:73,res500:76.8,turns:33.4,cache:94.8,hasC:true,outK:10.3,reasK:2.6,cost:0.7778,costS:1.0655,note:"Closed frontier anchor. Highest full-500 resolve rate (76.8%) in just 33.4 turns, at $1.07/solved. CO2e is withheld because parameter count and serving hardware are undisclosed."},
- {k:"gemini-3-flash",lbl:"Gemini 3 Flash (high)",s:"Gemini 3 Flash",ow:false,res:73,res500:75.8,turns:55.1,cache:73.3,hasC:true,outK:21.3,reasK:15.9,cost:0.3499,costS:0.4793,note:"Closed frontier anchor tying MiniMax M2.5 at 75.8% full-500 ($0.48/solved) with 15.9k reasoning tokens. CO2e withheld due to undisclosed architecture."},
- {k:"gpt-5.2",lbl:"GPT 5.2 (high)",s:"GPT 5.2",ow:false,res:73,res500:72.8,turns:35.3,cache:82.8,hasC:true,outK:13.6,reasK:9.8,cost:0.4696,costS:0.6433,note:"Closed frontier anchor resolving 73% in 35.3 turns ($0.64/solved). CO2e withheld due to undisclosed architecture and hardware."},
- {k:"claude-4.5-sonnet",lbl:"Claude 4.5 Sonnet (high)",s:"Claude 4.5 Sonnet",ow:false,res:66,res500:71.4,turns:48.8,cache:96.5,hasC:true,outK:15.7,reasK:3.3,cost:0.6970,costS:1.0561,note:"Closed frontier anchor with 96.5% prompt-cache hit rate ($1.06/solved). CO2e withheld due to undisclosed architecture."},
- {k:"gpt-5-mini",lbl:"GPT 5 mini",s:"GPT 5 mini",ow:false,res:58,res500:56.2,turns:19.5,cache:44.9,hasC:true,outK:4.1,reasK:1.7,cost:0.0470,costS:0.0810,note:"Fastest closed model (19.5 turns, 4.1k output tokens, $0.081/solved). CO2e withheld due to undisclosed architecture."}
+ {k:"minimax-m2.5",lbl:"MiniMax M2.5 (high)",s:"MiniMax M2.5",ow:true,res:75.8,ciLo:72.0,ciHi:79.4,pfP:100,res500:75.8,turns:60.4,cache:94.7,hasC:true,outK:11.6,reasK:4.2,cost:0.0734,costS:0.0969,totB:230,actB:10,tier:1,pjm:13.05,pjmLo:8.47,pjmHi:23.01,pjmInf:13.05,fi:1.81,act:10.50,actProv:"Minimax",actG:415,calcIdx:13,note:"Sparse 10B-active MoE with 94.7% cache hit rate and tight 11.6k output budget. Sits on the open-weight Carbon Pareto frontier in 100% of 2,000 paired bootstrap resamples across all N=500 Verified tasks (SWE-bench Verified caveat applies)."},
+ {k:"glm-5",lbl:"GLM 5 (high)",s:"GLM 5",ow:true,res:72.8,ciLo:68.8,ciHi:76.6,pfP:3,res500:72.8,turns:76.0,cache:87.6,hasC:true,outK:13.9,reasK:4.7,cost:0.5349,costS:0.7353,totB:744,actB:40,tier:2,pjm:35.58,pjmLo:25.60,pjmHi:69.57,pjmInf:35.58,fi:4.93,act:51.83,actProv:"Novita",actG:415,calcIdx:12,note:"Second-highest open resolve rate (72.8%, McNemar p=0.086 vs MiniMax M2.5; 3% bootstrap frontier probability) with 40B active parameters and 76.0 turns per task."},
+ {k:"kimi-k2.5",lbl:"Kimi K2.5 (high)",s:"Kimi K2.5",ow:true,res:70.8,ciLo:66.8,ciHi:74.8,pfP:0,res500:70.8,turns:49.4,cache:90.7,hasC:true,outK:9.4,reasK:3.6,cost:0.1468,costS:0.2075,totB:1000,actB:32,tier:2,pjm:18.40,pjmLo:12.43,pjmHi:33.40,pjmInf:18.40,fi:2.55,act:18.73,actProv:"Moonshot AI",actG:497,calcIdx:11,note:"Native 4-bit 1T/32B MoE with concise 9.4k outputs and 90.7% cache hits. Lowest carbon among 30B+ active open models (18.40 g/solved, 2.55 g/solved on Finland grid)."},
+ {k:"deepseek-v3.2",lbl:"DeepSeek V3.2 (high)",s:"DeepSeek V3.2",ow:true,res:70.0,ciLo:65.8,ciHi:73.8,pfP:0,res500:70.0,turns:87.4,cache:67.8,hasC:true,outK:26.9,reasK:15.9,cost:0.4483,costS:0.6410,totB:671,actB:37,tier:1,pjm:118.58,pjmLo:83.84,pjmHi:174.31,pjmInf:118.58,fi:16.43,act:71.61,actProv:"AtlasCloud",actG:277,note:"Strong accuracy (70.0%, McNemar p<0.001 vs MiniMax M2.5), but 87.4 turns, lower cache reuse (67.8%), and 15.9k reasoning tokens on 671B/37B drive 9.1× more CO2e/solved than MiniMax M2.5."},
+ {k:"kimi-k2-thinking",lbl:"Kimi K2 Thinking",s:"Kimi K2 Think",ow:true,res:63.4,ciLo:59.0,ciHi:67.6,pfP:0,res500:63.4,turns:46.8,cache:0.0,hasC:false,outK:14.9,reasK:0.0,cost:0.4390,costS:0.6932,totB:1000,actB:32,tier:2,pjm:38.66,pjmLo:26.10,pjmHi:70.18,pjmInf:25.79,fi:5.36,act:39.35,actProv:"Moonshot AI",actG:497,note:"Same 1T/32B architecture as Kimi K2.5; API omitted cached_tokens telemetry. Drops from 38.7 g to 25.8 g/solved when multi-turn prefix caching is inferred."},
+ {k:"minimax-m2",lbl:"MiniMax M2",s:"MiniMax M2",ow:true,res:61.0,ciLo:56.6,ciHi:65.4,pfP:0,res500:61.0,turns:74.1,cache:0.0,hasC:true,outK:37.1,reasK:26.7,cost:0.4289,costS:0.7040,totB:230,actB:10,tier:1,pjm:92.84,pjmLo:61.08,pjmHi:163.92,pjmInf:92.84,fi:12.86,act:57.11,actProv:"Novita",actG:415,note:"Same 230B/10B architecture as MiniMax M2.5, yet emits 7.1× more carbon per solved task due to 0% cache hits and 3× longer reasoning traces (note: coincides with mini-SWE-agent v1.17 -> v2.0 harness change)."},
+ {k:"deepseek-v3.2-reasoner",lbl:"DeepSeek V3.2 Reasoner",s:"DS-V3.2 Reas.",ow:true,res:60.0,ciLo:55.8,ciHi:64.0,pfP:0,res500:60.0,turns:46.4,cache:96.5,hasC:true,outK:52.1,reasK:43.4,cost:0.0281,costS:0.0469,totB:671,actB:37,tier:1,pjm:136.85,pjmLo:96.75,pjmHi:201.17,pjmInf:136.85,fi:18.96,act:281.31,actProv:"DeepSeek",actG:525,calcIdx:10,trap:true,note:"Cheapest option in the entire 15-model suite ($0.047/solved, on the Cost Pareto frontier), yet emits 10.5× more CO2e than MiniMax M2.5 on H200 (27× on actual CN H800 host) due to 43.4k reasoning tokens."},
+ {k:"devstral-small-2512",lbl:"Devstral Small 2 (24B)",s:"Devstral 24B",ow:true,res:56.4,ciLo:52.0,ciHi:60.8,pfP:0,res500:56.4,turns:86.9,cache:0.0,hasC:false,outK:16.2,reasK:0.0,cost:0.2383,costS:0.4232,cProxy:true,totB:24,actB:24,tier:4,pjm:63.71,pjmLo:42.01,pjmHi:107.15,pjmInf:5.84,fi:8.83,act:48.15,actProv:"Mistral",actG:277,calcIdx:2,note:"24B dense Apache-2.0 coding model. Mistral API omitted cached_tokens telemetry; toggle 'Infer omitted cache' to see it drop from 63.7 g to 5.84 g/solved onto the Pareto frontier."},
+ {k:"glm-4.6",lbl:"GLM 4.6 (T=1)",s:"GLM 4.6",ow:true,res:55.4,ciLo:51.0,ciHi:59.8,pfP:0,res500:55.4,turns:49.3,cache:83.5,hasC:true,outK:8.7,reasK:0.0,cost:0.0968,costS:0.1743,totB:355,actB:32,tier:3,pjm:28.48,pjmLo:13.09,pjmHi:70.17,pjmInf:28.48,fi:3.95,act:28.99,actProv:"Z.AI",actG:497,note:"Compact 49.3-turn traces with only 8.7k output tokens, keeping energy moderate (28.5 g/solved) despite 32B active parameters."},
+ {k:"devstral-2512",lbl:"Devstral 2 (123B)",s:"Devstral 123B",ow:true,res:53.8,ciLo:49.6,ciHi:58.2,pfP:0,res500:53.8,turns:75.1,cache:0.0,hasC:false,outK:16.1,reasK:0.0,cost:0.6771,costS:1.2607,cProxy:true,totB:123,actB:123,tier:4,pjm:237.39,pjmLo:155.74,pjmHi:421.00,pjmInf:58.49,fi:32.89,act:179.42,actProv:"Mistral",actG:277,note:"123B dense weights over 75.1 turns make uncached prefill expensive (237.4 g/solved; 58.5 g/solved with inferred prefix caching)."},
+ {k:"claude-4.5-opus",lbl:"Claude 4.5 Opus (high)",s:"Claude 4.5 Opus",ow:false,res:76.8,ciLo:73.1,ciHi:80.2,res500:76.8,turns:32.9,cache:95.0,hasC:true,outK:9.6,reasK:2.4,cost:0.7545,costS:0.9830,note:"Closed frontier anchor. Highest resolve rate (76.8% on N=500) in just 32.9 turns, at $0.98/solved. CO2e withheld because parameter count and serving hardware are undisclosed."},
+ {k:"gemini-3-flash",lbl:"Gemini 3 Flash (high)",s:"Gemini 3 Flash",ow:false,res:75.8,ciLo:72.0,ciHi:79.8,res500:75.8,turns:56.1,cache:72.4,hasC:true,outK:20.2,reasK:15.1,cost:0.3561,costS:0.4701,note:"Closed frontier anchor tying MiniMax M2.5 at 75.8% ($0.47/solved) with 15.1k reasoning tokens. CO2e withheld due to undisclosed architecture."},
+ {k:"gpt-5.2",lbl:"GPT 5.2 (high)",s:"GPT 5.2",ow:false,res:72.8,ciLo:68.6,ciHi:76.6,res500:72.8,turns:35.1,cache:83.0,hasC:true,outK:13.4,reasK:9.8,cost:0.4741,costS:0.6517,note:"Closed frontier anchor resolving 72.8% in 35.1 turns ($0.65/solved). CO2e withheld due to undisclosed architecture and hardware."},
+ {k:"claude-4.5-sonnet",lbl:"Claude 4.5 Sonnet (high)",s:"Claude 4.5 Sonnet",ow:false,res:71.4,ciLo:67.1,ciHi:74.9,res500:71.4,turns:48.3,cache:96.6,hasC:true,outK:14.7,reasK:3.0,cost:0.6581,costS:0.9225,note:"Closed frontier anchor with 96.6% prompt-cache hit rate ($0.92/solved). CO2e withheld due to undisclosed architecture."},
+ {k:"gpt-5-mini",lbl:"GPT 5 mini",s:"GPT 5 mini",ow:false,res:56.2,ciLo:51.8,ciHi:60.3,res500:56.2,turns:20.1,cache:45.6,hasC:true,outK:4.2,reasK:1.7,cost:0.0473,costS:0.0842,note:"Fastest closed model (20.1 turns, 4.2k output tokens, $0.084/solved). CO2e withheld due to undisclosed architecture."}
 ];
 const PARETO_CASCADES=[
- {k:"c:dev-mm",lbl:"Devstral 24B -> MiniMax M2.5 (oracle)",s:"Devstral 24B -> M2.5*",casc:true,res:80,esc:42,pjm:31.93,fi:4.42,act:31.93,costS:0.3166,dRes:7.0,dG:141.8,nRes:74.2,nG:34.28,note:"Oracle upper bound only (gates on SWE-bench's hidden resolved flag; post-hoc union of two runs). With a realistic noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to 74.2% at 34.3 g/solved."},
- {k:"c:mm-glm5",lbl:"MiniMax M2.5 -> GLM 5 (oracle)",s:"M2.5 -> GLM 5*",casc:true,res:76,esc:27,pjm:22.18,fi:3.07,act:22.18,costS:0.3595,dRes:11.0,dG:-44.5,nRes:73.2,nG:26.18,note:"Oracle upper bound only (gates on SWE-bench's hidden resolved flag). Under a realistic noisy verifier (TPR 0.8 / FPR 0.2, excluding verifier energy), drops to 73.2% at 26.2 g/solved (matching M2.5 alone at 2x carbon)."},
- {k:"c:mm-ds",lbl:"MiniMax M2.5 -> DeepSeek V3.2 (oracle)",s:"M2.5 -> DS-V3.2*",casc:true,res:77,esc:27,pjm:39.53,fi:5.48,act:39.53,costS:0.2826,dRes:10.0,dG:-60.7,nRes:74.2,nG:47.98,note:"Oracle upper bound only (hidden test gate). Under a noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to 74.2% at 48.0 g/solved."},
- {k:"c:mm-kimi",lbl:"MiniMax M2.5 -> Kimi K2.5 (oracle)",s:"M2.5 -> Kimi K2.5*",casc:true,res:76,esc:27,pjm:22.69,fi:3.14,act:22.69,costS:0.1817,dRes:11.0,dG:-34.1,nRes:73.2,nG:25.51,note:"Oracle upper bound only (hidden test gate). Under a noisy verifier (TPR 0.8 / FPR 0.2), drops to 73.2% at 25.5 g/solved."}
+ {k:"c:mm-glm5",lbl:"MiniMax M2.5 -> GLM 5 (oracle)",s:"M2.5 -> GLM 5*",casc:true,res:81.0,esc:24,pjm:23.14,fi:3.21,act:23.14,costS:0.3127,dRes:8.2,dG:-35.0,nRes:78.3,nG:26.02,note:"Oracle upper bound only (gates on SWE-bench's hidden resolved flag, N=500). Under a realistic noisy verifier (TPR 0.8 / FPR 0.2, excluding verifier energy), drops to 78.3% at 26.0 g/solved (2x M2.5 alone)."},
+ {k:"c:dev-mm",lbl:"Devstral 24B -> MiniMax M2.5 (oracle)",s:"Devstral 24B -> M2.5*",casc:true,res:80.4,esc:44,pjm:51.88,fi:7.19,act:51.88,costS:0.3495,dRes:4.6,dG:297.7,nRes:74.6,nG:55.41,note:"Oracle upper bound only (hidden test gate, N=500). With a realistic noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to 74.6% at 55.4 g/solved (worse than M2.5 alone on both axes)."},
+ {k:"c:mm-ds",lbl:"MiniMax M2.5 -> DeepSeek V3.2 (oracle)",s:"M2.5 -> DS-V3.2*",casc:true,res:79.8,esc:24,pjm:45.00,fi:6.23,act:45.00,costS:0.2560,dRes:9.8,dG:-62.1,nRes:77.0,nG:54.64,note:"Oracle upper bound only (hidden test gate, N=500). Under a noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to 77.0% at 54.6 g/solved."},
+ {k:"c:mm-kimi",lbl:"MiniMax M2.5 -> Kimi K2.5 (oracle)",s:"M2.5 -> Kimi K2.5*",casc:true,res:79.0,esc:24,pjm:18.34,fi:2.54,act:18.34,costS:0.1559,dRes:8.2,dG:-0.4,nRes:76.7,nG:19.88,note:"Oracle upper bound only (hidden test gate, N=500). Under a noisy verifier (TPR 0.8 / FPR 0.2), drops to 76.7% at 19.9 g/solved."}
 ];
 const PS={mode:"pjm",casc:false,err:true,inf:false,sel:"minimax-m2.5",hover:null,sort:"res",asc:false};
 function pMetricVal(d,mode,inf){
@@ -858,7 +868,7 @@ function renderPareto(){
  const xs=pts.map(p=>p.x);
  const xMin=Math.min(...xs)*0.68,xMax=Math.max(...xs)*1.38;
  const lx0=Math.log10(xMin),lx1=Math.log10(xMax);
- const y0=48,y1=84;
+ const y0=52,y1=86;
  const sx=v=>ml+(Math.log10(Math.max(v,1e-6))-lx0)/(lx1-lx0)*pw;
  const sy=v=>mt+(y1-v)/(y1-y0)*ph;
 
@@ -867,7 +877,7 @@ function renderPareto(){
  // Subtle directional cue
  svg+=`<text x="${ml+10}" y="${mt+17}" font-size="10.5" font-weight="700" letter-spacing="0.06em" fill="var(--teal)" opacity="0.85">↖ HIGHER RESOLVE · LOWER ${isCost?"COST":"CARBON"}</text>`;
  // Horizontal gridlines
- for(let yv=50;yv<=80;yv+=5){
+ for(let yv=55;yv<=85;yv+=5){
   const yp=sy(yv);
   svg+=`<line x1="${ml}" y1="${yp.toFixed(1)}" x2="${W-mr}" y2="${yp.toFixed(1)}" stroke="var(--rule)" stroke-width="1" stroke-dasharray="${yv%10===0?"none":"2,3"}"/>`;
   svg+=`<text x="${ml-8}" y="${(yp+4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--mute)">${yv}%</text>`;
@@ -989,7 +999,7 @@ function renderPareto(){
    +`<span class="small">Architecture &amp; hardware undisclosed · switch to <b>Cost / solved</b> to plot.</span>`;
  }else{
   $("ptray").style.display="flex";
-  $("ptray").innerHTML=`<b>Why Cost ≠ Carbon:</b> DeepSeek V3.2 Reasoner sits on the Cost frontier ($0.052/solved) yet emits 11.2× more CO2e/solved than MiniMax M2.5 on H200 (38× on actual CN H800).`;
+  $("ptray").innerHTML=`<b>Why Cost ≠ Carbon:</b> DeepSeek V3.2 Reasoner sits on the Cost frontier ($0.047/solved) yet emits 10.5× more CO2e/solved than MiniMax M2.5 on H200 (27× on actual CN H800).`;
  }
 
  // Inspector Card
@@ -1010,7 +1020,7 @@ function renderPareto(){
  const co2Sub=cd.casc?`FI clean grid: ${cd.fi.toFixed(2)} g/solved`
   :cd.ow?(PS.inf&&!cd.hasC?`Inferred prefix cache · logged ${cd.pjm.toFixed(1)} g`:`Band ${cd.pjmLo.toFixed(1)}–${cd.pjmHi.toFixed(1)} g · FI ${cd.fi.toFixed(2)} g`)
   :`No public size or GPU telemetry`;
- const resSub=cd.casc?`${cd.dRes>=0?"+":""}${cd.dRes.toFixed(0)} pp vs stage 2 alone`:`Full 500-inst Verified: ${cd.res500.toFixed(1)}%`;
+ const resSub=cd.casc?`${cd.dRes>=0?"+":""}${cd.dRes.toFixed(1)} pp vs stage 2 alone`:`95% CI ${cd.ciLo.toFixed(1)}–${cd.ciHi.toFixed(1)}% · Full-500 ${cd.res500.toFixed(1)}%`;
  const costMain=cd.costS!=null?("$"+(cd.costS<0.1?cd.costS.toFixed(3):cd.costS.toFixed(2))+(cd.cProxy?"†":"")):"n/a";
  const costSub=cd.casc?`Delta CO2e vs S2: ${cd.dG>0?"+":""}${cd.dG.toFixed(1)}%`:`$${cd.cost.toFixed(3)} per attempted task`;
  const agentMain=cd.casc?`${100-cd.esc}% solved S1`:`${cd.turns.toFixed(1)} turns`;
@@ -1042,7 +1052,7 @@ function renderPareto(){
   const tc=d.casc?`${d.esc}% esc.`:`${d.turns.toFixed(0)}t · ${d.hasC?d.cache.toFixed(0)+"%":"n/a"}`;
   return`<tr data-pk="${esc(r.k)}" class="${r.k===PS.sel?"sel":""}">`
    +`<td><b>${esc(d.lbl)}</b></td>`
-   +`<td><span class="mbar"><i style="width:${(d.res/85*54).toFixed(1)}px"></i>${d.res}%</span></td>`
+   +`<td><span class="mbar"><i style="width:${(d.res/86*54).toFixed(1)}px"></i>${d.res.toFixed(1)}%</span></td>`
    +`<td>${pjmBar}</td>`
    +`<td>${fiV!=null?fiV.toFixed(2)+" g":"n/a"}</td>`
    +`<td>$${d.costS.toFixed(3)}${d.cProxy?"†":""}</td>`

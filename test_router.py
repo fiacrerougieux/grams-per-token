@@ -199,14 +199,28 @@ class RouterTests(unittest.TestCase):
         self.assertGreater(res["asymmetric_same_ix"]["high_false_disclosure_reward_pct"], 0.0)
 
     def test_swebench_pareto_study_offline(self):
-        import json
         from scripts import pareto_study as ps
-        self.assertTrue(ps.DATA_PATH.exists(), "Cached SWE-bench Pareto sample missing")
-        dataset = json.loads(ps.DATA_PATH.read_text())
-        res = ps.analyze(dataset)
+        self.assertTrue(ps.DATA_PATH.exists(), "Cached SWE-bench Pareto dataset missing")
+        dataset = ps.load_dataset()
+        # Use a deterministic 100-instance slice + 200 bootstrap resamples so unit tests stay fast (<2s)
+        ids_100 = dataset["sample_ids"][::max(1, len(dataset["sample_ids"]) // 100)][:100]
+        sub = {
+            "_meta": {**dataset["_meta"], "n_sample": len(ids_100)},
+            "sample_ids": ids_100,
+            "models": {
+                k: {**v, "instances": {iid: v["instances"][iid] for iid in ids_100}}
+                for k, v in dataset["models"].items()
+            },
+        }
+        res = ps.analyze(sub, n_boot=200)
         self.assertEqual(len(res["open_models"]), 10)
         self.assertEqual(len(res["models"]), 15)
+        self.assertGreaterEqual(len(dataset["sample_ids"]), 400)
         by_key = {r["key"]: r for r in res["open_models"]}
+        # Bootstrap CIs and McNemar p-values are populated
+        self.assertIn("res_ci_lo", by_key["minimax-m2.5"])
+        self.assertIn("pf_prob_pct", by_key["minimax-m2.5"])
+        self.assertIn("mcnemar_vs_ref_p", by_key["glm-5"])
         # Cheapest model (DeepSeek V3.2 Reasoner) is strictly higher carbon than MiniMax M2.5
         self.assertLess(by_key["deepseek-v3.2-reasoner"]["cost_per_solved_usd"], by_key["minimax-m2.5"]["cost_per_solved_usd"])
         self.assertGreater(by_key["deepseek-v3.2-reasoner"]["std_pjm_g_per_solved"], by_key["minimax-m2.5"]["std_pjm_g_per_solved"] * 5.0)
@@ -226,10 +240,11 @@ class RouterTests(unittest.TestCase):
                         or other["resolved_sample_pct"] > rk["resolved_sample_pct"]
                     )
                 )
-        # Empirical cascade MiniMax M2.5 -> GLM 5 beats GLM 5 alone on both resolve rate and g/solved
+        # Oracle cascade MiniMax M2.5 -> GLM 5 has noisy-verifier fields and beats GLM 5 under oracle gate
         mm_glm = next(c for c in res["cascades"] if c["stage1"] == "minimax-m2.5" and c["stage2"] == "glm-5")
         self.assertGreater(mm_glm["resolved_pct"], by_key["glm-5"]["resolved_sample_pct"])
         self.assertLess(mm_glm["g_per_solved"], by_key["glm-5"]["std_pjm_g_per_solved"])
+        self.assertLess(mm_glm["noisy_resolved_pct"], mm_glm["resolved_pct"])
 
 
 if __name__ == "__main__":

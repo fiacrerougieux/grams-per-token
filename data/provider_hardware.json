@@ -1,9 +1,10 @@
 {
   "_meta": {
-    "checked": "2026-12-05",
-    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, FP4-emulation penalty for non-FP4-native GPUs, evidenced provider-model hardware overrides, and dated fleet defaults.",
+    "checked": "2026-12-07",
+    "description": "Datacenter GPU hardware energy multipliers (relative to H100 SXM = 1.00 on whole-node IT J/out-tok basis), HBM capacities, evidenced provider-model hardware overrides, and dated fleet defaults.",
     "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), and ML.ENERGY Benchmark v3 (Apache-2.0).",
-    "fp4_emulation_penalty": [1.30, 1.60, 1.90],
+    "fp4_emulation_penalty": [1.00, 1.00, 1.00],
+    "fp4_penalty_note": "Removed unmeasured 1.60x Hopper FP4 cliff (QUANT_TO_BYTES already models 4-bit HBM weight reads; ML.ENERGY H100 vs B200 MXFP4 sweeps show no 1.6x Hopper penalty).",
     "caveat": "Provider fleet compositions evolve rapidly; multipliers represent typical inference deployment efficiency relative to an H100 SXM baseline. Pass hardware= or --hardware to override."
   },
   "hardware": {
@@ -80,7 +81,7 @@
       "fp4_native": true,
       "mult_moe": [0.20, 0.45, 0.65],
       "mult_dense": [0.35, 0.55, 0.70],
-      "it_to_gpu_ratio": 1.35,
+      "it_to_gpu_ratio": 1.40,
       "sources": [
         "https://www.nvidia.com/en-us/data-center/gb200-nvl72/",
         "https://inferencex.semianalysis.com/"
@@ -93,7 +94,7 @@
       "fp4_native": true,
       "mult_moe": [0.18, 0.40, 0.60],
       "mult_dense": [0.32, 0.52, 0.68],
-      "it_to_gpu_ratio": 1.35,
+      "it_to_gpu_ratio": 1.40,
       "sources": [
         "https://inferencex.semianalysis.com/"
       ]
