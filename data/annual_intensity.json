@@ -1,7 +1,8 @@
 {
   "_meta": {
-    "description": "Sourced annual average electricity carbon intensity (gCO2e/kWh), used only when no live grid backend answers.",
-    "fetched": "2026-12-04",
+    "description": "Sourced annual average electricity carbon intensity (gCO2e/kWh, harmonised lifecycle basis), used only when no live grid backend answers.",
+    "fetched": "2026-12-07",
+    "basis": "lifecycle",
     "sources": {
       "ember": {
         "name": "Ember Yearly Electricity Data (via Our World in Data, CC BY 4.0)",
@@ -9,23 +10,23 @@
         "basis": "lifecycle",
         "note": "Full lifecycle emissions (IPCC 2014 medians) divided by total generation; national-level values used as proxies for subnational zones where noted."
       },
-      "egrid2023": {
-        "name": "US EPA eGRID2023 Rev 2 Subregion Total Output Emission Rates",
+      "egrid2023_lc": {
+        "name": "US EPA eGRID2023 Rev 2 + IPCC 2014 upstream lifecycle harmonisation",
         "url": "https://www.epa.gov/egrid",
-        "basis": "direct",
-        "note": "Direct combustion CO2e (AR5 GWPs), converted from lb/MWh (* 0.45359237). Mapped from balancing authority to containing eGRID subregion; live EIA data overrides these when EIA_KEY is set."
+        "basis": "lifecycle",
+        "note": "EPA eGRID2023 direct combustion output rates (direct_intensity) harmonised to IPCC 2014 lifecycle basis using subregion fuel mix (gas 490/370, coal 820/760, nuclear 12, hydro 24, wind 11, solar 45 g/kWh) to eliminate the 8-32% direct-vs-lifecycle bias against Ember/ENTSO-E/EIA live lifecycle values."
       },
-      "eccc_nir": {
-        "name": "Environment and Climate Change Canada National Inventory Report (NIR)",
+      "eccc_nir_lc": {
+        "name": "Environment and Climate Change Canada NIR + IPCC 2014 lifecycle harmonisation",
         "url": "https://www.canada.ca/en/environment-climate-change/services/climate-change/greenhouse-gas-emissions/inventory.html",
-        "basis": "direct",
-        "note": "Provincial electricity generation intensity (direct/combustion; lifecycle hydro is higher, ~24 gCO2e/kWh per IPCC)."
+        "basis": "lifecycle",
+        "note": "Provincial direct generation intensities (direct_intensity) harmonised to IPCC 2014 lifecycle basis (hydro 24, nuclear 12, wind 11, gas 490/370)."
       },
-      "dcceew_nga": {
-        "name": "Australian DCCEEW National Greenhouse Accounts Factors 2025",
+      "dcceew_nga_lc": {
+        "name": "Australian DCCEEW NGA Factors 2025 + IPCC 2014 lifecycle harmonisation",
         "url": "https://www.dcceew.gov.au/climate-change/publications/national-greenhouse-accounts-factors",
-        "basis": "direct",
-        "note": "NSW & ACT Scope 2 location-based factor (0.64 kg CO2-e/kWh)."
+        "basis": "lifecycle",
+        "note": "NSW & ACT Scope 2 direct factor (640 g/kWh) harmonised to IPCC 2014 lifecycle basis (~68% coal, 3% gas, 29% renewables)."
       }
     }
   },
@@ -55,25 +56,25 @@
     "JP": {"intensity": 477.3, "year": 2025, "source": "ember", "basis": "lifecycle"},
     "IN": {"intensity": 670.1, "year": 2025, "source": "ember", "basis": "lifecycle"},
     "TW": {"intensity": 633.2, "year": 2025, "source": "ember", "basis": "lifecycle"},
-    "AU-NSW": {"intensity": 640.0, "year": 2025, "source": "dcceew_nga", "basis": "direct"},
-    "CA-QC": {"intensity": 2.1, "year": 2024, "source": "eccc_nir", "basis": "direct"},
-    "CA-BC": {"intensity": 16.7, "year": 2024, "source": "eccc_nir", "basis": "direct"},
-    "CA-ON": {"intensity": 64.9, "year": 2024, "source": "eccc_nir", "basis": "direct"},
-    "CA-AB": {"intensity": 335.0, "year": 2024, "source": "eccc_nir", "basis": "direct"},
-    "US-CAL-CISO": {"intensity": 195.0, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion CAMX (430.0 lb/MWh)"},
-    "US-MIDA-PJM": {"intensity": 415.5, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion RFCW (916.1 lb/MWh)"},
-    "US-TEX-ERCO": {"intensity": 334.1, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion ERCT (736.6 lb/MWh)"},
-    "US-MIDW-MISO": {"intensity": 420.3, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion MROW (926.6 lb/MWh)"},
-    "US-SE-SOCO": {"intensity": 386.0, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion SRSO (~851 lb/MWh)"},
-    "US-SW-AZPS": {"intensity": 320.3, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion AZNM (706.2 lb/MWh)"},
-    "US-NY-NYIS": {"intensity": 110.1, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NYUP (242.8 lb/MWh)"},
-    "US-TEN-TVA": {"intensity": 423.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion SRTV (933.1 lb/MWh)"},
-    "US-CENT-SWPP": {"intensity": 393.6, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion SPNO (867.7 lb/MWh)"},
-    "US-NE-ISNE": {"intensity": 246.4, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NEWE (543.2 lb/MWh)"},
-    "US-NW-BPAT": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh); NWPP is broader than BPA hydro-heavy footprint"},
-    "US-NW-AVA": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"},
-    "US-NW-NEVP": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"},
-    "US-NW-PACE": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"},
-    "US-NW-PACW": {"intensity": 288.2, "year": 2023, "source": "egrid2023", "basis": "direct", "note": "eGRID subregion NWPP (635.3 lb/MWh)"}
+    "AU-NSW": {"intensity": 706.6, "direct_intensity": 640.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "NSW direct 640 g/kWh + IPCC upstream coal/gas/renewables uplift"},
+    "CA-QC": {"intensity": 25.0, "direct_intensity": 2.1, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "Quebec ~94% hydro (IPCC 24 g/kWh lifecycle) + 5% wind; replaces 2.1 g direct"},
+    "CA-BC": {"intensity": 44.9, "direct_intensity": 16.7, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "BC ~90% hydro/renewables + ~4.5% gas lifecycle uplift"},
+    "CA-ON": {"intensity": 99.6, "direct_intensity": 64.9, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "Ontario ~54% nuclear, 24% hydro, 13% gas, 9% wind/solar lifecycle uplift"},
+    "CA-AB": {"intensity": 439.0, "direct_intensity": 335.0, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "Alberta gas-dominated (~75% gas) lifecycle uplift"},
+    "US-CAL-CISO": {"intensity": 277.0, "direct_intensity": 195.0, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID CAMX 195.0 direct -> IPCC lifecycle (gas/solar/hydro/nuclear mix)"},
+    "US-MIDA-PJM": {"intensity": 415.0, "direct_intensity": 335.7, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "PJM system-wide (~336 g direct across RFCW/RFCE/SRVC -> ~415 g lifecycle; VA/SRVC ~345 g, OH/RFCW ~485 g)"},
+    "US-TEX-ERCO": {"intensity": 422.3, "direct_intensity": 334.1, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID ERCT 334.1 direct -> IPCC lifecycle (gas/coal/wind/solar/nuclear mix)"},
+    "US-MIDW-MISO": {"intensity": 500.0, "direct_intensity": 420.3, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID MROW 420.3 direct -> IPCC lifecycle (coal/gas/wind/nuclear mix)"},
+    "US-SE-SOCO": {"intensity": 486.6, "direct_intensity": 386.0, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID SRSO 386.0 direct -> IPCC lifecycle (gas/coal/nuclear mix)"},
+    "US-SW-AZPS": {"intensity": 412.6, "direct_intensity": 320.3, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID AZNM 320.3 direct -> IPCC lifecycle (gas/nuclear/coal/solar mix)"},
+    "US-NY-NYIS": {"intensity": 301.2, "direct_intensity": 224.0, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "NYISO statewide generation-weighted (~224 g direct across NYUP/NYCW/NYLI -> lifecycle; replaces NYUP-only 110.1)"},
+    "US-TEN-TVA": {"intensity": 501.1, "direct_intensity": 423.2, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID SRTV 423.2 direct -> IPCC lifecycle (coal/gas/nuclear/hydro mix)"},
+    "US-CENT-SWPP": {"intensity": 469.4, "direct_intensity": 393.6, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID SPNO 393.6 direct -> IPCC lifecycle (coal/gas/wind mix)"},
+    "US-NE-ISNE": {"intensity": 345.2, "direct_intensity": 246.4, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID NEWE 246.4 direct -> IPCC lifecycle (gas/nuclear/hydro/biomass mix)"},
+    "US-NW-BPAT": {"intensity": 56.0, "direct_intensity": 26.0, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "BPA balancing area (~75% hydro, 10% nuclear, 8% wind, 7% gas) lifecycle; replaces broader coal-heavy NWPP proxy"},
+    "US-NW-AVA": {"intensity": 354.0, "direct_intensity": 288.2, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID NWPP 288.2 direct -> IPCC lifecycle"},
+    "US-NW-NEVP": {"intensity": 354.0, "direct_intensity": 288.2, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID NWPP 288.2 direct -> IPCC lifecycle"},
+    "US-NW-PACE": {"intensity": 354.0, "direct_intensity": 288.2, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID NWPP 288.2 direct -> IPCC lifecycle"},
+    "US-NW-PACW": {"intensity": 354.0, "direct_intensity": 288.2, "year": 2023, "source": "egrid2023_lc", "basis": "lifecycle", "note": "eGRID NWPP 288.2 direct -> IPCC lifecycle"}
   }
 }

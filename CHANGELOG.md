@@ -31,13 +31,13 @@ All notable changes to `grams-per-token` are documented in this file.
 - **Log-space root-sum-square (RSS) uncertainty propagation:**
   - Combines independent energy uncertainty factors (operating-point/batch, hardware multiplier, IT/GPU conversion, idle headroom, inferred precision, unlisted model size, PUE band) and grid intensity bands in log space so bands stay physically realistic instead of stacking every worst-case corner.
 - **Closed/unlisted model labeling:**
-  - Models outside `MODELS` receive `provenance["model_size_source"] = "user_estimated"`, an additional `±50%` log-RSS size band, and `[estimated size]` in `Footprint.summary()`.
+  - Models outside `MODELS` receive `provenance["model_size_source"] = "user_estimated"`, an additional `-35%/+55%` (`0.65-1.55x`) log-RSS size band, and `[estimated size]` in `Footprint.summary()`.
 - **Facility PUE classes, updated PUEs, location fixes & zone-scoped BTM gas blends:**
   - Published PUEs updated: AWS `1.14` (incl. `Amazon Nova`), Azure `1.17`, Google `1.09`, Baidu `1.20`, Nebius `1.25`.
   - Added `pue_class` bands (`hyperscaler`, `ai_factory`, `neocloud_colo`, `chinese_hyperscale`, `retail_colo`).
   - Removed Mistral `SE-SE3` (added `SE-SE2` to `data/annual_intensity.json` for 2027), moved Fireworks US zones to `fireworks/us`, upgraded Nebius/CoreWeave/Cerebras/Tencent/Amazon Nova to `official`, corrected Groq Saudi site to Dammam.
   - Zone-scoped BTM gas blends matching each zone's `direct`/`lifecycle` basis for xAI (`US-TEN-TVA`, `US-MIDW-MISO`), OpenAI (`US-TEX-ERCO` only), and MARA (`US-TEX-ERCO` CCGT).
-- **Automated parity, non-circular calibration & freshness tests:**
+- **Automated parity, regression/calibration & freshness tests (plus LOMO validation script):**
   - `test_calculator_parity.py` + `data/calculator_parity_cases.json` enforce `<1%` parity between `token_carbon.py` and `docs/index.html` via Node.js.
   - `test_calibration.py` tests pure parametric Tier 4 directly against all 62 datacenter GPU rows in `data/inferencex_power.json` (`1k/1k` and `8k/1k`, including `GLM-5` and `gpt-oss-120b`), 11 held-out Tier-2 cross-GPU pairs via `_row_it_j`, context scaling profiles, and warns when reference JSON dates exceed 180 days.
 - **Provider data correction issue template:** `.github/ISSUE_TEMPLATE/provider-data-correction.yml`.

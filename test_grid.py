@@ -161,12 +161,50 @@ class GridTests(unittest.TestCase):
         self.assertTrue(any("Groq LPU" in n for n in fp_native.notes))
         self.assertTrue(any("FP8" in n for n in fp_native.notes))
 
-    @mock.patch("grid.intensity", return_value=None)
-    def test_mixed_basis_note(self, _):
+    def test_annual_fallbacks_all_lifecycle(self):
+        # All fallback annual intensities must share a single lifecycle basis (no 8-32% direct/lifecycle bias).
+        for z, rec in tc.ANNUAL_INTENSITY.items():
+            with self.subTest(zone=z):
+                self.assertEqual(rec["basis"], "lifecycle")
+        self.assertGreaterEqual(tc.FALLBACK_INTENSITY["CA-QC"], 20.0)
+        self.assertLess(tc.FALLBACK_INTENSITY["US-NW-BPAT"], 100.0)
+        self.assertGreater(tc.FALLBACK_INTENSITY["US-NY-NYIS"], 200.0)
+
+    def test_electricitymaps_passes_basis_and_env_beats_keychain(self):
+        grid.secret.cache_clear()
+        with mock.patch.dict("os.environ", {"ELECTRICITYMAPS_API_KEY": "env-key"}):
+            with mock.patch("subprocess.run") as mock_sub:
+                self.assertEqual(grid.secret("electricitymaps-api-key", "ELECTRICITYMAPS_API_KEY"), "env-key")
+                mock_sub.assert_not_called()
+        grid.secret.cache_clear()
+        captured = {}
+        def fake_get(url, headers=None, timeout=30):
+            captured["url"] = url
+            return json.dumps({"carbonIntensity": 120.0, "datetime": "2026-11-03T04:00:00Z", "emissionFactorType": "direct"}).encode()
+        with mock.patch("grid.secret", return_value="k"), mock.patch("grid._get", side_effect=fake_get):
+            r = grid.intensity("FR", "2026-11-03T04:20:00Z", basis="direct")
+        self.assertIn("emissionFactorType=direct", captured["url"])
+        self.assertEqual(r["basis"], "direct")
+        self.assertEqual(r["accounting"], "consumption")
+
+    def test_uk_neso_converts_to_lifecycle(self):
+        payload = json.dumps({"data": [{"from": "2026-11-03T04:00Z", "intensity": {"actual": 180, "forecast": 185}}]}).encode()
+        with mock.patch("grid.secret", return_value=None), mock.patch("grid._get", return_value=payload):
+            r_lc = grid.intensity("GB", "2026-11-03T04:10:00Z", basis="lifecycle")
+            r_dir = grid.intensity("GB", "2026-11-03T04:10:00Z", basis="direct")
+        self.assertGreater(r_lc["carbonIntensity"], r_dir["carbonIntensity"])
+        self.assertIn("lifecycle", r_lc["basis"])
+        self.assertIn("direct", r_dir["basis"])
+
+    def test_mixed_basis_note(self):
         gen = {"model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "X", "tokens_prompt": 10,
                "tokens_completion": 100, "generation_time": 1000, "created_at": "2026-11-03T05:00:00Z"}
-        # FR (Ember lifecycle) + US-CAL-CISO (eGRID direct)
-        fp = tc.footprint(gen, zones=["FR", "US-CAL-CISO"])
+        def fake_grid(z, at_iso=None):
+            if z == "FR":
+                return {"zone": "FR", "carbonIntensity": 41.4, "basis": "lifecycle", "source": "entso-e", "datetime": at_iso}
+            return {"zone": z, "carbonIntensity": 180.0, "basis": "direct", "source": "uk-carbon-intensity", "datetime": at_iso}
+        with mock.patch("token_carbon.grid_intensity", side_effect=fake_grid):
+            fp = tc.footprint(gen, zones=["FR", "GB"])
         self.assertTrue(any("mix lifecycle and direct" in n for n in fp.notes))
 
 

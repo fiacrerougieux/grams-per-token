@@ -101,7 +101,7 @@ Halved for FP8 (`~3.95e-7 Wh/B_active/tok`, with an MFU uncertainty band `0.35�
 ### 3.2 Empirical + Analytical Long-Context Scaling (`16k`–`128k+`)
 Both independent research tracks converged on the **exact same prefill geometry** and **complementary decode evidence**:
 - **Krupp et al. (Nov 2026, [arXiv:2610.39621](https://arxiv.org/abs/2610.39621)):** Measured `10k–200k` tokens on H100/H200 (Mistral-Small-2603, 6B active, $R^2 = 0.990–0.997$): prefill per token doubles at **$L^* = \beta_1/\beta_2 \approx 34.8\text{k}$** (`4.7×` at 128k); decode per token doubles at **`~66k`** at batch 1. Also notes EcoLogits/ML.ENERGY calibration median input is **44 tokens**.
-- **Microsoft Research — *The $1/\mathcal{W}$ Law* (2026, [arXiv:2603.17280](https://arxiv.org/abs/2603.17280)):** In batched dense serving across `2k–128k`, KV-cache HBM collapses max concurrency (`256 → 16` seqs from 4k to 64k on H100), making `tok/W` scale as $1/\mathcal{W}$ (up to **~40×** variation across `2k–128k`).
+- **vLLM, UChicago & MBZUAI — *The $1/\mathcal{W}$ Law* (2026, [arXiv:2603.17280](https://arxiv.org/abs/2603.17280)):** In batched dense serving across `2k–128k`, KV-cache HBM collapses max concurrency (`256 → 16` seqs from 4k to 64k on H100), making `tok/W` scale as $1/\mathcal{W}$ (up to **~40×** variation across `2k–128k`).
 - **TokenPowerBench (AAAI 2026, [arXiv:2512.03024](https://arxiv.org/abs/2512.03024)):** Scaling dense Llama-3-70B from `2k → 10k` raises total `J/tok` **~3×**.
 - **InferenceX `8k/1k ÷ 1k/1k` check (same B200):** Measured `J/out-tok` jumps **1.8–2.7×** (`gpt-oss` 1.8×, `Kimi` 2.0×, `GLM-5` 2.7×), constraining batched `L_kv` empirically (below batch-1 `66k`, around `4k–15k` once prefill is subtracted).
 

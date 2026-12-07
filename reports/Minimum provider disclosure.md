@@ -4,7 +4,9 @@
 
 ## Purpose & experimental design
 
-To answer **what minimum infrastructure information an AI provider must disclose for a customer to make trustworthy carbon comparisons**, we construct ground-truth deployments directly from vendored physical measurements rather than synthetic energy assumptions:
+> **Scope note:** This simulation is an **internal sensitivity analysis of `token_carbon.py`**, not independent proof of real-world provider error: its simulated ground truth draws from the same grid-intensity table and benchmark datasets (`InferenceX`, `ML.ENERGY v3`) used by the estimator, with independent zone/PUE/GPU draws and a single seed (`42`). The strongest empirical argument for the proposed disclosure spec below is the live 17-model OpenRouter abstention audit in [`reports/Router baseline audit.md`](Router%20baseline%20audit.md), where real-world provider opacity causes overlapping bands across endpoints.
+
+To explore how missing infrastructure fields degrade `token_carbon.py`'s rankings, we construct simulated deployments from vendored physical measurements:
 
 - **Frontier MoE universe (`InferenceX`, 186 deployments):** 62 measured whole-node IT rows across 6 frontier MoEs (`DeepSeek-R1`, `Kimi-K2.5`, `GLM-5`, `Qwen3.5-397B`, `MiniMax-M2.5`, `gpt-oss-120b`), 9 datacenter GPUs (`H100` to `GB300`, `MI300X/325X/355X`), and real speed-vs-energy operating points, paired with 14 real grid zones and realistic facility PUEs (`1.09–1.45`) + provisioned idle (`1.02–1.20×`).
 - **Steady-state dense + MoE universe (`ML.ENERGY v3`, 498 deployments):** 249 GPU-measured sweeps (`B ∈ [16, 256]`) across 10 dense models (`8B–405B`) and 8 MoEs on `H100`/`B200` (`bf16`/`fp8`/`mxfp4`), converted to whole-node IT via sampled host multipliers (`1.30–1.50×`) and provisioned idle (`1.02–1.20×`), paired with the same grid and PUE distributions.

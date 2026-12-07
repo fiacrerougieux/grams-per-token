@@ -70,7 +70,7 @@ class ProviderZones(unittest.TestCase):
         self.assertEqual(tc.provider_zones("Amazon Nova")[1], "official")
         self.assertEqual(tc.provider_pue("Amazon Nova"), 1.14)
         self.assertEqual(tc.provider_pue("Nebius"), 1.25)
-        self.assertEqual(tc.provider_pue("Baidu"), 1.20)
+        self.assertEqual(tc.provider_pue_band("Baidu")[1], "class:chinese_hyperscale")
         self.assertEqual(tc.provider_pue("Azure"), 1.17)
         self.assertEqual(tc.provider_zones("Together", "together/us")[0], tc._DB["groups"]["US"])
         self.assertEqual(tc.provider_zones("DeepSeek"), (["CN"], "official"))

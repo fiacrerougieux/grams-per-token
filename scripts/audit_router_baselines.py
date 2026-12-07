@@ -97,27 +97,32 @@ def run_audit(endpoints_by_model: dict[str, list[dict]], *,
             if not applicable:
                 return {"n_applicable": 0}
             dis = [r for r in applicable if r[strat_key][policy]["disagrees_with_carbon"]]
-            saved_mid = [r[strat_key][policy]["carbon_mid_saved_pct"]
-                         for r in dis if r[strat_key][policy].get("carbon_mid_saved_pct") is not None]
-            saved_hi = [r[strat_key][policy]["carbon_high_saved_pct"]
-                        for r in dis if r[strat_key][policy].get("carbon_high_saved_pct") is not None]
-            saved_all_mid = [r[strat_key][policy].get("carbon_mid_saved_pct", 0.0)
-                             for r in applicable if r[strat_key][policy].get("carbon_mid_saved_pct") is not None]
+            saved_mid = [r[strat_key][policy]["attributed_carbon_mid_diff_pct"]
+                         for r in dis if r[strat_key][policy].get("attributed_carbon_mid_diff_pct") is not None]
+            saved_hi = [r[strat_key][policy]["attributed_carbon_high_diff_pct"]
+                        for r in dis if r[strat_key][policy].get("attributed_carbon_high_diff_pct") is not None]
+            saved_all_mid = [r[strat_key][policy].get("attributed_carbon_mid_diff_pct", 0.0)
+                             for r in applicable if r[strat_key][policy].get("attributed_carbon_mid_diff_pct") is not None]
             cost_d = [r[strat_key][policy]["cost_delta_pct"]
                       for r in dis if r[strat_key][policy].get("cost_delta_pct") is not None]
             return {
                 "n_applicable": len(applicable),
                 "n_disagree": len(dis),
                 "disagree_pct": round(len(dis) / len(applicable) * 100.0, 1),
-                "median_mid_saved_when_disagree_pct": round(statistics.median(saved_mid), 1) if saved_mid else 0.0,
-                "median_high_saved_when_disagree_pct": round(statistics.median(saved_hi), 1) if saved_hi else 0.0,
-                "median_mid_saved_all_pct": round(statistics.median(saved_all_mid), 1) if saved_all_mid else 0.0,
+                "median_mid_diff_when_disagree_pct": round(statistics.median(saved_mid), 1) if saved_mid else 0.0,
+                "median_high_diff_when_disagree_pct": round(statistics.median(saved_hi), 1) if saved_hi else 0.0,
+                "median_mid_diff_all_pct": round(statistics.median(saved_all_mid), 1) if saved_all_mid else 0.0,
                 "median_cost_delta_when_disagree_pct": round(statistics.median(cost_d), 1) if cost_d else None,
             }
 
+        abstain_n = sum(1 for r in rows if r[strat_key].get("abstention", {}).get("abstain"))
+        overlap_all_n = sum(1 for r in rows if r[strat_key].get("abstention", {}).get("interval_overlaps_all"))
         return {
             "n_models": n,
             "total_endpoints": sum(r["n_endpoints"] for r in rows),
+            "n_abstain": abstain_n,
+            "abstain_pct": round(abstain_n / n * 100.0, 1),
+            "n_interval_overlaps_all": overlap_all_n,
             "grid_only": _agg("grid_only"),
             "cheapest": _agg("cheapest"),
             "fastest": _agg("fastest"),
@@ -145,36 +150,38 @@ def render_markdown(audit: dict, source_note: str) -> str:
         "",
         "## 1. Executive summary",
         "",
-        f"Across **{sh['n_models']} live multi-endpoint open-weight models** ({sh['total_endpoints']} active endpoints on OpenRouter), we compare `router.py`'s full task-carbon ranking (`IT energy × PUE × grid intensity`) against three decision baselines: legacy grid-only ranking (`PUE × grid intensity`), cheapest endpoint (`:floor`), and fastest throughput (`:nitro`, when telemetry is exposed).",
+        f"Across **{sh['n_models']} live multi-endpoint open-weight models** ({sh['total_endpoints']} active endpoints on OpenRouter), we compare `router.py`'s full attributed task-carbon ranking (`IT energy x PUE x harmonised lifecycle grid intensity`) against three decision baselines: legacy grid-only ranking (`PUE x grid intensity`), cheapest endpoint (`:floor`), and fastest throughput (`:nitro`, when telemetry is exposed).",
         "",
-        "| Strategy | Baseline compared | Applicable models | Disagreement rate | Median mid CO2e saved (when disagree) | Median high CO2e saved (when disagree) | Median cost delta (when disagree) |",
+        f"> **Disclosure uncertainty & abstention finding:** Under today's provider disclosure, the top-ranked endpoint's paired uncertainty band overlaps at least one alternative (`P < 85%`) on **{sh['n_abstain']}/{sh['n_models']} models ({sh['abstain_pct']:.1f}%)** (`high` strategy; full `[low, high]` intervals overlap every alternative on **{sh['n_interval_overlaps_all']}/{sh['n_models']}** models). All percentage differences below are **location-based attributed Scope 2 differences**, not guaranteed physical abatement.",
+        "",
+        "| Strategy | Baseline compared | Applicable models | Disagreement rate | Median attributed mid CO2e diff (when disagree) | Median attributed high CO2e diff (when disagree) | Median cost delta (when disagree) |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
 
     for label, summ in [("Conservative (`high`)", sh), ("Midpoint (`mid`)", sm)]:
-        for p_label, p_key in [("Grid-only (`PUE × I`)", "grid_only"),
+        for p_label, p_key in [("Grid-only (`PUE x I`)", "grid_only"),
                                ("Cheapest (`:floor`)", "cheapest"),
                                ("Fastest (`:nitro`)", "fastest")]:
             d = summ.get(p_key, {})
             if not d.get("n_applicable"):
-                lines.append(f"| {label} | {p_label} | 0 | — | — | — | — |")
+                lines.append(f"| {label} | {p_label} | 0 | - | - | - | - |")
                 continue
             cd = d.get("median_cost_delta_when_disagree_pct")
-            cd_s = f"{cd:+.1f}%" if cd is not None else "—"
+            cd_s = f"{cd:+.1f}%" if cd is not None else "-"
             lines.append(
                 f"| {label} | {p_label} | {d['n_applicable']} | "
                 f"**{d['n_disagree']}/{d['n_applicable']} ({d['disagree_pct']:.1f}%)** | "
-                f"{d['median_mid_saved_when_disagree_pct']:+.1f}% | "
-                f"{d['median_high_saved_when_disagree_pct']:+.1f}% | {cd_s} |"
+                f"{d['median_mid_diff_when_disagree_pct']:+.1f}% | "
+                f"{d['median_high_diff_when_disagree_pct']:+.1f}% | {cd_s} |"
             )
 
     lines.extend([
         "",
-        "## 2. Where full task carbon disagrees with grid-only (`PUE × I`)",
+        "## 2. Where full task carbon disagrees with grid-only (`PUE x I`)",
         "",
         "Cases where hardware efficiency (e.g. Blackwell/GB200/FP4 vs. Hopper/BF16) or tighter energy uncertainty overrides a cleaner nominal electricity grid:",
         "",
-        "| Model | Strategy | Full-carbon winner (HW · grid·PUE · mid mg) | Grid-only winner (HW · grid·PUE · mid mg) | Mid CO2e saved | High CO2e saved |",
+        "| Model | Strategy | Full-carbon pick (HW · grid·PUE · mid mg) | Grid-only pick (HW · grid·PUE · mid mg) | Attributed mid diff | Attributed high diff |",
         "|---|---|---|---|---:|---:|",
     ])
     dis_grid_rows = []
@@ -187,38 +194,40 @@ def render_markdown(audit: dict, source_note: str) -> str:
                     r["model"], sl,
                     f"`{fc['tag']}` ({fc['hardware_class'] or '?'}, {fc['grid_pue_mid']:.0f} g/kWh, {fc['carbon_g_mid']*1000:.1f} mg)",
                     f"`{g['tag']}` ({g['hardware_class'] or '?'}, {g['grid_pue_mid']:.0f} g/kWh, {g['carbon_g_mid']*1000:.1f} mg)",
-                    f"{g.get('carbon_mid_saved_pct', 0):+.1f}%",
-                    f"{g.get('carbon_high_saved_pct', 0):+.1f}%",
+                    f"{g.get('attributed_carbon_mid_diff_pct', 0):+.1f}%",
+                    f"{g.get('attributed_carbon_high_diff_pct', 0):+.1f}%",
                 ))
     if dis_grid_rows:
         for row in dis_grid_rows:
             lines.append("| " + " | ".join(row) + " |")
     else:
-        lines.append("| *(No disagreements in this snapshot)* | — | — | — | — | — |")
+        lines.append("| *(No disagreements in this snapshot)* | - | - | - | - | - |")
 
     lines.extend([
         "",
         "## 3. Full task carbon vs. cheapest (`:floor`) per model (`strategy='high'`)",
         "",
-        "| Model | Endpoints (pinned) | Full-carbon pick | Mid / High mg | $/1k reqs | Cheapest (`:floor`) | Mid / High mg | $/1k reqs | Mid CO2e saved | Cost delta |",
-        "|---|---:|---|---:|---:|---|---:|---:|---:|---:|",
+        "| Model | Endpoints (pinned) | Abstain (tie-set) | Full-carbon pick | Mid / High mg | $/1k reqs | Cheapest (`:floor`) | Mid / High mg | $/1k reqs | Attributed mid diff | Cost delta |",
+        "|---|---:|---|---|---:|---:|---|---:|---:|---:|---:|",
     ])
     for r in audit["models"]:
         fc = r["high"]["full_carbon"]
         ch = r["high"]["cheapest"]
+        ab = r["high"].get("abstention", {})
+        ab_s = f"yes ({len(ab.get('tie_tags', []))}/{r['n_endpoints']})" if ab.get("abstain") else "no"
         fc_mg = f"{fc['carbon_g_mid']*1000:.1f} / {fc['carbon_g_high']*1000:.1f}"
-        fc_c = f"${fc['task_cost_usd']*1000:.3f}" if fc["task_cost_usd"] is not None else "—"
+        fc_c = f"${fc['task_cost_usd']*1000:.3f}" if fc["task_cost_usd"] is not None else "-"
         if ch:
             ch_mg = f"{ch['carbon_g_mid']*1000:.1f} / {ch['carbon_g_high']*1000:.1f}"
-            ch_c = f"${ch['task_cost_usd']*1000:.3f}" if ch["task_cost_usd"] is not None else "—"
-            saved = "0.0% (same)" if not ch["disagrees_with_carbon"] else f"**{ch.get('carbon_mid_saved_pct', 0):+.1f}%**"
+            ch_c = f"${ch['task_cost_usd']*1000:.3f}" if ch["task_cost_usd"] is not None else "-"
+            saved = "0.0% (same)" if not ch["disagrees_with_carbon"] else f"**{ch.get('attributed_carbon_mid_diff_pct', 0):+.1f}%**"
             cd = ch.get("cost_delta_pct")
-            cd_s = "0.0%" if not ch["disagrees_with_carbon"] else (f"{cd:+.0f}%" if cd is not None else "—")
+            cd_s = "0.0%" if not ch["disagrees_with_carbon"] else (f"{cd:+.0f}%" if cd is not None else "-")
             ch_tag = f"`{ch['tag']}`"
         else:
-            ch_tag = ch_mg = ch_c = saved = cd_s = "—"
+            ch_tag = ch_mg = ch_c = saved = cd_s = "-"
         lines.append(
-            f"| `{r['model']}` | {r['n_endpoints']} ({r['n_pinned']}) | `{fc['tag']}` | {fc_mg} | {fc_c} | "
+            f"| `{r['model']}` | {r['n_endpoints']} ({r['n_pinned']}) | {ab_s} | `{fc['tag']}` | {fc_mg} | {fc_c} | "
             f"{ch_tag} | {ch_mg} | {ch_c} | {saved} | {cd_s} |"
         )
 
@@ -226,9 +235,10 @@ def render_markdown(audit: dict, source_note: str) -> str:
         "",
         "## 4. Key findings for carbon-aware routing",
         "",
-        "1. **Grid-only vs. full task carbon:** Where a model is served across heterogeneous hardware fleets or quantizations (e.g. FP4 on Blackwell/GB200 vs. BF16/FP8 on Hopper/MI300X, or non-GPU proxies with wide bands), ranking on `PUE × grid intensity` alone misses 2–4× IT energy differences and picks a higher-carbon endpoint.",
-        "2. **Price vs. carbon (`:floor` baseline):** Cheapest endpoints on OpenRouter are frequently unpinned multi-region or high-intensity pools, whereas full-carbon routing favors pinned clean-grid or efficient-hardware endpoints—at a measurable, model-dependent cost delta.",
-        "3. **Telemetry gap (`:nitro` / latency):** OpenRouter's public `/endpoints` response frequently returns `null` for `throughput_last_30m` and `latency_last_30m`, meaning external customers cannot compare speed vs. carbon systematically without active probing or provider telemetry disclosure.",
+        f"1. **Endpoint abstention dominates under today's disclosure ({sh['n_abstain']}/{sh['n_models']} models):** Because OpenRouter providers rarely pin a single region or report metered per-endpoint energy, uncertainty bands overlap across endpoints of the same model. Choosing a smaller/sparser model is currently a far more reliable lever than single-model endpoint routing, and this real-world abstention rate is the strongest empirical case for provider disclosure.",
+        "2. **Attribution vs. physical abatement:** Ranking on average location-based grid intensity reallocates Scope 2 attribution; it does not guarantee physical system-wide emission reductions without marginal/consequential signals or operator capacity control. Furthermore, conservative `high` differences are positive by construction (since `high` minimises that bound) and can carry significant price markups.",
+        "3. **Grid-only vs. full task carbon:** Where a model is served across heterogeneous hardware fleets or quantizations (e.g. FP4 on Blackwell/GB200 vs. BF16/FP8 on Hopper/MI300X), ranking on `PUE x grid intensity` alone misses 2-4x IT energy differences.",
+        "4. **Telemetry gap (`:nitro` / latency):** OpenRouter's public `/endpoints` response frequently returns `null` for `throughput_last_30m` and `latency_last_30m`, meaning external customers cannot compare speed vs. carbon systematically without active probing or provider telemetry disclosure.",
         "",
     ])
     return "\n".join(lines)

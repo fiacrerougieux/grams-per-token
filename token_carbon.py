@@ -60,7 +60,7 @@ FP4_EMULATION_PENALTY_BAND = (1.30, 1.60, 1.90)  # non-FP4-native GPUs (Hopper/C
 PREFILL_WH_PER_B_ACTIVE_BF16 = 7.9e-7
 PREFILL_MFU_BAND = (0.65, 0.50, 0.35)      # (low energy, mid, high energy) MFU
 CACHE_READ_FRACTION_BAND = (0.02, 0.05, 0.10)  # cached KV read energy as fraction of e_lin
-DEFAULT_L_STAR = 35_000.0                  # Krupp et al. (arXiv:2610.39621) quadratic crossover
+DEFAULT_L_STAR = 35_000.0                  # derived from Krupp et al. (arXiv:2610.39621) Mistral-Small beta1/beta2
 DEFAULT_L_KV = 12_000.0                    # fallback KV-cache decode scaling length
 
 # Whole-node IT / GPU-only ratio for normalizing gpu_measured InferenceX rows
@@ -149,7 +149,7 @@ MODEL_ARCH: dict[str, str] = {
 }
 
 # Per-model quadratic prefill crossover L_star from published attention/FFN layer geometry
-# (Krupp et al. arXiv:2610.39621). Decode KV scaling L_kv is strictly architecture-level
+# (Mistral-Small coefficients from Krupp et al. arXiv:2610.39621; other models derived via FLOP scaling). Decode KV scaling L_kv is strictly architecture-level
 # (never tuned per model) to keep InferenceX 8k/1k vs 1k/1k validation out-of-sample.
 MODEL_L_STAR: dict[str, float] = {
     "deepseek/deepseek-chat": 30_000.0,
@@ -370,7 +370,7 @@ def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None) -> tuple[float
     if not btm_spec or grid_entry.get("zone") not in set(btm_spec.get("zones") or []):
         return (i_grid, i_grid, i_grid)
     basis_s = grid_entry.get("basis") or ""
-    is_direct = "direct" in basis_s or "NESO" in basis_s
+    is_direct = "direct" in basis_s and "lifecycle" not in basis_s
     ef_lo, ef_mid, ef_hi = btm_spec["ef_direct"] if is_direct else btm_spec["ef_lifecycle"]
     f_lo, f_hi = btm_spec["f_btm"]
     f_mid = 0.5 * (f_lo + f_hi)
@@ -675,7 +675,7 @@ def moe_weight_gb(total_b: float, active_b: float, num_experts: int, active_expe
                   mode: str = "skewed") -> float:
     """Effective weight GB read per MoE decode step using coupon-collector expert coverage.
 
-    mode='skewed' uses empirical ShareGPT coverage B_eff = 1.44 * B^0.62 (arXiv:2510.08055);
+    mode='skewed' uses a repo-fitted power law B_eff = 1.44 * B^0.62 fitted to the Qwen3-30B-A3B ShareGPT coverage table in arXiv:2510.08055;
     mode='uniform' uses B_eff = B (upper routing-coverage bound).
     """
     denom = max(num_experts - active_experts, 1)
@@ -1245,7 +1245,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     live_n = sum(1 for g in valid_grid if not g["source"].startswith("fallback"))
     if live_n < len(valid_grid):
         notes.append("some zones use annual-average fallback (data/annual_intensity.json), not live data")
-    bases = {("direct" if "direct" in (g.get("basis") or "") or "NESO" in (g.get("basis") or "")
+    bases = {("direct" if ("direct" in (g.get("basis") or "") and "lifecycle" not in (g.get("basis") or ""))
               else "lifecycle")
              for g in valid_grid if g.get("basis")}
     if len(bases) > 1:
@@ -1266,7 +1266,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     denom = max(t_out, 1)
 
     if is_unlisted_model:
-        notes.append("closed/unlisted model: parameter counts are user-estimated (widened ±50% size band via log-RSS)")
+        notes.append("closed/unlisted model: parameter counts are user-estimated (widened -35%/+55% size band via log-RSS)")
     if btm_applied_zones:
         f_lo, f_hi = btm_spec["f_btm"]
         notes.append(

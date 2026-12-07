@@ -5,13 +5,13 @@
     "zones": "Electricity Maps zone keys (US-MIDA-PJM, FI) or cloud regions (aws:us-east-1), resolved by grid.resolve_zone. '@NAME' expands to a group below.",
     "confidence": "official = provider's own docs name the sites; declared = OpenRouter 'datacenters' field (country only); reported = trade press / third-party trackers; inferred = our guess from HQ, DNS or partners; unknown = location not knowable, range over a broad mix.",
     "lookup": "tags[endpoint tag qualifier] first, then data_region[gen.data_region], then zones. Weights are not modelled: candidates form a min/median/max range.",
-    "pue": "Optional published fleet-wide PUE (Google 1.09, AWS 1.14, Azure 1.17, Baidu 1.20, Nebius 1.25) with pue_source; otherwise pue_class narrows the unpublished band (hyperscaler 1.06-1.20, ai_factory 1.10-1.30, neocloud_colo 1.15-1.40, chinese_hyperscale 1.18-1.26, retail_colo 1.30-1.60; unknown defaults to 1.10-1.56, mid 1.25).",
+    "pue": "Optional published fleet-wide PUE (Google 1.09, AWS 1.14, Azure 1.17, Nebius 1.25) with pue_source; otherwise pue_class narrows the unpublished band (hyperscaler 1.06-1.20, ai_factory 1.10-1.30, neocloud_colo 1.15-1.40, chinese_hyperscale 1.18-1.26, retail_colo 1.30-1.60; unknown defaults to 1.10-1.56, mid 1.25).",
     "btm": "Optional zone-scoped behind-the-meter fossil gas blend {zones, f_btm: [lo, hi], ef_lifecycle: [lo, mid, hi], ef_direct: [lo, mid, hi], fuel}. Blends only listed zones on matching direct/lifecycle basis.",
     "caveat": "No source says how a provider splits traffic between its sites. City/region -> grid zone mapping is ours unless the zone is a cloud region id. Re-check before citing.",
     "report": "reports/OpenRouter provider data centre locations.md"
   },
   "groups": {
-    "US": ["US-MIDA-PJM", "US-TEX-ERCO", "US-CAL-CISO", "US-MIDW-MISO", "US-NW-BPAT", "US-SE-SOCO"],
+    "US": ["US-MIDA-PJM", "US-TEX-ERCO", "US-CAL-CISO", "US-MIDW-MISO", "US-NW-BPAT", "US-SE-SOCO", "US-NY-NYIS", "US-NE-ISNE", "US-CENT-SWPP"],
     "EU": ["IE", "NL", "BE", "SE-SE3", "FI", "FR", "DE"],
     "GLOBAL": ["US-MIDA-PJM", "US-TEX-ERCO", "US-CAL-CISO", "US-MIDW-MISO", "US-NW-BPAT", "IE", "DE", "SE-SE3", "FR", "GB", "SG"]
   },
@@ -65,7 +65,7 @@
     "OpenAI": {
       "zones": ["azure:eastus", "azure:eastus2", "US-TEX-ERCO"],
       "data_region": {"europe": ["@EU"]},
-      "pue_class": "neocloud_colo",
+      "pue_class": "ai_factory",
       "btm": {
         "zones": ["US-TEX-ERCO"],
         "f_btm": [0.00, 0.50],
@@ -261,10 +261,9 @@
       "basis": "Declared ['US']; api.stepfun.ai resolves to an Alibaba us-east-1 (Virginia) load balancer.", "sources": []},
     "SiliconFlow": {"zones": ["@US"], "pue_class": "chinese_hyperscale", "confidence": "declared", "basis": "Declared ['US'].", "sources": []},
     "Baidu": {
-      "zones": ["CN"], "pue": 1.20, "pue_class": "chinese_hyperscale",
-      "pue_source": "https://esg.baidu.com/",
+      "zones": ["CN"], "pue_class": "chinese_hyperscale",
       "confidence": "inferred",
-      "basis": "HQ plus DNS (Hong Kong edge, CN backend). Baidu 2025 ESG Report fleet PUE 1.20.",
+      "basis": "HQ plus DNS (Hong Kong edge, CN backend). Uses chinese_hyperscale PUE class (1.18-1.26); previously cited 1.20 PUE could not be verified in FY2025 20-F.",
       "sources": ["https://esg.baidu.com/"]
     },
     "StreamLake": {"zones": ["CN"], "pue_class": "chinese_hyperscale", "confidence": "inferred", "basis": "HQ only.", "sources": []},

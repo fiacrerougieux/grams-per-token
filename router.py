@@ -1,19 +1,21 @@
 """router: carbon-aware endpoint selection for OpenRouter models.
 
-Fetches the live endpoints for an OpenRouter model (no API key required for the
-public catalogue), maps each endpoint's provider + regional tag to grid zones
-and hardware fleet, estimates full per-request operational CO2e (IT energy x
-PUE x grid intensity) via token_carbon.py, and ranks them alongside price,
-grid-only, and speed baselines.
+Fetches the live endpoints for an OpenRouter model (requires network access to
+openrouter.ai; no API key required for the public catalogue), maps each
+endpoint's provider + regional tag to grid zones and hardware fleet, estimates
+full per-request attributed operational CO2e (IT energy x PUE x grid intensity)
+via token_carbon.py, and ranks them alongside price, grid-only, and speed
+baselines.
 
-Default ranking uses the *upper bound* ('high') of the full task footprint when
-model parameters are known (falling back to worst-case PUE x gCO2e/kWh when no
-model size is supplied). That combines hardware/quantization efficiency with
-grid cleanliness and rewards pinned, verifiable endpoints.
+Accounting & abstention note: rankings use location-based average grid intensity
+(Scope 2 attribution, not guaranteed physical/consequential abatement). When the
+top-ranked endpoint's paired uncertainty band overlaps alternatives (P < 0.85),
+the router flags an abstention tie-set rather than claiming a confident winner.
 """
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import urllib.parse
 import urllib.request
@@ -440,12 +442,95 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
     return scored
 
 
+def _paired_log_sigma(a: EndpointScore, b: EndpointScore, use_carbon: bool) -> tuple[float, float, float]:
+    """Return (mid_a, mid_b, combined_log_sigma) cancelling shared model-energy terms when identical."""
+    same_it = (
+        use_carbon
+        and a.model == b.model
+        and a.hardware_class == b.hardware_class
+        and a.energy_tier == b.energy_tier
+        and a.quantization == b.quantization
+        and a.it_wh_mid == b.it_wh_mid
+    )
+    if use_carbon and not same_it:
+        lo_a, mid_a, hi_a = a.carbon_g_low, a.carbon_g_mid, a.carbon_g_high
+        lo_b, mid_b, hi_b = b.carbon_g_low, b.carbon_g_mid, b.carbon_g_high
+    else:
+        # Either grid-only mode or identical IT energy path: compare PUE x grid intensity directly.
+        lo_a, mid_a, hi_a = a.intensity_low * a.pue_low, a.intensity_mid * a.pue, a.intensity_high * a.pue_high
+        lo_b, mid_b, hi_b = b.intensity_low * b.pue_low, b.intensity_mid * b.pue, b.intensity_high * b.pue_high
+    sig_a = math.log(hi_a / lo_a) / (2.0 * 1.645) if (lo_a and hi_a and hi_a > lo_a > 0) else 0.0
+    sig_b = math.log(hi_b / lo_b) / (2.0 * 1.645) if (lo_b and hi_b and hi_b > lo_b > 0) else 0.0
+    return float(mid_a or 0.0), float(mid_b or 0.0), math.hypot(sig_a, sig_b)
+
+
+def paired_prob_lower(a: EndpointScore, b: EndpointScore) -> float:
+    """Approximate P(attributed CO2e(a) < attributed CO2e(b)), cancelling identical model/HW terms."""
+    use_carbon = a.carbon_g_mid is not None and b.carbon_g_mid is not None
+    mid_a, mid_b, sigma = _paired_log_sigma(a, b, use_carbon)
+    if mid_a <= 0 or mid_b <= 0:
+        return 0.5
+    diff = math.log(mid_b / mid_a)
+    if sigma < 1e-9:
+        return 1.0 if diff > 1e-9 else (0.0 if diff < -1e-9 else 0.5)
+    return 0.5 * (1.0 + math.erf(diff / (sigma * math.sqrt(2.0))))
+
+
+def confidence_tie_set(scores: list[EndpointScore], *, threshold: float = 0.85) -> dict:
+    """Assess whether scores[0] is confidently lower-carbon than all alternatives.
+
+    Returns a dict with:
+      - abstain: True when at least one alternative has P(best < alt) < threshold
+      - threshold: probability cutoff (default 0.85)
+      - best_tag: scores[0].tag
+      - min_prob_lower: lowest P(best < alt) across alternatives (1.0 if single endpoint)
+      - tie_tags: list of tags in the indistinguishable tie-set (always includes best_tag)
+      - interval_overlaps_all: True if scores[0]'s full [low, high] band overlaps every alternative
+    """
+    if not scores:
+        return {"abstain": False, "threshold": threshold, "best_tag": None,
+                "min_prob_lower": 1.0, "tie_tags": [], "interval_overlaps_all": False}
+    best = scores[0]
+    if len(scores) == 1:
+        return {"abstain": False, "threshold": threshold, "best_tag": best.tag,
+                "min_prob_lower": 1.0, "tie_tags": [best.tag], "interval_overlaps_all": False}
+    use_carbon = all(s.carbon_g_mid is not None for s in scores)
+    tie_tags = [best.tag]
+    min_p = 1.0
+    overlaps_all = True
+    for alt in scores[1:]:
+        p = paired_prob_lower(best, alt)
+        if p < min_p:
+            min_p = p
+        if p < threshold:
+            tie_tags.append(alt.tag)
+        if use_carbon:
+            ov = (best.carbon_g_high >= alt.carbon_g_low) and (alt.carbon_g_high >= best.carbon_g_low)
+        else:
+            ov = ((best.intensity_high * best.pue_high) >= (alt.intensity_low * alt.pue_low)
+                  and (alt.intensity_high * alt.pue_high) >= (best.intensity_low * best.pue_low))
+        if not ov:
+            overlaps_all = False
+    return {
+        "abstain": len(tie_tags) > 1,
+        "threshold": threshold,
+        "best_tag": best.tag,
+        "min_prob_lower": round(min_p, 3),
+        "tie_tags": tie_tags,
+        "interval_overlaps_all": overlaps_all,
+    }
+
+
 def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> dict:
-    """Compare the winning endpoint under full-carbon, grid-only, price, and speed baselines."""
+    """Compare the winning endpoint under full-carbon, grid-only, price, and speed baselines.
+
+    Differences are location-based attributed Scope 2 CO2e deltas, not physical abatement claims.
+    """
     if not scores:
         return {}
     has_carbon = all(s.carbon_g_mid is not None for s in scores)
-    fc_win = min(scores, key=_sort_key_for("carbon" if has_carbon else "grid", strategy))
+    fc_ranked = sorted(scores, key=_sort_key_for("carbon" if has_carbon else "grid", strategy))
+    fc_win = fc_ranked[0]
     fc_mid_win = min(scores, key=_sort_key_for("carbon" if has_carbon else "grid", "mid"))
     grid_win = min(scores, key=_sort_key_for("grid", strategy))
 
@@ -478,9 +563,9 @@ def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> 
             "latency_p50_ms": ep.latency_p50_ms,
         }
         if has_carbon and ep.carbon_g_mid and ref.carbon_g_mid:
-            # Positive savings means full-carbon winner emits less than this baseline.
-            out["carbon_mid_saved_pct"] = round((ep.carbon_g_mid - ref.carbon_g_mid) / ep.carbon_g_mid * 100.0, 2)
-            out["carbon_high_saved_pct"] = round((ep.carbon_g_high - ref.carbon_g_high) / ep.carbon_g_high * 100.0, 2)
+            # Positive value means the full-carbon pick has lower attributed CO2e than this baseline.
+            out["attributed_carbon_mid_diff_pct"] = round((ep.carbon_g_mid - ref.carbon_g_mid) / ep.carbon_g_mid * 100.0, 2)
+            out["attributed_carbon_high_diff_pct"] = round((ep.carbon_g_high - ref.carbon_g_high) / ep.carbon_g_high * 100.0, 2)
         if ep.task_cost_usd is not None and ref.task_cost_usd is not None and ep.task_cost_usd > 0:
             out["cost_delta_pct"] = round((ref.task_cost_usd - ep.task_cost_usd) / ep.task_cost_usd * 100.0, 2)
         return out
@@ -489,6 +574,7 @@ def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> 
         "strategy": strategy,
         "n_endpoints": len(scores),
         "has_carbon": has_carbon,
+        "abstention": confidence_tie_set(fc_ranked),
         "full_carbon": _entry(fc_win, fc_win),
         "full_carbon_mid": _entry(fc_mid_win, fc_win),
         "grid_only": _entry(grid_win, fc_win),
@@ -577,7 +663,7 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
         g = cmp.get("grid_only")
         if g:
             if g["disagrees_with_carbon"]:
-                b_parts.append(f"grid-only={g['tag']} ({g.get('carbon_mid_saved_pct', 0):+.0f}% mid CO2e saved by full carbon)")
+                b_parts.append(f"grid-only={g['tag']} ({g.get('attributed_carbon_mid_diff_pct', 0):+.0f}% attributed mid CO2e diff)")
             else:
                 b_parts.append(f"grid-only={g['tag']} (agrees)")
         ch = cmp.get("cheapest")
@@ -585,15 +671,26 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
             if ch["disagrees_with_carbon"]:
                 cd = ch.get("cost_delta_pct")
                 cd_s = f", {cd:+.0f}% cost" if cd is not None else ""
-                b_parts.append(f"cheapest={ch['tag']} ({ch.get('carbon_mid_saved_pct', 0):+.0f}% mid CO2e saved{cd_s})")
+                b_parts.append(f"cheapest={ch['tag']} ({ch.get('attributed_carbon_mid_diff_pct', 0):+.0f}% attributed mid CO2e diff{cd_s})")
             else:
                 b_parts.append(f"cheapest={ch['tag']} (agrees)")
         fa = cmp.get("fastest")
         if fa:
             b_parts.append(f"fastest={fa['tag']} ({fa['throughput_p50_tps']:.0f} tok/s)")
         if b_parts:
-            lines.append("Baselines: " + " | ".join(b_parts))
-    lines.append(f"Recommended OpenRouter provider filter: {json.dumps(best.provider_preference())}")
+            lines.append("Baselines (location-based attribution, not guaranteed abatement): " + " | ".join(b_parts))
+    tie = confidence_tie_set(scores)
+    if tie["abstain"]:
+        shown = ", ".join(tie["tie_tags"][:4]) + (f", +{len(tie['tie_tags']) - 4} more" if len(tie["tie_tags"]) > 4 else "")
+        lines.append(
+            f"Abstention: no confident carbon winner under current provider disclosure "
+            f"({len(tie['tie_tags'])}/{len(scores)} endpoints overlap at P>=85%; min P={tie['min_prob_lower']:.2f}; tie-set: {shown})."
+        )
+        tie_pref = {"order": tie["tie_tags"], "allow_fallbacks": True}
+        lines.append(f"Tie-set OpenRouter provider filter (or pick cheapest in tie-set): {json.dumps(tie_pref)}")
+        lines.append(f"Conservative upper-bound pick only (allow_fallbacks=False disables failover): {json.dumps(best.provider_preference())}")
+    else:
+        lines.append(f"Recommended OpenRouter provider filter (P>=85% lower attributed CO2e): {json.dumps(best.provider_preference())}")
     return "\n".join(lines)
 
 

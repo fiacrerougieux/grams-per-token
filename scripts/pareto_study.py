@@ -808,6 +808,25 @@ def analyze(dataset: dict) -> dict:
         g_solved = tot_g / solved if solved else float("inf")
         c_task = tot_cost / n
         c_solved = tot_cost / solved if solved else float("inf")
+        # Expected performance under a realistic noisy verifier (TPR=0.80 accept pass, FPR=0.20 falsely accept fail),
+        # before charging any verifier inference energy.
+        tpr, fpr = 0.80, 0.20
+        exp_g_noisy = 0.0
+        exp_solv_noisy = 0.0
+        for iid in ids:
+            e1 = m1[iid]["co2_pjm_g"]
+            e2 = m2[iid]["co2_pjm_g"]
+            r1 = bool(m1[iid]["resolved"])
+            r2 = bool(m2[iid]["resolved"])
+            if r1:
+                exp_g_noisy += e1 + (1.0 - tpr) * e2
+                exp_solv_noisy += tpr * 1.0 + (1.0 - tpr) * (1.0 if r2 else 0.0)
+            else:
+                exp_g_noisy += e1 + (1.0 - fpr) * e2
+                exp_solv_noisy += (1.0 - fpr) * (1.0 if r2 else 0.0)
+        noisy_res_pct = 100.0 * exp_solv_noisy / n
+        noisy_g_solved = exp_g_noisy / exp_solv_noisy if exp_solv_noisy > 0 else float("inf")
+
         s2_row = next(r for r in open_rows if r["key"] == k2)
         cascades.append({
             "stage1": k1,
@@ -824,6 +843,10 @@ def analyze(dataset: dict) -> dict:
             "delta_g_solved_vs_s2_pct": round(
                 100.0 * (g_solved - s2_row["std_pjm_g_per_solved"]) / s2_row["std_pjm_g_per_solved"], 1
             ),
+            "noisy_verifier_tpr": tpr,
+            "noisy_verifier_fpr": fpr,
+            "noisy_resolved_pct": round(noisy_res_pct, 1),
+            "noisy_g_per_solved": round(noisy_g_solved, 3),
         })
 
     return {
@@ -995,7 +1018,7 @@ def build_svg(res: dict) -> str:
     lines.append(f'<circle cx="{lx+16}" cy="{ly+38}" r="4.5" fill="#2563eb"/>')
     lines.append(f'<text x="{lx+28}" y="{ly+42}" font-size="11" fill="#111827">Dominated open-weight model</text>')
     lines.append(f'<polygon points="{lx+16},{ly+52} {lx+21.5},{ly+57.5} {lx+16},{ly+63} {lx+10.5},{ly+57.5}" fill="#d97706"/>')
-    lines.append(f'<text x="{lx+28}" y="{ly+61}" font-size="11" fill="#111827">2-stage cascade (extends Pareto curve)</text>')
+    lines.append(f'<text x="{lx+28}" y="{ly+61}" font-size="11" fill="#111827">Oracle 2-stage upper bound (hidden test)</text>')
 
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
@@ -1028,6 +1051,11 @@ def build_report(res: dict) -> str:
     mm_glm_cascade = next(c for c in res["cascades"] if c["stage1"] == "minimax-m2.5" and c["stage2"] == "glm-5")
     grid_ratio = res["pjm_g_kwh"] / res["fi_g_kwh"]
 
+    kimi_row = next(r for r in open_rows if r["key"] == "kimi-k2.5")
+    glm5_row = next(r for r in open_rows if r["key"] == "glm-5")
+    mm2_row = next(r for r in open_rows if r["key"] == "minimax-m2")
+    mm25_row = next(r for r in open_rows if r["key"] == "minimax-m2.5")
+
     lines: list[str] = [
         "# Performance vs. CO2e Pareto Frontier (SWE-bench Verified, $0 Study)",
         "",
@@ -1040,7 +1068,7 @@ def build_report(res: dict) -> str:
         "## Headline findings",
         "",
         f"1. **Carbon per solved task varies by `{ratio_hi_lo:.1f}x` across open-weight coding models** on the exact same "
-        f"hardware (`H200`, `US-MIDA-PJM` `{res['pjm_g_kwh']} g/kWh`, PUE `{res['std_pue']}`): from "
+        f"hardware (`H200`, `US-MIDA-PJM` `{res['pjm_g_kwh']} g/kWh` lifecycle, PUE `{res['std_pue']}`): from "
         f"**`{lowest_g_solved['std_pjm_g_per_solved']:.2f} gCO2e/solved`** ({lowest_g_solved['label']}, "
         f"`{lowest_g_solved['resolved_sample_pct']:.0f}%` sample / `{lowest_g_solved['resolved_500_pct']:.1f}%` full-500) up to "
         f"**`{highest_g_solved['std_pjm_g_per_solved']:.2f} gCO2e/solved`** ({highest_g_solved['label']}, "
@@ -1048,9 +1076,9 @@ def build_report(res: dict) -> str:
         f"2. **Within the frontier open-weight cohort (`>= 70%` full-500 Verified), model choice alone creates a "
         f"`{hi_spread:.1f}x` carbon gap:** {hi_clean['label']} (`{hi_clean['resolved_500_pct']:.1f}%` full-500) emits "
         f"**`{hi_clean['std_pjm_g_per_solved']:.2f} g/solved`** versus **`{hi_dirty['std_pjm_g_per_solved']:.2f} g/solved`** "
-        f"for {hi_dirty['label']} (`{hi_dirty['resolved_500_pct']:.1f}%` full-500), with Kimi K2.5 (`34.45 g/solved`) and "
-        f"GLM 5 (`40.00 g/solved`) in between. Active parameter count (`10B` vs `37–40B`), prompt-cache hit rate, and "
-        f"reasoning-token verbosity drive the spread.",
+        f"for {hi_dirty['label']} (`{hi_dirty['resolved_500_pct']:.1f}%` full-500), with Kimi K2.5 "
+        f"(`{kimi_row['std_pjm_g_per_solved']:.2f} g/solved`) and GLM 5 (`{glm5_row['std_pjm_g_per_solved']:.2f} g/solved`) "
+        f"in between. Active parameter count (`10B` vs `37-40B`), prompt-cache hit rate, and reasoning-token verbosity drive the spread.",
         f"3. **The cheapest model is *not* the lowest-carbon model:** `{cheapest_open['label']}` is the cheapest option in "
         f"the entire 15-model suite (`\\${cheapest_open['cost_per_solved_usd']:.3f}/solved`, sitting on the Cost Pareto "
         f"frontier), yet emits **`{cheap_vs_clean_std:.1f}x` more CO2e per solved task** than `{lowest_g_solved['label']}` "
@@ -1065,11 +1093,16 @@ def build_report(res: dict) -> str:
         f"5. **Grid siting (`{grid_ratio:.1f}x`, US-PJM `{res['pjm_g_kwh']}` vs Finland `{res['fi_g_kwh']} g/kWh`) stacks "
         f"multiplicatively with model choice:** running `{lowest_g_solved['short']}` on a clean European grid drops carbon "
         f"to **`{lowest_g_solved['std_fi_g_per_solved']:.2f} g/solved`**.",
-        f"6. **2-stage test-gated cascades extend the Pareto frontier past every single model:** "
-        f"`{mm_glm_cascade['label']}` lifts resolve rate to **`{mm_glm_cascade['resolved_pct']:.0f}%`** (`+11 pp` over GLM 5 "
-        f"alone) while cutting carbon **`-44.5%`** vs GLM 5 (`{mm_glm_cascade['g_per_solved']:.2f} g/solved`), and "
-        f"`{best_cascade['label']}` reaches **`{best_cascade['resolved_pct']:.0f}%`** (beating every single model including "
-        f"Claude 4.5 Opus, Gemini 3 Flash, and GPT 5.2 at `73%` on the same 100 tasks) at **`{best_cascade['g_per_solved']:.2f} g/solved`**.",
+        f"6. **Oracle 2-stage cascade upper bound (and verifier sensitivity):** Under an *oracle* hidden-test escalation gate "
+        f"(upper bound only), `{mm_glm_cascade['label']}` reaches **`{mm_glm_cascade['resolved_pct']:.0f}%`** "
+        f"(`{mm_glm_cascade['delta_res_vs_s2_pp']:+.0f} pp` vs GLM 5 alone) at `{mm_glm_cascade['g_per_solved']:.2f} g/solved` "
+        f"(`{mm_glm_cascade['delta_g_solved_vs_s2_pct']:+.1f}%` vs GLM 5), and `{best_cascade['label']}` reaches "
+        f"`{best_cascade['resolved_pct']:.0f}%` at `{best_cascade['g_per_solved']:.2f} g/solved`. However, under a realistic "
+        f"imperfect verifier (`TPR=0.80, FPR=0.20`, excluding verifier inference energy), `{mm_glm_cascade['label']}` drops to "
+        f"`{mm_glm_cascade['noisy_resolved_pct']:.1f}%` at `{mm_glm_cascade['noisy_g_per_solved']:.1f} g/solved` and "
+        f"`{best_cascade['label']}` drops to `{best_cascade['noisy_resolved_pct']:.1f}%` at `{best_cascade['noisy_g_per_solved']:.1f} g/solved` — "
+        f"matching `{mm25_row['short']}` alone (`{mm25_row['resolved_sample_pct']:.0f}%`) at ~2-2.6x its carbon. Deployable "
+        f"cascades therefore require a near-oracle verifier.",
         "",
         "## 1. Open-weight Performance vs. Carbon table (turn-by-turn replay)",
         "",
@@ -1113,8 +1146,10 @@ def build_report(res: dict) -> str:
         f"end of the Pareto frontier), **`Devstral 2 (123B)` drops from `{dev_l['std_pjm_g_per_solved']:.2f}` to "
         f"`{dev_l['std_pjm_inferred_cache_g_per_solved']:.2f} g/solved`**, and **`Kimi K2 Thinking` drops from "
         f"`{kimi_t['std_pjm_g_per_solved']:.2f}` to `{kimi_t['std_pjm_inferred_cache_g_per_solved']:.2f} g/solved`**. "
-        f"Similarly, `MiniMax M2` logged `0.0%` cache hits (`79.22 g/solved`) vs `MiniMax M2.5`'s `94.8%` (`13.22 g/solved`) "
-        f"on the same `230B/10B` architecture — showing how strongly prompt-cache behaviour and reasoning brevity govern agent carbon.",
+        f"Similarly, `MiniMax M2` logged `{mm2_row['cache_rate_pct']:.1f}%` cache hits (`{mm2_row['std_pjm_g_per_solved']:.2f} g/solved`) "
+        f"vs `MiniMax M2.5`'s `{mm25_row['cache_rate_pct']:.1f}%` (`{mm25_row['std_pjm_g_per_solved']:.2f} g/solved`) "
+        f"on the same `230B/10B` architecture — note that this coincides with a harness upgrade from `mini-SWE-agent v1.17.0` "
+        f"to `v2.0.0`, illustrating how strongly prompt-cache behaviour, harness design, and reasoning brevity govern agent carbon.",
         "",
         "## 2. Carbon Pareto vs. Cost Pareto (including closed frontier anchors)",
         "",
@@ -1148,22 +1183,23 @@ def build_report(res: dict) -> str:
         f"- **Open-weight Carbon Pareto frontier (`gCO2e/task`, actual logged providers):** "
         f"`{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['actual_provider_per_task'])}`",
         "",
-        "## 3. Empirical 2-stage escalation cascades (same 100 instances)",
+        "## 3. Oracle 2-stage escalation upper bounds & noisy-verifier sensitivity (same 100 instances)",
         "",
-        "Because every model was evaluated on the **exact same 100 SWE-bench Verified repositories**, we can test real "
-        "2-stage cascades with zero synthetic assumptions: run Stage 1 first; if the repository's unit tests pass, stop "
-        "(pay only Stage 1); if they fail, escalate to Stage 2 (pay Stage 1 + Stage 2). Values use standardized H200 US-PJM.",
+        "Because every model was evaluated on the **exact same 100 SWE-bench Verified repositories**, we can compute the "
+        "**oracle upper bound** of 2-stage escalation (escalating on SWE-bench's hidden `FAIL_TO_PASS` `resolved` flag, which "
+        "a real agent does not observe) alongside an **imperfect-verifier sensitivity check** (`TPR = 0.80` accepting passing "
+        "patches, `FPR = 0.20` falsely accepting failing patches, before charging verifier inference energy). Values use standardized H200 US-PJM.",
         "",
-        "| Cascade (Stage 1 -> Stage 2) | Escalated% | Combined Res% | Delta Res vs S2 | gCO2e/task | gCO2e/solved | Delta g/solved vs S2 | Cost/solved |",
+        "| Cascade (Stage 1 -> Stage 2) | Oracle Esc% | Oracle Res% | Oracle g/solved | Delta g/solved vs S2 | Noisy Verifier Res% (TPR 0.8 / FPR 0.2) | Noisy Verifier g/solved | Oracle Cost/solved |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
     for c in sorted(res["cascades"], key=lambda x: (-x["resolved_pct"], x["g_per_solved"])):
-        d_res = f"{c['delta_res_vs_s2_pp']:+.1f} pp"
         d_g = f"{c['delta_g_solved_vs_s2_pct']:+.1f}%"
         lines.append(
-            f"| {c['label']} | {c['escalated_pct']:.0f}% | **{c['resolved_pct']:.0f}%** | {d_res} | "
-            f"{c['g_per_task']:.2f} g | **{c['g_per_solved']:.2f} g** | {d_g} | \\${c['cost_per_solved']:.3f} |"
+            f"| {c['label']} | {c['escalated_pct']:.0f}% | **{c['resolved_pct']:.0f}%** | "
+            f"**{c['g_per_solved']:.2f} g** | {d_g} | {c['noisy_resolved_pct']:.1f}% | "
+            f"{c['noisy_g_per_solved']:.2f} g | \\${c['cost_per_solved']:.3f} |"
         )
 
     lines += [
@@ -1173,17 +1209,25 @@ def build_report(res: dict) -> str:
         "- **Zero API spend, 100% public data:** All trajectories come from the MIT-licensed `SWE-bench/swe-bench.github.io` "
         "leaderboard and public `s3://swe-bench-submissions/bash-only/` bucket. The compact turn-level dataset is cached in "
         "[swebench_pareto_sample.json](../data/swebench_pareto_sample.json) so this report reproduces offline.",
-        "- **Sample representativeness:** Compare `Sample Res%` against `(500-inst)` in Table 1; with `N = 100` shared "
-        "instances, binomial standard error is `~4–5 pp`, while per-task token/energy means are well-converged.",
+        "- **SWE-bench Verified contamination & test-suite caveats:** OpenAI discontinued reporting SWE-bench Verified in Feb 2026 "
+        "after auditing specification/test flaws and training contamination, and UTBoost documented false passes concentrated in "
+        "`django` and `sympy` (which make up 61 of our 100 sampled IDs). Memorised fixes use fewer turns and tokens, which can "
+        "bias contaminated models favourably on both axes.",
+        "- **Sample size & single-run variance:** Compare `Sample Res%` against `(500-inst)` in Table 1; with `N = 100` shared "
+        "instances and one run per model, binomial standard error is `~4-5 pp` (paired differences among top models are not "
+        "statistically significant at `N = 100`), and agent run-to-run token variance is unmeasured. Only API inference energy is "
+        "counted (container sandbox CPU, tool-wait idle time, and verifier energy are excluded).",
+        "- **Harness & cache-telemetry confounds:** `MiniMax M2` (`0%` cache) ran on `mini-SWE-agent v1.17.0` while `MiniMax M2.5` "
+        "(`94.8%` cache) ran on `v2.0.0`, and three runs omitted `cached_tokens` altogether.",
         "- **DeepSeek V3.2 sparse attention caveat:** DeepSeek V3.2 shares V3/R1's `671B/37B` parameter count but adds "
         "DeepSeek Sparse Attention (DSA), which reduces long-context attention FLOPs below the standard V3/R1 `L_star` "
         "curve used here; its true long-context prefill energy may be somewhat lower than reported.",
         "- **Why closed models have no CO2e column:** Without published active/total parameter counts, serving hardware, "
         "or region disclosure, attributing gCO2e to Claude, GPT, or Gemini would rely on unverified rumours. Reporting "
         "their exact token usage and cost alongside `*undisclosed*` carbon highlights the disclosure gap directly.",
-        "- **Cascade oracle gate:** Coding tasks have an objective automated test suite, making the pass/fail escalation "
-        "gate realistic for software engineering. Non-verifiable tasks (e.g., strategy memos) require an imperfect verifier "
-        "that would lower cascade efficiency.",
+        "- **Oracle cascade gate:** Section 3's oracle columns gate on SWE-bench's hidden `resolved` flag and represent a "
+        "theoretical upper bound (and `Devstral 24B -> MiniMax M2.5` is a post-hoc union across pairs). As the `TPR 0.8 / FPR 0.2` "
+        "columns show, a moderately noisy verifier erases the accuracy/carbon advantage over running `MiniMax M2.5` alone.",
         "",
     ]
     return "\n".join(lines)

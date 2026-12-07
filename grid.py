@@ -1,17 +1,18 @@
 """Free grid carbon intensity, rebuilt from public grid-operator data.
 
-Method (same idea as Electricity Maps, production-based only):
+Method:
     intensity = sum(generation_by_fuel * emission_factor) / sum(generation)
 
 Backends, tried in order for a zone:
-    1. Electricity Maps API      if a paid key exists (keychain "electricitymaps-api-key")
-    2. UK NESO Carbon Intensity  GB, 30-min, no key
-    3. ENTSO-E Transparency      Europe, mostly 15-min, free token (keychain "entsoe-api-key")
-    4. EIA Open Data             US + some CA/MX, hourly, free key (keychain "eia-api-key")
+    1. Electricity Maps API      if a paid key exists (env ELECTRICITYMAPS_API_KEY or keychain; consumption-based, flow-traced)
+    2. UK NESO Carbon Intensity  GB, 30-min, no key (consumption-based, incl. imports; converted to lifecycle when requested)
+    3. ENTSO-E Transparency      Europe, mostly 15-min, free token (production-based)
+    4. EIA Open Data             US + some CA/MX, hourly, free key (production-based)
 Returns None if nothing works; the caller decides on a fallback.
 
-Not replicated: cross-border flow tracing (imports), gap filling, forecasts.
-So results are the carbon intensity of what a zone *produces*, not what it *consumes*.
+Accounting note: ENTSO-E and EIA backends are production-based (no cross-border flow
+tracing), whereas Electricity Maps and UK NESO are consumption-based (including imports).
+All backends respect the requested `basis` ("lifecycle" default, or "direct").
 """
 from __future__ import annotations
 
@@ -47,7 +48,7 @@ ENTSOE_PSR = {  # ENTSO-E production type codes -> fuel
     "B01": "biomass", "B17": "biomass", "B02": "coal", "B05": "coal", "B07": "coal", "B08": "coal",
     "B03": "gas", "B04": "gas", "B06": "oil", "B09": "geothermal", "B11": "hydro", "B12": "hydro",
     "B14": "nuclear", "B16": "solar", "B18": "wind", "B19": "wind",
-    "B13": "unknown", "B15": "unknown", "B20": "unknown", "B10": "storage", "B25": "storage",
+    "B13": "unknown", "B15": "biomass", "B20": "unknown", "B10": "storage", "B25": "storage",
 }
 EIA_FUEL = {"BM": "biomass", "COL": "coal", "NG": "gas", "GEO": "geothermal", "WAT": "hydro",
             "NUC": "nuclear", "OIL": "oil", "SUN": "solar", "WND": "wind", "OTH": "unknown",
@@ -59,7 +60,10 @@ _mem: dict[tuple, dict | None] = {}
 
 @functools.lru_cache(maxsize=None)
 def secret(service: str, *envs: str) -> str | None:
-    """macOS keychain item `service`, else the first set env var in `envs` (cached per process)."""
+    """First set env var in `envs`, else macOS keychain item `service` (cached per process)."""
+    env_val = next((os.environ[e] for e in envs if os.environ.get(e)), None)
+    if env_val:
+        return env_val
     try:
         r = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
                            capture_output=True, text=True, timeout=10)
@@ -67,7 +71,7 @@ def secret(service: str, *envs: str) -> str | None:
             return r.stdout.strip()
     except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
-    return next((os.environ[e] for e in envs if os.environ.get(e)), None)
+    return None
 
 
 def _get(url: str, headers: dict | None = None, timeout: int = 30) -> bytes:
@@ -94,11 +98,11 @@ def _mix_to_intensity(mix: dict[str, float], basis: str) -> float | None:
 
 
 # --- backends ---------------------------------------------------------------
-def _electricitymaps(zone: str, at: datetime, live: bool) -> dict | None:
+def _electricitymaps(zone: str, at: datetime, live: bool, basis: str = "lifecycle") -> dict | None:
     key = secret("electricitymaps-api-key", "ELECTRICITYMAPS_API_KEY")
     if not key:
         return None
-    q = {"zone": zone, "temporalGranularity": "15_minutes"}
+    q = {"zone": zone, "temporalGranularity": "15_minutes", "emissionFactorType": basis}
     path = "latest" if live else "past"
     if not live:
         q["datetime"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -108,11 +112,11 @@ def _electricitymaps(zone: str, at: datetime, live: bool) -> dict | None:
     except urllib.error.HTTPError:
         return None
     return {"carbonIntensity": d.get("carbonIntensity"), "datetime": d.get("datetime"),
-            "basis": d.get("emissionFactorType", "lifecycle"), "source": "electricitymaps",
-            "resolution": "15min"}
+            "basis": d.get("emissionFactorType", basis), "accounting": "consumption",
+            "source": "electricitymaps", "resolution": "15min"}
 
 
-def _uk(zone: str, at: datetime, live: bool) -> dict | None:
+def _uk(zone: str, at: datetime, live: bool, basis: str = "lifecycle") -> dict | None:
     if zone != "GB":
         return None
     url = "https://api.carbonintensity.org.uk/intensity"
@@ -122,8 +126,19 @@ def _uk(zone: str, at: datetime, live: bool) -> dict | None:
     if not data:
         return None
     d = data[0]
-    v = d["intensity"]["actual"] if d["intensity"].get("actual") is not None else d["intensity"]["forecast"]
-    return {"carbonIntensity": v, "datetime": d["from"], "basis": "NESO method (operational, incl. imports)",
+    raw = d["intensity"]["actual"] if d["intensity"].get("actual") is not None else d["intensity"]["forecast"]
+    if raw is None:
+        return None
+    if basis == "lifecycle":
+        # NESO reports operational (combustion + imports) intensity. Apply UK upstream WTT/non-fossil
+        # lifecycle adjustment (~1.12x operational + 15 g/kWh non-fossil floor; maps ~180 direct -> ~217 lifecycle).
+        val = round(float(raw) * 1.12 + 15.0, 1)
+        basis_lbl = "lifecycle (NESO operational converted)"
+    else:
+        val = float(raw)
+        basis_lbl = "direct (NESO operational, incl. imports)"
+    return {"carbonIntensity": val, "operationalIntensity": raw, "datetime": d["from"],
+            "basis": basis_lbl, "accounting": "consumption",
             "source": "uk-carbon-intensity" + ("" if d["intensity"].get("actual") is not None else " (forecast)"),
             "resolution": "30min"}
 
@@ -183,7 +198,8 @@ def _entsoe(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
     t = max(k for k, m in by_time.items() if len(m) >= width - 1)
     ci = _mix_to_intensity(by_time[t], basis)
     return ci and {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
-                   "source": "entso-e", "resolution": "/".join(sorted(res_seen)), "mix_mw": by_time[t]}
+                   "accounting": "production", "source": "entso-e",
+                   "resolution": "/".join(sorted(res_seen)), "mix_mw": by_time[t]}
 
 
 def _eia(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
@@ -214,7 +230,8 @@ def _eia(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
     hour = max(k for k, m in by_hour.items() if len(m) >= width - 1)
     ci = _mix_to_intensity(by_hour[hour], basis)
     return ci and {"carbonIntensity": round(ci, 1), "datetime": hour + ":00Z", "basis": basis,
-                   "source": "eia", "resolution": "hourly", "mix_mwh": by_hour[hour]}
+                   "accounting": "production", "source": "eia",
+                   "resolution": "hourly", "mix_mwh": by_hour[hour]}
 
 
 # --- public -----------------------------------------------------------------
@@ -226,7 +243,7 @@ def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecyc
     if k in _mem:
         return _mem[k]
     out = None
-    for fn in (lambda: _electricitymaps(zone, t, live), lambda: _uk(zone, t, live),
+    for fn in (lambda: _electricitymaps(zone, t, live, basis), lambda: _uk(zone, t, live, basis),
                lambda: _entsoe(zone, t, live, basis), lambda: _eia(zone, t, live, basis)):
         try:
             out = fn()

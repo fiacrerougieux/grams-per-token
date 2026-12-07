@@ -129,14 +129,36 @@ class RouterTests(unittest.TestCase):
 
         cmp = router.compare_policies(by_carbon, strategy="mid")
         self.assertTrue(cmp["grid_only"]["disagrees_with_carbon"])
-        self.assertGreater(cmp["grid_only"]["carbon_mid_saved_pct"], 0.0)
+        self.assertGreater(cmp["grid_only"]["attributed_carbon_mid_diff_pct"], 0.0)
         self.assertTrue(cmp["cheapest"]["disagrees_with_carbon"])
         self.assertGreater(cmp["cheapest"]["cost_delta_pct"], 0.0)
         self.assertEqual(cmp["fastest"]["tag"], "together/fp8")
         self.assertEqual(cmp["lowest_latency"]["tag"], "together/fp8")
         table = router.format_table(by_carbon, strategy="mid")
         self.assertIn("mgCO2e", table)
-        self.assertIn("Baselines:", table)
+        self.assertIn("Baselines", table)
+        self.assertNotIn("CO2e saved", table)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_abstention_flags_overlapping_endpoints_and_passes_pinned_gap(self, *_):
+        # Overlapping unpinned endpoints of the same model must trigger abstention.
+        eps_overlap = [
+            {"provider_name": "DeepInfra", "tag": "deepinfra/fp8", "quantization": "fp8", "status": 0},
+            {"provider_name": "Together", "tag": "together/fp8", "quantization": "fp8", "status": 0},
+        ]
+        ranked_ov = router.rank_endpoints(eps_overlap, model="qwen/qwen3-32b", strategy="high", rank_by="carbon")
+        tie_ov = router.confidence_tie_set(ranked_ov)
+        self.assertTrue(tie_ov["abstain"])
+        self.assertEqual(len(tie_ov["tie_tags"]), 2)
+        table_ov = router.format_table(ranked_ov)
+        self.assertIn("Abstention: no confident carbon winner", table_ov)
+
+        # Two pinned single-zone endpoints on identical hardware with a large grid gap (SE-SE3 vs IE) should not abstain.
+        with mock.patch("grid.data_centers", return_value=FAKE_DCS):
+            ranked_clear = router.rank_endpoints(SAMPLE_ENDPOINTS[:2], strategy="high")
+        tie_clear = router.confidence_tie_set(ranked_clear)
+        self.assertFalse(tie_clear["abstain"])
+        self.assertEqual(tie_clear["tie_tags"], ["azure/swedencentral"])
 
     @mock.patch("grid.intensity", return_value=None)
     def test_exact_carbon_tie_breaks_by_cheaper_price(self, *_):
