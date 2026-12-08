@@ -542,10 +542,11 @@ def _infer_prefix_cache_turns(turns: list[list[int]]) -> list[list[int]]:
 
 def _turn_it_wh(spec: dict, turns: list[list[int]], *,
                 hardware: str | None, provider: str | None,
-                quant_bits: int, quant_source: str = "user") -> tuple[float, float, float, int]:
+                quant_bits: int, quant_source: str = "user",
+                serving_regime: str = "single_node") -> tuple[float, float, float, int]:
     """Sum turn-by-turn IT energy (lo, mid, hi) in Wh and return representative energy tier.
 
-    Because prefill (quadratic attention) and decode (KV-cache bandwidth) are nonlinear in
+    Because prefill (quadratic attention) and decode (additive KV-cache reads) are nonlinear in
     context length, each agent turn is evaluated individually at its true context length.
     """
     if not turns:
@@ -566,6 +567,7 @@ def _turn_it_wh(spec: dict, turns: list[list[int]], *,
             o_eff, u_tok, c_tok, gen_s,
             quant_bits, quant_source, widen_quant=False,
             hardware=hardware, apply_idle=True,
+            serving_regime=serving_regime,
         )
         lo_sum += est["it_wh_low"]
         mid_sum += est["it_wh_mid"]
@@ -756,23 +758,35 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
 
             std_wh_lo = std_wh_mid = std_wh_hi = 0.0
             act_wh_lo = act_wh_mid = act_wh_hi = 0.0
+            ag_wh_lo = ag_wh_mid = ag_wh_hi = 0.0
             inferred_cache_wh_mid = 0.0
             tiers_std: Counter[int] = Counter()
             inst_map: dict[str, dict] = {}
 
             for iid, v in insts.items():
                 turns = v["turns"]
-                # 1. Standardized H200 FP8 (or native FP4 for Kimi K2.5)
+                # 1. Standardized H200 FP8 (or native FP4 for Kimi K2.5), batched shared API (B=64)
                 s_lo, s_mid, s_hi, s_tier = _turn_it_wh(
                     spec, turns, hardware="H200", provider=None,
                     quant_bits=spec["default_quant"], quant_source="user",
+                    serving_regime="single_node",
                 )
                 std_wh_lo += s_lo
                 std_wh_mid += s_mid
                 std_wh_hi += s_hi
                 tiers_std[s_tier] += 1
 
-                # 2. Actual provider hardware & grid
+                # 2. Dedicated single-stream agent sensitivity (B=1 + unamortized host/idle; arXiv:2609.29707)
+                ag_lo, ag_mid, ag_hi, _ = _turn_it_wh(
+                    spec, turns, hardware="H200", provider=None,
+                    quant_bits=spec["default_quant"], quant_source="user",
+                    serving_regime="agentic_single_stream",
+                )
+                ag_wh_lo += ag_lo
+                ag_wh_mid += ag_mid
+                ag_wh_hi += ag_hi
+
+                # 3. Actual provider hardware & grid
                 a_lo, a_mid, a_hi, _ = _turn_it_wh(
                     spec, turns, hardware=None, provider=actual_prov,
                     quant_bits=spec["default_quant"], quant_source="openrouter",
@@ -826,6 +840,12 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
                 am_lo, am_mid, am_hi, g_lo_p, g_mid_p, g_hi_p, pue_lo_p, pue_mid_p, pue_hi_p
             )
 
+            # Single-stream dedicated agent sensitivity (H200, US-PJM)
+            agm_lo, agm_mid, agm_hi = ag_wh_lo / n, ag_wh_mid / n, ag_wh_hi / n
+            ag_pjm_lo, ag_pjm_mid, ag_pjm_hi = _combine_co2_g(
+                agm_lo, agm_mid, agm_hi, pjm_g, pjm_g, pjm_g, STD_PUE, STD_PUE, STD_PUE
+            )
+
             # Inferred prefix-cache sensitivity (US-PJM)
             inf_pjm_mid = ((inferred_cache_wh_mid / n) / 1000.0) * STD_PUE * pjm_g
 
@@ -837,6 +857,11 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
                 "std_pjm_g_mid": round(pjm_mid, 3),
                 "std_pjm_g_hi": round(pjm_hi, 3),
                 "std_pjm_g_per_solved": round(pjm_mid / res_frac, 3),
+                "agentic_pjm_g_lo": round(ag_pjm_lo, 3),
+                "agentic_pjm_g_mid": round(ag_pjm_mid, 3),
+                "agentic_pjm_g_hi": round(ag_pjm_hi, 3),
+                "agentic_pjm_g_per_solved": round(ag_pjm_mid / res_frac, 3),
+                "agentic_vs_batched_mult": round(ag_pjm_mid / max(pjm_mid, 1e-9), 2),
                 "std_pjm_inferred_cache_g_mid": round(inf_pjm_mid, 3),
                 "std_pjm_inferred_cache_g_per_solved": round(inf_pjm_mid / res_frac, 3),
                 "std_fi_g_mid": round(fi_mid, 3),
@@ -939,9 +964,10 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
                 r["pjm_boot_lo"] = r["pjm_boot_hi"] = r["std_pjm_g_per_solved"]
                 r["pf_prob_pct"] = 0.0
 
-    # Pareto frontiers (open-weight models on standardized H200 US-PJM, actual provider, and cost)
+    # Pareto frontiers (open-weight models on standardized H200 US-PJM, actual provider, single-stream agent, and cost)
     pareto_std_task = _pareto_frontier(open_rows, "std_pjm_g_mid", "resolved_sample_pct")
     pareto_std_solved = _pareto_frontier(open_rows, "std_pjm_g_per_solved", "resolved_sample_pct")
+    pareto_agentic_solved = _pareto_frontier(open_rows, "agentic_pjm_g_per_solved", "resolved_sample_pct")
     pareto_actual_task = _pareto_frontier(open_rows, "actual_g_mid", "resolved_sample_pct")
     pareto_cost_open = _pareto_frontier(open_rows, "mean_cost_usd", "resolved_sample_pct")
     pareto_cost_all = _pareto_frontier(model_rows, "mean_cost_usd", "resolved_sample_pct")
@@ -1039,6 +1065,7 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
         "pareto": {
             "std_pjm_per_task": pareto_std_task,
             "std_pjm_per_solved": pareto_std_solved,
+            "agentic_pjm_per_solved": pareto_agentic_solved,
             "std_pjm_inferred_cache": pareto_std_inferred,
             "std_pjm_inferred_cache_solved": pareto_std_inferred_solved,
             "actual_provider_per_task": pareto_actual_task,
@@ -1381,9 +1408,51 @@ def build_report(res: dict) -> str:
             f"{c['noisy_g_per_solved']:.2f} g | \\${c['cost_per_solved']:.3f} |"
         )
 
+    pf_agentic_solved = set(res["pareto"]["agentic_pjm_per_solved"])
+    ag_mults = [r["agentic_vs_batched_mult"] for r in open_rows]
     lines += [
         "",
-        "## 4. Methodological notes & caveats",
+        "## 4. Single-stream agent sensitivity (dedicated server vs. batched cloud API)",
+        "",
+        "The main tables above model **shared, batched cloud API serving** (`serving_regime='single_node'`, `B = 64`), where "
+        "each sequential agent turn shares GPU/host capacity with concurrent API users and local client/sandbox CPU energy is "
+        "outside the provider boundary. By contrast, profiling of dedicated single-stream LLM agents on Blackwell hardware "
+        "(Luo et al., `arXiv:2609.29707`) shows that GPU-only telemetry misses `41–45%` of total system energy across reasoning "
+        "and agentic workloads (higher during subprocess tool-wait gaps), and sequential unbatched agent runs can consume up to "
+        "`~63x` more system energy per output token than saturated batched serving.",
+        "",
+        f"Replaying the exact same `N = {meta['n_sample']}` SWE-bench trajectories under `serving_regime='agentic_single_stream'` "
+        f"(`B = 1` unbatched inference plus `1.50x` unamortized host CPU/DRAM and tool-wait idle uplift, band `1.21–2.14x` over "
+        f"batched `IT/GPU = 1.40`) raises standardized H200 US-PJM footprints by **`{min(ag_mults):.1f}x–{max(ag_mults):.1f}x`** "
+        f"depending on how weight-read vs. prefill/KV-dominated each model's trajectory is:",
+        "",
+        "| Model | Arch (Tot/Act) | Batched API (`B=64`) g/solved | Single-Stream Agent (`B=1` + host/idle) g/solved [band] | Agentic / Batched | Single-Stream Pareto |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: |",
+    ]
+    for r in open_rows:
+        arch = (
+            f"{r['total_b']:.0f}B dense"
+            if r["active_b"] >= 0.99 * r["total_b"]
+            else f"{r['total_b']:.0f}B/{r['active_b']:.0f}B MoE"
+        )
+        res_f = max(r["n_resolved"] / r["n"], 1e-6)
+        ag_lo_s = r["agentic_pjm_g_lo"] / res_f
+        ag_hi_s = r["agentic_pjm_g_hi"] / res_f
+        pf_a = "**FRONTIER**" if r["key"] in pf_agentic_solved else "dominated"
+        lines.append(
+            f"| {r['label']} | {arch} | {r['std_pjm_g_per_solved']:.2f} g | "
+            f"**{r['agentic_pjm_g_per_solved']:.1f} g** [{ag_lo_s:.1f}–{ag_hi_s:.1f}] | "
+            f"{r['agentic_vs_batched_mult']:.1f}x | {pf_a} |"
+        )
+    lines += [
+        "",
+        f"- **Single-stream Carbon Pareto frontier (`gCO2e/solved`):** "
+        f"`{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['agentic_pjm_per_solved'])}` "
+        f"(vs. batched cloud API frontier `{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['std_pjm_per_solved'])}`).",
+        "- **Scope boundary reminder:** Even `agentic_single_stream` covers the inference server only (GPU + unamortized server "
+        "CPU/DRAM + tool-wait idle); the separate client laptop or CI container running `pytest` / git sandboxes is excluded.",
+        "",
+        "## 5. Methodological notes & caveats",
         "",
         "- **Zero API spend, 100% public data:** All trajectories come from the MIT-licensed `SWE-bench/swe-bench.github.io` "
         "leaderboard and public `s3://swe-bench-submissions/bash-only/` bucket. The compact gzipped turn-level dataset is cached in "

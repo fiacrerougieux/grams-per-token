@@ -94,13 +94,14 @@ class EndpointScore:
     latency_p50_ms: float | None = None
     throughput_p50_tps: float | None = None
     uptime_30m: float | None = None
-    # Phase 4: session cache stickiness, workload concurrency & feasibility gates
+    # Phase 4/5: session cache stickiness, workload concurrency, time sensitivity & feasibility gates
     serving_regime: str = "single_node"
     batch: int = tc.BATCH
     cache_warm: bool = True
     cache_switch_penalty_g: float | None = None
     cache_switch_penalty_usd: float | None = None
     cache_breakeven_grid_ratio: float | None = None
+    token_energy_time_j: float | None = None
     feasible: bool = True
     feasibility_violations: list[str] = field(default_factory=list)
 
@@ -211,7 +212,8 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
                    include_embodied: bool = False,
                    serving_regime: str = "single_node",
                    batch: int | None = None,
-                   cache_warm: bool = True) -> EndpointScore | None:
+                   cache_warm: bool = True,
+                   speculative: str | None = None) -> EndpointScore | None:
     """Resolve an OpenRouter endpoint object into a scored carbon candidate."""
     provider = ep.get("provider_name") or ""
     tag = ep.get("tag") or provider.lower().replace(" ", "-")
@@ -302,6 +304,8 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     used_batch = batch if batch is not None else tc.SERVING_REGIME_BATCH.get(serving_regime, (tc.BATCH, (16, 256)))[0]
     cache_switch_penalty_g: float | None = None
     cache_breakeven_grid_ratio: float | None = None
+    tps_p50 = _parse_stat_p50(ep.get("throughput_last_30m"))
+    te_time_j: float | None = None
 
     if m_tot is not None and (u_tok > 0 or c_tok > 0 or o_tok > 0):
         nat_q = tc.MODEL_NATIVE_QUANT.get(resolved_model or "")
@@ -321,13 +325,15 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         est = tc.estimate_it_energy(
             resolved_model or "", provider, m_tot, m_act, o_tok, u_tok, c_tok, gen_s,
             q_bits, quant_source, widen_quant, user_sized=user_sized,
-            is_unlisted_model=is_unlisted, serving_regime=serving_regime, batch=batch,
+            streamed_tps=tps_p50, is_unlisted_model=is_unlisted,
+            serving_regime=serving_regime, batch=batch, speculative=speculative,
         )
         hw_class = est["hardware_class"]
         hw_src = est["hardware_source"]
         e_tier = est["energy_tier"]
         e_src = est["energy_source"]
         used_batch = est["batch"]
+        te_time_j = est["token_energy_time_j"]
         it_lo, it_mid, it_hi = est["it_wh_low"], est["it_wh_mid"], est["it_wh_high"]
 
         en_mid = pue_mid * it_mid
@@ -355,6 +361,7 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
                     resolved_model or "", provider, m_tot, m_act, o_tok, warm_u, req_cached, warm_gen_s,
                     q_bits, quant_source, widen_quant, user_sized=user_sized,
                     is_unlisted_model=is_unlisted, serving_regime=serving_regime, batch=batch,
+                    speculative=speculative,
                 )
                 warm_cg_mid = i_mid * (pue_mid * est_warm["it_wh_mid"]) / 1000.0
                 cache_switch_penalty_g = max(0.0, (i_mid * en_mid / 1000.0) - warm_cg_mid)
@@ -366,6 +373,7 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
                     resolved_model or "", provider, m_tot, m_act, o_tok, int(prompt_tokens), 0, cold_gen_s,
                     q_bits, quant_source, widen_quant, user_sized=user_sized,
                     is_unlisted_model=is_unlisted, serving_regime=serving_regime, batch=batch,
+                    speculative=speculative,
                 )
                 if est_cold["it_wh_mid"] > 0:
                     cache_breakeven_grid_ratio = round(it_mid / est_cold["it_wh_mid"], 4)
@@ -411,7 +419,7 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         cache_read_price=cache_read_price,
         task_cost_usd=task_cost_usd,
         latency_p50_ms=_parse_stat_p50(ep.get("latency_last_30m")),
-        throughput_p50_tps=_parse_stat_p50(ep.get("throughput_last_30m")),
+        throughput_p50_tps=tps_p50,
         uptime_30m=_parse_price(ep.get("uptime_last_30m")),
         serving_regime=serving_regime,
         batch=used_batch,
@@ -419,6 +427,7 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         cache_switch_penalty_g=cache_switch_penalty_g,
         cache_switch_penalty_usd=cache_switch_penalty_usd,
         cache_breakeven_grid_ratio=cache_breakeven_grid_ratio,
+        token_energy_time_j=te_time_j,
     )
 
 

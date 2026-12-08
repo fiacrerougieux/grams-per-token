@@ -478,6 +478,78 @@ class TokenCarbonTests(unittest.TestCase):
         m_b64 = tc.footprint(gen_moe, zones=["FR"], hardware="h200", quantization="fp8", serving_regime="single_node")
         self.assertGreater(m_b1.energy_wh, m_b64.energy_wh)
 
+    @mock.patch("grid.intensity", return_value=None)
+    def test_additive_kv_law_batch_independent_and_model_specific(self, *_):
+        # KV decode delta is additive & batch-independent: (E(8k) - E(1k)) per decode token is identical at B=8 and B=64.
+        kv_llama = tc.model_kv_bytes_per_tok("meta-llama/llama-3.1-8b-instruct", 8.0, 8.0)
+        e_b8_1k = tc.energy(8.0, 8.0, 500, 5.0, quant_bits=16, uncached_in_tokens=1000, batch=8, kv_bytes_per_tok=kv_llama)
+        e_b8_8k = tc.energy(8.0, 8.0, 500, 5.0, quant_bits=16, uncached_in_tokens=8000, batch=8, kv_bytes_per_tok=kv_llama)
+        e_b64_1k = tc.energy(8.0, 8.0, 500, 5.0, quant_bits=16, uncached_in_tokens=1000, batch=64, kv_bytes_per_tok=kv_llama)
+        e_b64_8k = tc.energy(8.0, 8.0, 500, 5.0, quant_bits=16, uncached_in_tokens=8000, batch=64, kv_bytes_per_tok=kv_llama)
+        delta_b8 = (e_b8_8k.decode_wh - e_b8_1k.decode_wh) * 3600.0 / 500.0
+        delta_b64 = (e_b64_8k.decode_wh - e_b64_1k.decode_wh) * 3600.0 / 500.0
+        self.assertAlmostEqual(delta_b8, delta_b64, places=9)
+        expected_delta = tc.KV_BETA_J_PER_GB * kv_llama * 7000.0 / 1e9
+        self.assertAlmostEqual(delta_b64, expected_delta, places=9)
+        # Cached tokens reduce prefill only while decode KV still sees full attended history (c + u + 0.5*o).
+        e_cached = tc.energy(8.0, 8.0, 500, 5.0, quant_bits=16, uncached_in_tokens=1000, cached_in_tokens=7000,
+                             batch=64, kv_bytes_per_tok=kv_llama)
+        self.assertAlmostEqual(e_cached.decode_wh, e_b64_8k.decode_wh, places=12)
+        self.assertLess(e_cached.prefill_wh, e_b64_8k.prefill_wh)
+        # Every catalog model has verified KV bytes/tok
+        for m in tc.MODELS:
+            self.assertIn(m, tc.MODEL_KV_BYTES_PER_TOK)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_realised_time_sensitivity_and_opt_in_speculative_decoding(self, *_):
+        base = {
+            "model": "meta-llama/llama-3.1-8b-instruct",
+            "provider_name": "DeepInfra",
+            "streamed": True,
+            "latency": 120,
+            "generation_time": 4000,
+            "native_tokens_prompt": 1000,
+            "native_tokens_completion": 400,
+        }
+        fp_none = tc.footprint(base, zones=["FR"])
+        fp_mtp = tc.footprint(base, zones=["FR"], speculative="mtp")
+        fp_eagle = tc.footprint(base, zones=["FR"], speculative="eagle")
+        fp_mtp_b1 = tc.footprint(base, zones=["FR"], serving_regime="single_stream", speculative="mtp")
+        fp_none_b1 = tc.footprint(base, zones=["FR"], serving_regime="single_stream")
+
+        # Token-Energy Law P_tau*tau sensitivity populated on streamed calls without shifting static energy
+        self.assertIsNotNone(fp_none.provenance["token_energy_time_j"])
+        self.assertIsNotNone(fp_none.provenance["token_energy_law_j"])
+        self.assertGreater(fp_none.provenance["token_energy_time_j"], 0.0)
+        self.assertGreater(fp_none.provenance["token_energy_law_j"], fp_none.provenance["token_energy_time_j"])
+
+        # Speculative decoding is opt-in, saves energy on decode, and saves a larger fraction at B=1 than B=64
+        self.assertEqual(fp_none.provenance["speculative_mode"], "none")
+        self.assertEqual(fp_none.provenance["speculative_mult"], 1.0)
+        self.assertLess(fp_mtp.energy_wh, fp_none.energy_wh)
+        self.assertLess(fp_eagle.energy_wh, fp_none.energy_wh)
+        self.assertAlmostEqual(fp_mtp.prefill_wh, fp_none.prefill_wh, places=9)
+        self.assertLess(fp_mtp_b1.energy_wh / fp_none_b1.energy_wh, fp_mtp.energy_wh / fp_none.energy_wh)
+        with self.assertRaises(ValueError):
+            tc.footprint(base, zones=["FR"], speculative="ngram")
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_agentic_single_stream_regime_uplift(self, *_):
+        gen = {
+            "model": "meta-llama/llama-3.3-70b-instruct",
+            "provider_name": "DeepInfra",
+            "native_tokens_prompt": 4000,
+            "native_tokens_completion": 500,
+            "generation_time": 12000,
+        }
+        fp_b64 = tc.footprint(gen, zones=["FR"], serving_regime="single_node")
+        fp_b1 = tc.footprint(gen, zones=["FR"], serving_regime="single_stream")
+        fp_ag = tc.footprint(gen, zones=["FR"], serving_regime="agentic_single_stream")
+        self.assertGreater(fp_ag.energy_wh, fp_b1.energy_wh)
+        self.assertGreater(fp_b1.energy_wh, fp_b64.energy_wh)
+        self.assertAlmostEqual(fp_ag.energy_wh / fp_b1.energy_wh, tc.AGENTIC_SINGLE_STREAM_HOST_BAND[1], places=4)
+        self.assertTrue(any("agentic" in n or "dedicated single-stream agent" in n for n in fp_ag.notes))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -215,7 +215,7 @@ footer{font-size:13px;color:var(--mute)}
     <div class="ctl"><label for="model">Model</label><select id="model"></select><span class="hint">Open-weight models only; closed models (<a href="#limits">GPT, Claude, Gemini, Grok</a>) do not publish sizes.</span></div>
     <div class="ctl"><label for="prov">Provider endpoint</label><select id="prov"></select></div>
     <div class="ctl"><label for="hw">Accelerator fleet</label><select id="hw"></select></div>
-    <div class="ctl"><label for="reg">Serving concurrency</label><select id="reg"><option value="single_node">Standard shared API (B=64)</option><option value="interactive">Interactive / light load (B=8)</option><option value="single_stream">Single-stream agent (B=1)</option></select></div>
+    <div class="ctl"><label for="reg">Serving concurrency</label><select id="reg"><option value="single_node">Standard shared API (B=64)</option><option value="interactive">Interactive / light load (B=8)</option><option value="single_stream">Single-stream inference (B=1)</option><option value="agentic_single_stream">Dedicated single-stream agent (B=1 + host/idle)</option></select></div>
     <div class="ctl"><label for="out">Output tokens</label><output id="outv"></output><input type="range" id="out" min="50" max="4000" step="50" value="500"></div>
     <div class="ctl"><label for="inp">Uncached input / cache write</label><output id="inpv"></output><input type="range" id="inp" min="0" max="32000" step="250" value="1500"></div>
     <div class="ctl"><label for="cac">Cached input (cache read)</label><output id="cacv"></output><input type="range" id="cac" min="0" max="64000" step="500" value="0"></div>
@@ -471,9 +471,9 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // >>> BEGIN GENERATED CONSTANTS (scripts/sync_web_constants.py) >>>
 const A=1.17e-06,BE=-0.0112,G=4.05e-05,LIFE=157680000,LIFE_LO=189216000,LIFE_HI=126144000,SRV_EMB_KG=5700,GPU_EMB_KG=164;
-const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,ML_FOLD_IN=0.75,KAPPA_MOE=3.0;
+const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,ML_FOLD_IN=0.75,KAPPA_MOE=3.5,KV_BETA=0.22;
 const D_B_BAND=[16,256],D_FIT=[0.75,1.0,1.35],KAPPA_BAND=[0.7,1.0,1.45],FP4_PEN=[1.0,1.0,1.0];
-const REGIMES={"single_node":[64,[16,256]],"interactive":[8,[2,32]],"single_stream":[1,[1,4]]},UNSHARED_LOAD=[0.65,1.0,1.6];
+const REGIMES={"single_node":[64,[16,256]],"interactive":[8,[2,32]],"single_stream":[1,[1,4]],"agentic_single_stream":[1,[1,2]]},AGENTIC_HOST=[1.21,1.5,2.14],UNSHARED_LOAD=[0.65,1.0,1.6];
 const QBYTES={"4":0.53,"6":0.75,"8":1.0,"16":2.0,"32":4.0};
 const PRE_WH_B=7.9e-07,MFU=[0.65,0.5,0.35],CREAD=[0.02,0.05,0.1];
 const IDLE=[1.0,1.11,1.25],IT_RATIO=[1.3,1.4,1.5];
@@ -496,23 +496,23 @@ const HW={
  mi325x:{"lbl":"AMD MI325X","memGb":256,"gpuEmbKg":240,"srvEmbKg":5700,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]}
 };
 const NON_GPU_BANDS={"groq":[0.8,2.5,10.0],"cerebras":[0.9,2.5,8.0],"sambanova":[0.6,1.4,5.0],"tenstorrent":[1.2,2.0,3.8]};
-// [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv, routing]
+// [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing]
 const MODELS=[
- ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,12000,null],
- ["Qwen3 14B","qwen/qwen3-14b",14.8,14.8,16,"dense",35000,12000,null],
- ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,12000,null],
- ["Gemma 3 27B","google/gemma-3-27b-it",27.4,27.4,16,"dense",669000,12000,null],
- ["Qwen3 32B","qwen/qwen3-32b",32.8,32.8,16,"dense",35000,12000,null],
- ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,4500,null],
- ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,4500,null],
- ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,5000,[128,1,1.0,2.0]],
- ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,5000,[128,8,2.0,2.0]],
- ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,12000,[512,10,1.0,2.0]],
- ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,9000,[256,8,1.0,2.0]],
- ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,9000,[384,8,0.53,2.0]],
- ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,9000,[256,8,1.0,2.0]],
- ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,5000,[256,8,1.0,2.0]],
- ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,12000,[128,4,0.53,2.0]]
+ ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,131072,null],
+ ["Qwen3 14B","qwen/qwen3-14b",14.8,14.8,16,"dense",35000,163840,null],
+ ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,163840,null],
+ ["Gemma 3 27B","google/gemma-3-27b-it",27.4,27.4,16,"dense",669000,81920,null],
+ ["Qwen3 32B","qwen/qwen3-32b",32.8,32.8,16,"dense",35000,262144,null],
+ ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,327680,null],
+ ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,516096,null],
+ ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,49152,[128,1,1.0,2.0]],
+ ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,192512,[128,8,2.0,2.0]],
+ ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,30720,[512,10,1.0,2.0]],
+ ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,70272,[256,8,1.0,2.0]],
+ ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,70272,[384,8,0.53,2.0]],
+ ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,89856,[256,8,1.0,2.0]],
+ ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,253952,[256,8,1.0,2.0]],
+ ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,36864,[128,4,0.53,2.0]]
 ];
 const MODEL_PRICES={"meta-llama/llama-3.1-8b-instruct":[0.04,0.05],"qwen/qwen3-14b":[0.06,0.24],"mistralai/mistral-small-3.1-24b-instruct":[0.1,0.3],"google/gemma-3-27b-it":[0.1,0.2],"qwen/qwen3-32b":[0.1,0.3],"meta-llama/llama-3.3-70b-instruct":[0.2,0.4],"meta-llama/llama-3.1-405b-instruct":[0.8,1.0],"meta-llama/llama-4-maverick":[0.2,0.6],"qwen/qwen3-235b-a22b":[0.2,0.6],"qwen/qwen3.5-397b-a17b":[0.3,0.9],"deepseek/deepseek-r1":[0.5,2.0],"moonshotai/kimi-k2.5":[0.45,2.2],"z-ai/glm-5":[0.8,2.5],"minimax/minimax-m2.5":[0.3,1.1],"openai/gpt-oss-120b":[0.15,0.6]};
 // Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p25, p50, p75, nPoints]
@@ -587,18 +587,24 @@ function hwMult(g,isMoe,qb=16){
 }
 function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode="skewed"){
  const g=gpusFor(m[2],qBits),isDen=m[3]>=0.99*m[2],rt=m[8];
- const cmP=u>0?1+(2*c+u)/m[6]:1,cmRaw=1+(c+u+0.5*out)/m[7];
+ const cmP=u>0?1+(2*c+u)/m[6]:1,lBar=c+u+0.5*out,kvB=m[7];
  const useMlDen=isDen&&m[2]>=D_MIN_B&&!useEco,useRtMoe=!isDen&&!!rt&&!useEco;
  let dec,cmD;
  if(useMlDen){
-  cmD=Math.max(0.85,cmRaw/(1+ML_REF_CTX/m[7]));
-  dec=(out*denseDecJ(m[2],qBits,b)/3600)*cmD;
+  const baseJ=denseDecJ(m[2],qBits,b);
+  const decJ=Math.max(0.85*baseJ,baseJ+KV_BETA*kvB*(lBar-ML_REF_CTX)/1e9);
+  cmD=baseJ>0?decJ/baseJ:1;
+  dec=out*decJ/3600;
  }else if(useRtMoe){
-  cmD=Math.max(0.85,cmRaw/(1+ML_REF_CTX/m[7]));
-  dec=(out*KAPPA_MOE*moeDecJRaw(m[2],m[3],rt,qBits,b,rMode)/3600)*cmD;
+  const baseJ=KAPPA_MOE*moeDecJRaw(m[2],m[3],rt,qBits,b,rMode);
+  const decJ=Math.max(0.85*baseJ,baseJ+KV_BETA*kvB*(lBar-ML_REF_CTX)/1e9);
+  cmD=baseJ>0?decJ/baseJ:1;
+  dec=out*decJ/3600;
  }else{
-  cmD=cmRaw;
-  dec=g*out*fE(m[3],b)*cmD;
+  const baseJ=g*fE(m[3],b)*3600;
+  const decJ=baseJ+KV_BETA*kvB*Math.max(0,lBar)/1e9;
+  cmD=baseJ>0?decJ/baseJ:1;
+  dec=out*decJ/3600;
  }
  const ps=qBits>=16?1:0.5,elin=PRE_WH_B*m[3]*ps*(0.50/mfu);
  let preComp;
@@ -777,13 +783,16 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
   if(useTwoDen||useRtMoe)rss.push(IT_RATIO);
   if(pUni&&pMid.server>0&&pUni.server>pMid.server)rss.push([1,1,pUni.server/pMid.server]);
   rss.push(mb,IDLE);
-  [itLo,itHi]=combineLogRss(itMid,rss);
  }else{
   itMid=md*IDLE[1];
   rss.push(IDLE);
   if(m[4]<16)rss.push([1,1,m[4]>=8?1.8:2.5]);
-  [itLo,itHi]=combineLogRss(itMid,rss);
  }
+ if(reg==="agentic_single_stream"){
+  itMid*=AGENTIC_HOST[1];
+  rss.push(AGENTIC_HOST);
+ }
+ [itLo,itHi]=combineLogRss(itMid,rss);
  itLo=Math.min(itLo,itMid);itHi=Math.max(itHi,itMid);
  const activeMid=itMid/IDLE[1];
  return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,emb:embMid,embLo,embHi,ixHit};

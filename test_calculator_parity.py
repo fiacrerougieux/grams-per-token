@@ -1,4 +1,10 @@
-"""Automated parity check between token_carbon.py and the inline JS calculator in docs/index.html.
+"""Automated fidelity check between token_carbon.py and the inline JS calculator in docs/index.html.
+
+Note on fidelity vs. accuracy:
+  - This test suite verifies **fidelity** (exact mathematical parity between Python and JS).
+  - Empirical **accuracy** against external measurements (ML.ENERGY v3, InferenceX, MLPerf Power,
+    Token-Energy Law, SIMPLE, Vellaisamy et al., and published literature anchors) is tested in
+    `test_calibration.py` and `scripts/validate_model.py`.
 
 Run: python3 -m unittest test_calculator_parity -v
 """

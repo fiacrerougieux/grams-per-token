@@ -50,9 +50,22 @@ LARGE_EP_BATCH_BAND = (1024, 16384)
 SERVING_REGIME_BATCH: dict[str, tuple[int, tuple[int, int]]] = {
     "single_node": (DENSE_DEFAULT_BATCH, DENSE_BATCH_BAND),      # B=64 (16-256), shared production API
     "interactive": (8, (2, 32)),                                 # B=8 (2-32), low-latency / lightly loaded
-    "single_stream": (1, (1, 4)),                                # B=1 (1-4), dedicated single-user / agentic
+    "single_stream": (1, (1, 4)),                                # B=1 (1-4), dedicated single-user inference
+    "agentic_single_stream": (1, (1, 2)),                        # B=1 (1-2), sequential agent + dedicated host/idle (arXiv:2609.29707)
     "large_ep": (LARGE_EP_DEFAULT_BATCH, LARGE_EP_BATCH_BAND),   # B=4096 (1024-16384), disaggregated EP fleet
 }
+# Dedicated single-stream agent host + tool-wait idle uplift relative to batched IT_TO_GPU_RATIO=1.40
+# (implies whole-system IT/GPU of 1.70-3.00x, mid 2.10x; arXiv:2609.29707 finds GPU-only telemetry
+# misses 41-45% of system energy during active execution and more across tool-wait idle gaps).
+AGENTIC_SINGLE_STREAM_HOST_BAND = (1.21, 1.50, 2.14)
+SPECULATIVE_MODES: frozenset[str] = frozenset({"none", "mtp", "eagle"})
+# Additive KV-cache decode energy coefficient (J per decimal GB of KV read per output token on H100).
+# Anchored between Token-Energy Law (arXiv:2610.28576: 0.180-0.184 J/GB on GH200, 0.189-0.193 on GB300
+# with separate P_tau*tau) and SIMPLE Table 7 (arXiv:2611.03330: ~0.258 J/GB without separate time term).
+KV_BETA_J_PER_GB = 0.22
+# Token-Energy Law (arXiv:2610.28576) dense BF16 decode reference parameters: (c_J, alpha_J_GB, beta_J_GB, P_tau_W)
+TOKEN_ENERGY_LAW_HOPPER = (0.013, 0.118, 0.182, 139.0)
+TOKEN_ENERGY_LAW_BLACKWELL = (0.013, 0.116, 0.191, 200.0)
 OPENROUTER_MODEL_SUFFIXES: frozenset[str] = frozenset({
     ":free", ":nitro", ":floor", ":exacto", ":extended", ":thinking", ":online",
 })
@@ -61,9 +74,9 @@ DENSE_MIN_PARAMS_B = 7.0            # below 7B, fixed GPU static power dominates
 MLENERGY_REF_CONTEXT = 500.0        # mid-decode chat context (~300 prompt + 0.5*400 output = 500; 700 total seq)
 MLENERGY_FOLDED_IN_PER_OUT = 0.75   # ~300 prompt / ~400 output chunked prefill already folded into ML.ENERGY decode
 QUANT_TO_BYTES: dict[int, float] = {4: 0.53, 6: 0.75, 8: 1.0, 16: 2.0, 32: 4.0}
-# Routing-aware MoE decode residual jointly calibrated across ML.ENERGY B=64 (~2.1-2.8) and InferenceX
-# single-node sweeps (~3.8-4.2), with explicit residual uncertainty band (0.70-1.45x).
-KAPPA_MOE_GPU = 3.0
+# Routing-aware MoE decode residual jointly calibrated across ML.ENERGY B=64 (~2.6) and InferenceX
+# single-node sweeps (~4.6) under the additive model-config KV law, with explicit residual band (0.70-1.45x).
+KAPPA_MOE_GPU = 3.5
 KAPPA_MOE_BAND = (0.70, 1.00, 1.45)
 # Retained for backward-compatible import; unmeasured FP4-on-Hopper penalty removed because QUANT_TO_BYTES
 # already models 4-bit weight reads and ML.ENERGY H100 vs B200 MXFP4 sweeps show no 1.6x Hopper cliff.
@@ -212,6 +225,49 @@ MODEL_CONTEXT_PROFILE: dict[str, tuple[float, float]] = {
     for m, (t, a) in MODELS.items()
 }
 
+# Verified per-model KV-cache bytes per token of context growth (BF16 = 2 bytes/element) from HF config.json:
+# - GQA/MHA dense & MoE: 2 * n_global_attn_layers * n_kv_heads * d_head * 2
+# - MLA MoE (DeepSeek/Kimi/GLM-5): n_layers * (kv_lora_rank + qk_rope_head_dim) * 2
+# - Hybrid / sliding-window models count only global full-attention layers that grow linearly with context.
+MODEL_KV_BYTES_PER_TOK: dict[str, int] = {
+    "meta-llama/llama-3.1-8b-instruct": 131_072,       # 2*32*8*128*2
+    "meta-llama/llama-3.1-70b-instruct": 327_680,      # 2*80*8*128*2
+    "meta-llama/llama-3.1-405b-instruct": 516_096,     # 2*126*8*128*2
+    "meta-llama/llama-3.3-70b-instruct": 327_680,      # 2*80*8*128*2
+    "meta-llama/llama-4-scout": 49_152,                # 2*12*8*128*2 (12 global NoPE of 48 layers)
+    "meta-llama/llama-4-maverick": 49_152,             # 2*12*8*128*2 (12 global NoPE of 48 layers)
+    "mistralai/mixtral-8x7b-instruct": 131_072,        # 2*32*8*128*2
+    "mistralai/mixtral-8x22b-instruct": 229_376,       # 2*56*8*128*2
+    "mistralai/mistral-7b-instruct": 131_072,          # 2*32*8*128*2
+    "mistralai/mistral-nemo": 163_840,                 # 2*40*8*128*2
+    "mistralai/mistral-small-3.1-24b-instruct": 163_840,  # 2*40*8*128*2
+    "mistralai/mistral-large-2411": 360_448,           # 2*88*8*128*2
+    "deepseek/deepseek-chat": 70_272,                  # 61*(512+64)*2 MLA latent
+    "deepseek/deepseek-chat-v3": 70_272,
+    "deepseek/deepseek-chat-v3-0324": 70_272,
+    "deepseek/deepseek-v3.1": 70_272,
+    "deepseek/deepseek-r1": 70_272,
+    "deepseek/deepseek-r1-0528": 70_272,
+    "qwen/qwen-2.5-72b-instruct": 327_680,             # 2*80*8*128*2
+    "qwen/qwen3-8b": 147_456,                          # 2*36*8*128*2
+    "qwen/qwen3-14b": 163_840,                         # 2*40*8*128*2
+    "qwen/qwen3-32b": 262_144,                         # 2*64*8*128*2
+    "qwen/qwen3-30b-a3b": 98_304,                      # 2*48*4*128*2
+    "qwen/qwen3-235b-a22b": 192_512,                   # 2*94*4*128*2
+    "qwen/qwen3.5-397b-a17b": 30_720,                  # 2*15*2*256*2 (15 full-attn of 60; 45 Gated DeltaNet)
+    "google/gemma-2-9b-it": 86_016,                    # 2*21*4*256*2 (21 global of 42 alternating 4k window)
+    "google/gemma-2-27b-it": 188_416,                  # 2*23*16*128*2 (23 global of 46 alternating 4k window)
+    "google/gemma-3-12b-it": 65_536,                   # 2*8*8*256*2 (8 global of 48; 5:1 local-1024:global)
+    "google/gemma-3-27b-it": 81_920,                   # 2*10*16*128*2 (10 global of 62; 5:1 local-1024:global)
+    "openai/gpt-oss-120b": 36_864,                     # 2*18*8*64*2 (18 full-attn of 36 alternating 128-tok window)
+    "openai/gpt-oss-20b": 24_576,                      # 2*12*8*64*2 (12 full-attn of 24 alternating 128-tok window)
+    "moonshotai/kimi-k2": 70_272,                      # 61*(512+64)*2 MLA latent
+    "moonshotai/kimi-k2.5": 70_272,                    # 61*(512+64)*2 MLA latent
+    "z-ai/glm-4.5": 376_832,                           # 2*92*8*128*2
+    "z-ai/glm-5": 89_856,                              # 78*(512+64)*2 MLA latent
+    "minimax/minimax-m2.5": 253_952,                   # 2*62*8*128*2
+}
+
 # Verified MoE routing metadata from primary HF config.json / model cards:
 #   model -> (E_routed_experts, k_active_experts, b_exp_bytes_default, b_dense_bytes_default)
 MOE_ROUTING: dict[str, tuple[int, int, float, float]] = {
@@ -337,6 +393,94 @@ def model_context_profile(model: str, total_b: float, active_b: float) -> tuple[
     l_star = MODEL_L_STAR.get(model, ARCH_DEFAULT_CONTEXT[arch][0])
     l_kv = DENSE_LARGE_L_KV if (arch == "dense" and active_b >= 40.0) else ARCH_DEFAULT_CONTEXT[arch][1]
     return (l_star, l_kv)
+
+
+def model_kv_bytes_per_tok(model: str, total_b: float, active_b: float) -> float:
+    """Return verified BF16 KV-cache bytes per token of context growth (HF config.json or arch fallback)."""
+    if model in MODEL_KV_BYTES_PER_TOK:
+        return float(MODEL_KV_BYTES_PER_TOK[model])
+    arch = model_arch(model, total_b, active_b)
+    if arch == "mla_moe":
+        return 75_000.0
+    if arch == "hybrid_moe":
+        return 35_000.0
+    if arch == "gqa_moe":
+        return max(65_536.0, min(327_680.0, 12_000.0 * max(active_b, 1.0)))
+    # Dense GQA fallback: 42 KB * sqrt(P_b) tracks 7B..405B GQA models within ~10%
+    return max(65_536.0, min(524_288.0, 42_000.0 * math.sqrt(max(total_b, 1.0))))
+
+
+def speculative_decode_band(mode: str | None, batch: int, is_moe: bool) -> tuple[float, float, float]:
+    """Return (low, mid, high) decode energy multiplier for opt-in speculative decoding (arXiv:2610.40287).
+
+    Strictly opt-in because weak drafters (e.g. n-gram) increase energy at B=64 on 10/11 models.
+    Savings are largest at B=1 (median -54% dense, -15..-39% MoE) and narrow at B=64 (-15..-35% typical),
+    fading toward 1.0x past the GPU ops/byte compute balance point (B > 64).
+    """
+    m = (mode or "none").lower().strip()
+    if m not in SPECULATIVE_MODES:
+        raise ValueError(f"Unknown speculative mode {mode!r}; expected one of {sorted(SPECULATIVE_MODES)}")
+    if m == "none":
+        return (1.0, 1.0, 1.0)
+    if m == "mtp":
+        b1 = (0.60, 0.72, 0.85) if is_moe else (0.35, 0.46, 0.65)
+        b64 = (0.65, 0.74, 0.85)
+    else:  # eagle
+        b1 = (0.62, 0.76, 0.88) if is_moe else (0.38, 0.50, 0.70)
+        b64 = (0.70, 0.80, 0.92)
+    b = max(1.0, float(batch))
+    if b <= 64.0:
+        t = math.log2(b) / 6.0  # 0.0 at B=1 -> 1.0 at B=64
+        return tuple(round(b1[i] + t * (b64[i] - b1[i]), 4) for i in range(3))
+    # Above B=64, fade savings linearly in log2(B) toward 1.0x by B=512 (compute-bound ridge)
+    fade = min(1.0, (math.log2(b) - 6.0) / 3.0)
+    return tuple(round(b64[i] + fade * (1.0 - b64[i]), 4) for i in range(3))
+
+
+def token_energy_time_sensitivity(
+    streamed_tps: float | None,
+    weights: dict[str, float] | None,
+    gpus: float,
+    batch: int,
+    total_b: float,
+    active_b: float,
+    quant_bits: int,
+    kv_bytes_per_tok: float,
+    l_bar: float,
+) -> tuple[float | None, float | None]:
+    """Token-Energy Law (arXiv:2610.28576) realised-time P_tau*tau sensitivity check (IT J/out-tok).
+
+    Returns (time_term_it_j, full_law_it_j). Both are None if streamed_tps is absent;
+    full_law_it_j is populated for dense models where the Token-Energy Law coefficients apply.
+    """
+    if not streamed_tps or streamed_tps <= 0:
+        return (None, None)
+    hw_table = PROVIDER_HARDWARE.get("hardware", {})
+    w_map = weights or {"h100": 1.0}
+    c_j = alpha_j = beta_j = p_tau_w = 0.0
+    for g, wt in w_map.items():
+        if g in {"b200", "b300", "gb200", "gb300"}:
+            c_g, a_g, b_g, pt_g = TOKEN_ENERGY_LAW_BLACKWELL
+        elif g in {"h100", "h200", "h800"}:
+            c_g, a_g, b_g, pt_g = TOKEN_ENERGY_LAW_HOPPER
+        else:
+            tdp = float((hw_table.get(g) or {}).get("tdp_w", 700.0))
+            c_g, a_g, b_g, pt_g = (0.013, 0.118, 0.185, round(0.18 * tdp, 1))
+        c_j += wt * c_g
+        alpha_j += wt * a_g
+        beta_j += wt * b_g
+        p_tau_w += wt * pt_g
+    tau_agg_s = 1.0 / (max(float(batch), 1.0) * float(streamed_tps))
+    e_time_gpu_j = max(float(gpus), 1.0) * p_tau_w * tau_agg_s
+    e_time_it_j = round(e_time_gpu_j * IT_TO_GPU_RATIO, 4)
+    is_dense = active_b >= 0.99 * total_b
+    if not is_dense:
+        return (e_time_it_j, None)
+    bpp = QUANT_TO_BYTES.get(quant_bits, quant_bits / 8.0)
+    q_w = (total_b * bpp) / max(float(batch), 1.0)
+    q_kv = kv_bytes_per_tok * (max(0.0, l_bar) + 1.0) / 1e9
+    e_law_gpu_j = c_j + alpha_j * q_w + beta_j * q_kv + e_time_gpu_j
+    return (e_time_it_j, round(e_law_gpu_j * IT_TO_GPU_RATIO, 4))
 
 
 def _combine_log_rss(mid: float, factors: list[tuple[float, float, float]]) -> tuple[float, float]:
@@ -807,38 +951,49 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
            gpu_mem_gb: float = GPU_MEM_GB,
            gpu_embodied_kg: float = GPU_EMBODIED_KG,
            server_embodied_kg: float = SERVER_EMBODIED_KG,
-           lifetime_s: float = LIFETIME_S) -> Energy:
-    """H100 baseline energy: two-term dense/MoE decode + FLOP prefill + host (EcoLogits as Tier-5 fallback)."""
+           lifetime_s: float = LIFETIME_S,
+           kv_bytes_per_tok: float | None = None) -> Energy:
+    """H100 baseline energy: two-term dense/MoE decode + additive KV law + FLOP prefill + host."""
     u = max(0, uncached_in_tokens)
     c = max(0, cached_in_tokens)
     o = max(0, out_tokens)
     is_dense = active_b >= 0.99 * total_b
 
-    # Context scaling multipliers
+    # Context geometry: quadratic prefill crossover L_star + additive batch-independent decode KV bytes
     ctx_pre_mult = (1.0 + (2.0 * c + u) / l_star) if (u > 0 and l_star > 0) else 1.0
-    ctx_dec_raw = (1.0 + (c + u + 0.5 * o) / l_kv) if l_kv > 0 else 1.0
+    l_bar = c + u + 0.5 * o
+    kv_b = float(kv_bytes_per_tok) if kv_bytes_per_tok is not None else model_kv_bytes_per_tok("", total_b, active_b)
 
     # GPU count from total weights (drives host fallback & embodied carbon)
     mem = MEM_OVERHEAD * total_b * quant_bits / 8
     gpus = 2 ** math.ceil(math.log2(max(1, math.ceil(mem / gpu_mem_gb))))
 
-    # Decode energy
+    # Decode energy: additive, batch-independent KV term (arXiv:2610.28576 / arXiv:2611.03330)
+    # Centered at MLENERGY_REF_CONTEXT=500 for ML.ENERGY-calibrated dense & MoE tiers so short-chat
+    # fits are preserved while long-context & reasoning traces scale physically with model K_KV * L_bar.
     use_mlenergy_dense = is_dense and total_b >= DENSE_MIN_PARAMS_B and not use_ecologits_decode
     use_routing_moe = (not is_dense) and (routing is not None) and (not use_ecologits_decode)
     if use_mlenergy_dense:
-        ctx_ref = (1.0 + MLENERGY_REF_CONTEXT / l_kv) if l_kv > 0 else 1.0
-        ctx_dec_mult = max(0.85, ctx_dec_raw / ctx_ref)
-        e_decode_total = (o * dense_decode_j(total_b, quant_bits, batch) / 3600.0) * ctx_dec_mult
+        base_dec_j = dense_decode_j(total_b, quant_bits, batch)
+        kv_delta_j = KV_BETA_J_PER_GB * kv_b * (l_bar - MLENERGY_REF_CONTEXT) / 1e9
+        dec_j = max(0.85 * base_dec_j, base_dec_j + kv_delta_j)
+        ctx_dec_mult = (dec_j / base_dec_j) if base_dec_j > 0 else 1.0
+        e_decode_total = o * dec_j / 3600.0
     elif use_routing_moe:
-        ctx_ref = (1.0 + MLENERGY_REF_CONTEXT / l_kv) if l_kv > 0 else 1.0
-        ctx_dec_mult = max(0.85, ctx_dec_raw / ctx_ref)
-        e_decode_total = (
-            o * KAPPA_MOE_GPU * moe_decode_j_raw(total_b, active_b, routing, quant_bits=quant_bits, batch=batch, mode=routing_mode) / 3600.0
-        ) * ctx_dec_mult
+        base_dec_j = KAPPA_MOE_GPU * moe_decode_j_raw(
+            total_b, active_b, routing, quant_bits=quant_bits, batch=batch, mode=routing_mode
+        )
+        kv_delta_j = KV_BETA_J_PER_GB * kv_b * (l_bar - MLENERGY_REF_CONTEXT) / 1e9
+        dec_j = max(0.85 * base_dec_j, base_dec_j + kv_delta_j)
+        ctx_dec_mult = (dec_j / base_dec_j) if base_dec_j > 0 else 1.0
+        e_decode_total = o * dec_j / 3600.0
     else:
-        ctx_dec_mult = ctx_dec_raw
         f_e = ALPHA * math.exp(BETA * batch) * active_b + GAMMA          # Wh/decode-token/GPU
-        e_decode_total = gpus * o * f_e * ctx_dec_mult
+        base_dec_j = gpus * f_e * 3600.0
+        kv_add_j = KV_BETA_J_PER_GB * kv_b * max(0.0, l_bar) / 1e9
+        dec_j = base_dec_j + kv_add_j
+        ctx_dec_mult = (dec_j / base_dec_j) if base_dec_j > 0 else 1.0
+        e_decode_total = o * dec_j / 3600.0
 
     # Compute-bound FLOP prefill + cache read (invariant to GPU count)
     prec_scale = 1.0 if quant_bits >= 16 else 0.5
@@ -878,7 +1033,8 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                             t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
                             scale_mid: float,
                             routing: tuple[int, int, float, float] | None = None,
-                            batch: int = BATCH) -> tuple[float, float, float, float, str, float | None]:
+                            batch: int = BATCH,
+                            kv_bytes_per_tok: float | None = None) -> tuple[float, float, float, float, str, float | None]:
     """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O, batch) request.
 
     Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, median_tps) in Wh (no idle/PUE).
@@ -889,10 +1045,12 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
 
     e_ref = energy(ref_tot_b, ref_act_b, o_ref, ref_gen_s, quant_bits=row_q_bits,
                    uncached_in_tokens=u_ref, cached_in_tokens=0, batch=BATCH,
-                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing)
+                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing,
+                   kv_bytes_per_tok=kv_bytes_per_tok)
     e_act = energy(req_tot_b, req_act_b, t_out, gen_s, quant_bits=row_q_bits,
                    uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached, batch=batch,
-                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing)
+                   l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing,
+                   kv_bytes_per_tok=kv_bytes_per_tok)
     transfer = (e_act.server_wh / e_ref.server_wh) if e_ref.server_wh > 0 else (max(t_out, 1) / o_ref)
 
     j_lo, j_mid, j_hi, basis_label, op_tps = _row_it_j(row)
@@ -910,17 +1068,21 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        apply_idle: bool = True, streamed_tps: float | None = None,
                        is_unlisted_model: bool = False,
                        serving_regime: str = "single_node",
-                       batch: int | None = None) -> dict:
+                       batch: int | None = None,
+                       speculative: str | None = None) -> dict:
     """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty.
 
     serving_regime:
       - 'single_node' (default): InferenceX / vLLM single-node serving (B=64, band 16-256).
       - 'interactive': low-latency / lightly loaded serving (B=8, band 2-32).
-      - 'single_stream': dedicated single-user / unbatched agentic serving (B=1, band 1-4).
+      - 'single_stream': dedicated single-user inference (B=1, band 1-4).
+      - 'agentic_single_stream': dedicated sequential agent server (B=1, band 1-2) with
+        explicit unamortized host CPU/DRAM + tool-wait idle uplift (arXiv:2609.29707).
       - 'large_ep': disaggregated large Expert-Parallel fleet (B=4096, band 1024-16384),
         calibrated to match DeepSeek Day-6 EP144 fleet disclosure order of magnitude.
 
     batch: optional explicit integer concurrency override (overrides serving_regime's default B).
+    speculative: strictly opt-in speculative decoding mode ('none', 'mtp', 'eagle'; arXiv:2610.40287).
     """
     if serving_regime not in SERVING_REGIME_BATCH:
         raise ValueError(
@@ -928,7 +1090,11 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         )
     if batch is not None and batch < 1:
         raise ValueError(f"batch must be >= 1, got {batch!r}")
+    spec_mode = (speculative or "none").lower().strip()
+    if spec_mode not in SPECULATIVE_MODES:
+        raise ValueError(f"Unknown speculative mode {speculative!r}; expected one of {sorted(SPECULATIVE_MODES)}")
     l_star, l_kv = model_context_profile(model, total_b, active_b)
+    kv_bytes = model_kv_bytes_per_tok(model, total_b, active_b)
     hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware, quant_bits=q_bits)
     is_moe = active_b < 0.99 * total_b
     routing = MOE_ROUTING.get(model) if is_moe else None
@@ -948,34 +1114,39 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         b_mid = reg_b_mid
         b_lo_energy, b_hi_energy = reg_b_lo_e, reg_b_hi_e
     else:
-        b_mid = reg_b_mid if serving_regime in {"interactive", "single_stream"} else BATCH
-        b_lo_energy = reg_b_lo_e if serving_regime in {"interactive", "single_stream"} else BATCH
-        b_hi_energy = reg_b_hi_e if serving_regime in {"interactive", "single_stream"} else BATCH_LOW_CONCURRENCY
+        low_reg = serving_regime in {"interactive", "single_stream", "agentic_single_stream"}
+        b_mid = reg_b_mid if low_reg else BATCH
+        b_lo_energy = reg_b_lo_e if low_reg else BATCH
+        b_hi_energy = reg_b_hi_e if low_reg else BATCH_LOW_CONCURRENCY
     e_lo_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                        uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                        batch=b_lo_energy, prefill_mfu=PREFILL_MFU_BAND[0],
                        cache_read_fraction=CACHE_READ_FRACTION_BAND[0],
                        l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
-                       use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
+                       use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
+                       kv_bytes_per_tok=kv_bytes)
     e_mid_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                         uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                         batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[1],
                         cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
                         l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
-                        use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
+                        use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
+                        kv_bytes_per_tok=kv_bytes)
     e_hi_b8_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                           uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                           batch=b_hi_energy, prefill_mfu=PREFILL_MFU_BAND[2],
                           cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
                           l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
-                          use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
+                          use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
+                          kv_bytes_per_tok=kv_bytes)
     e_hi_uniform_h100 = (
         energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[1],
                cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
                l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
-               use_ecologits_decode=False, routing=routing, routing_mode="uniform")
+               use_ecologits_decode=False, routing=routing, routing_mode="uniform",
+               kv_bytes_per_tok=kv_bytes)
         if use_routing_moe else None
     )
     e_hi_16b_h100 = (
@@ -984,7 +1155,8 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[2],
                cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
                l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
-               use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
+               use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
+               kv_bytes_per_tok=kv_bytes)
         if widen_quant else None
     )
     # Hardware-specific embodied carbon: sized to target GPU HBM + NVIDIA ISO 14067 PCF footprints,
@@ -1036,6 +1208,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
                     r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
                     t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
+                    kv_bytes_per_tok=kv_bytes,
                 )
                 act_lo += w * lo_g
                 act_mid += w * mid_g
@@ -1071,6 +1244,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
                     t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing, batch=b_mid,
+                    kv_bytes_per_tok=kv_bytes,
                 )
                 matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -1120,6 +1294,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
                     t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing, batch=b_mid,
+                    kv_bytes_per_tok=kv_bytes,
                 )
                 matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -1151,7 +1326,6 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             rss_factors.append((IDLE_OVERHEAD_LOW, IDLE_OVERHEAD_MID, IDLE_OVERHEAD_HIGH_B64))
         if is_unlisted_model:
             rss_factors.append((0.65, 1.00, 1.55))
-        it_lo, it_hi = _combine_log_rss(it_mid, rss_factors)
     else:
         it_mid = act_mid * idle_mid
         prefill_it_mid = prefill_act_mid * idle_mid
@@ -1162,10 +1336,36 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
             rss_factors.append((1.0, 1.0, 1.8 if q_bits >= 8 else 2.5))
         if is_unlisted_model:
             rss_factors.append((0.65, 1.00, 1.55))
-        it_lo, it_hi = _combine_log_rss(it_mid, rss_factors)
 
+    # Dedicated agentic single-stream host CPU/DRAM + tool-wait idle uplift (arXiv:2609.29707)
+    if serving_regime == "agentic_single_stream":
+        it_mid *= AGENTIC_SINGLE_STREAM_HOST_BAND[1]
+        prefill_it_mid *= AGENTIC_SINGLE_STREAM_HOST_BAND[1]
+        rss_factors.append(AGENTIC_SINGLE_STREAM_HOST_BAND)
+
+    # Strictly opt-in speculative decoding multiplier (applies to decode energy only; arXiv:2610.40287)
+    spec_band = speculative_decode_band(spec_mode, b_mid, is_moe)
+    spec_mult_mid = 1.0
+    if spec_mode != "none" and it_mid > 0:
+        pre_share = min(1.0, max(0.0, prefill_it_mid / it_mid))
+        dec_share = 1.0 - pre_share
+        eff_spec = (
+            pre_share + dec_share * spec_band[0],
+            pre_share + dec_share * spec_band[1],
+            pre_share + dec_share * spec_band[2],
+        )
+        spec_mult_mid = round(spec_band[1], 4)
+        it_mid *= eff_spec[1]
+        rss_factors.append(eff_spec)
+
+    it_lo, it_hi = _combine_log_rss(it_mid, rss_factors)
     it_lo = min(it_lo, it_mid)
     it_hi = max(it_hi, it_mid)
+
+    te_time_j, te_law_j = token_energy_time_sensitivity(
+        streamed_tps, weights, hw_gpus, b_mid, total_b, active_b, q_bits, kv_bytes,
+        t_cached + t_in_uncached + 0.5 * t_out,
+    )
 
     return {
         "it_wh_low": it_lo,
@@ -1189,6 +1389,11 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "inferencex_scenario": matched_row.get("scenario") if matched_row else None,
         "operating_tps": operating_tps,
         "streamed_speed_sensitivity_j": streamed_sens_j,
+        "token_energy_time_j": te_time_j,
+        "token_energy_law_j": te_law_j,
+        "kv_bytes_per_tok": int(round(kv_bytes)),
+        "speculative_mode": spec_mode,
+        "speculative_mult": spec_mult_mid,
         "context_prefill_mult": round(e_mid_h100.context_prefill_mult, 3),
         "context_decode_mult": round(e_mid_h100.context_decode_mult, 3),
         "serving_regime": serving_regime,
@@ -1269,7 +1474,8 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
               endpoint_tag: str | None = None, quantization: str | None = None,
               usage: dict | None = None, hardware: str | None = None,
               serving_regime: str = "single_node",
-              batch: int | None = None) -> Footprint:
+              batch: int | None = None,
+              speculative: str | None = None) -> Footprint:
     """Build a footprint from an OpenRouter /generation record."""
     raw_model = gen["model"]
     model = resolve_model_id(raw_model)
@@ -1362,7 +1568,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         model, provider, total_b, active_b, t_out, t_in_uncached, t_cached, gen_s,
         q_bits, quant_source, widen_quant, user_sized=user_sized, hardware=hardware,
         streamed_tps=streamed_tps, is_unlisted_model=is_unlisted_model,
-        serving_regime=serving_regime, batch=batch,
+        serving_regime=serving_regime, batch=batch, speculative=speculative,
     )
 
     # Combine IT energy band and PUE band in log space via root-sum-square (prevents worst-corner stacking)
@@ -1460,8 +1666,17 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         )
     if serving_regime == "large_ep":
         notes.append("serving regime: disaggregated large-EP fleet (B=4096, band 1024-16384; matches DeepSeek EP144 disclosure scale)")
+    elif serving_regime == "agentic_single_stream":
+        notes.append(
+            "serving regime: dedicated single-stream agent (B=1, band 1-2) with unamortized host CPU/DRAM + tool-wait idle uplift "
+            "(1.50x mid, 1.21-2.14x over batched IT/GPU; arXiv:2609.29707)"
+        )
     elif (active_b < 0.99 * total_b) and total_b >= 200.0:
         notes.append("single-node/benchmark MoE concurrency (B=16-256 / InferenceX p50); large disaggregated EP fleets (e.g. DeepSeek EP144) can be ~3-7x lower (use serving_regime='large_ep')")
+    if est["speculative_mode"] != "none":
+        notes.append(
+            f"opt-in speculative decoding ({est['speculative_mode']}): {est['speculative_mult']:.2f}x decode multiplier at B={est['batch']} (arXiv:2610.40287)"
+        )
     notes.append(
         f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized server embodied "
         f"(excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
@@ -1482,6 +1697,9 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "energy_basis": est["energy_basis"],
         "serving_regime": est["serving_regime"],
         "batch": est["batch"],
+        "kv_bytes_per_tok": est["kv_bytes_per_tok"],
+        "speculative_mode": est["speculative_mode"],
+        "speculative_mult": est["speculative_mult"],
         "hardware_class": est["hardware_class"],
         "hardware_source": est["hardware_source"],
         "hardware_multiplier": est["hardware_multiplier"],
@@ -1491,6 +1709,8 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "inferencex_scenario": est["inferencex_scenario"],
         "operating_tps": est["operating_tps"],
         "streamed_speed_sensitivity_j": est["streamed_speed_sensitivity_j"],
+        "token_energy_time_j": est["token_energy_time_j"],
+        "token_energy_law_j": est["token_energy_law_j"],
         "model_size_source": model_size_source,
         "context_prefill_mult": est["context_prefill_mult"],
         "context_decode_mult": est["context_decode_mult"],
@@ -1559,14 +1779,16 @@ class CarbonOpenRouter:
     def chat(self, model: str, messages: list[dict], zones: list[str] | None = None,
              total_b: float | None = None, active_b: float | None = None,
              quantization: str | None = None, hardware: str | None = None,
-             serving_regime: str = "single_node", batch: int | None = None, **kw):
+             serving_regime: str = "single_node", batch: int | None = None,
+             speculative: str | None = None, **kw):
         resp = _http(f"{OPENROUTER}/chat/completions", self._h(), {"model": model, "messages": messages, **kw})
         gen = self.generation(resp["id"])
         tag = _pinned_tag(kw.get("provider"))
         return resp, footprint(gen, total_b, active_b, zones, self.pue,
                                endpoint_tag=tag, quantization=quantization,
                                usage=resp.get("usage"), hardware=hardware,
-                               serving_regime=serving_regime, batch=batch)
+                               serving_regime=serving_regime, batch=batch,
+                               speculative=speculative)
 
 
 if __name__ == "__main__":
@@ -1579,8 +1801,10 @@ if __name__ == "__main__":
     p.add_argument("--quantization", help="override weight precision, e.g. fp8, fp4, bf16")
     p.add_argument("--hardware", help="override GPU hardware family, e.g. h100, h200, b200, gb200, mi355x")
     p.add_argument("--regime", choices=sorted(SERVING_REGIME_BATCH), default="single_node",
-                   help="Serving concurrency regime: single_node (B=64), interactive (B=8), single_stream (B=1), or large_ep (B=4096)")
+                   help="Serving concurrency regime: single_node (B=64), interactive (B=8), single_stream (B=1), agentic_single_stream (B=1 + host/idle), or large_ep (B=4096)")
     p.add_argument("--batch", type=int, default=None, help="Explicit serving concurrency batch size override (e.g. 1, 8, 64)")
+    p.add_argument("--speculative", choices=sorted(SPECULATIVE_MODES), default="none",
+                   help="Opt-in speculative decoding mode (default: none; mtp/eagle per arXiv:2610.40287)")
     p.add_argument("--provider", help="pin a single OpenRouter provider/region tag, e.g. amazon-bedrock/eu-west-1")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
@@ -1590,7 +1814,8 @@ if __name__ == "__main__":
     resp, fp = CarbonOpenRouter().chat(a.model, [{"role": "user", "content": a.prompt}],
                                        zones=a.zones.split(",") if a.zones else None,
                                        quantization=a.quantization, hardware=a.hardware,
-                                       serving_regime=a.regime, batch=a.batch, **kw)
+                                       serving_regime=a.regime, batch=a.batch,
+                                       speculative=a.speculative, **kw)
     if a.json:
         print(json.dumps(asdict(fp), indent=2))
     else:

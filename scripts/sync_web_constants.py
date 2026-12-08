@@ -139,7 +139,8 @@ def build_generated_block() -> str:
     lines.append(
         f"const D_AW={tc.DENSE_A_W_J_PER_GB},D_C={tc.DENSE_C_J_PER_B_TOK_H100},"
         f"D_MIN_B={tc.DENSE_MIN_PARAMS_B},ML_REF_CTX={tc.MLENERGY_REF_CONTEXT},"
-        f"ML_FOLD_IN={tc.MLENERGY_FOLDED_IN_PER_OUT},KAPPA_MOE={tc.KAPPA_MOE_GPU};"
+        f"ML_FOLD_IN={tc.MLENERGY_FOLDED_IN_PER_OUT},KAPPA_MOE={tc.KAPPA_MOE_GPU},"
+        f"KV_BETA={tc.KV_BETA_J_PER_GB};"
     )
     lines.append(
         f"const D_B_BAND={_js(list(tc.DENSE_BATCH_BAND))},"
@@ -154,6 +155,7 @@ def build_generated_block() -> str:
     }
     lines.append(
         f"const REGIMES={_js(regimes_js)},"
+        f"AGENTIC_HOST={_js(list(tc.AGENTIC_SINGLE_STREAM_HOST_BAND))},"
         f"UNSHARED_LOAD={_js(list(router.UNSHARED_LOAD_BAND_DEFAULT))};"
     )
     lines.append(f"const QBYTES={_js(tc.QUANT_TO_BYTES)};")
@@ -205,17 +207,18 @@ def build_generated_block() -> str:
     non_gpu_bands = {k.lower(): v["mult_band"] for k, v in ng_profs.items()}
     lines.append(f"const NON_GPU_BANDS={_js(non_gpu_bands)};")
 
-    # 4. Models: [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv, routing]
-    lines.append("// [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv, routing]")
+    # 4. Models: [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing]
+    lines.append("// [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing]")
     m_lines = ["const MODELS=["]
     for idx, (lbl, mid) in enumerate(WEB_MODELS):
         tot_b, act_b = tc.MODELS[mid]
         nat_q = tc.MODEL_NATIVE_QUANT.get(mid)
         nat_bits = tc.QUANT_TO_BITS.get(nat_q, tc.QUANT_BITS) if nat_q else tc.QUANT_BITS
         arch = tc.model_arch(mid, tot_b, act_b)
-        l_star, l_kv = tc.model_context_profile(mid, tot_b, act_b)
+        l_star, _ = tc.model_context_profile(mid, tot_b, act_b)
+        kv_bytes = int(round(tc.model_kv_bytes_per_tok(mid, tot_b, act_b)))
         rt = list(tc.MOE_ROUTING[mid]) if mid in tc.MOE_ROUTING else None
-        row = [lbl, mid, tot_b, act_b, nat_bits, arch, int(l_star), int(l_kv), rt]
+        row = [lbl, mid, tot_b, act_b, nat_bits, arch, int(l_star), kv_bytes, rt]
         comma = "," if idx < len(WEB_MODELS) - 1 else ""
         m_lines.append(f" {_js(row)}{comma}")
     m_lines.append("];")

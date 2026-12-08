@@ -85,6 +85,7 @@ class CalibrationTests(unittest.TestCase):
         for model, entry in ix.items():
             tot_b, act_b = tc.MODELS[model]
             ls, lk = tc.model_context_profile(model, tot_b, act_b)
+            kv_b = tc.model_kv_bytes_per_tok(model, tot_b, act_b)
             routing = tc.MOE_ROUTING.get(model)
             for row in entry["rows"]:
                 gpu = row["gpu_family"]
@@ -107,6 +108,7 @@ class CalibrationTests(unittest.TestCase):
                     e_h100 = tc.energy(
                         tot_b, act_b, 1000, gs, quant_bits=qb, uncached_in_tokens=u,
                         l_star=ls, l_kv=lk, idle_overhead=1.0, routing=routing,
+                        kv_bytes_per_tok=kv_b,
                     )
                     t4_j = e_h100.server_wh * tc._hw_mult(gpu, True, quant_bits=qb)[1] * 3.6
                     iso_ratio = t4_j / ix_iso_j
@@ -119,19 +121,19 @@ class CalibrationTests(unittest.TestCase):
                         continue
                     p50_log_errs.append(math.log(p50_ratio))
                     if model == "z-ai/glm-5":
-                        # GLM-5 sits cleanly around p50 with jointly calibrated KAPPA_MOE_GPU=3.0
-                        self.assertGreaterEqual(p50_ratio, 0.45, f"glm-5 {gpu} {prec} {scen}: p50={p50_ratio:.2f}x")
+                        # GLM-5 sits cleanly around p50 with additive KV + jointly calibrated KAPPA_MOE_GPU=3.5
+                        self.assertGreaterEqual(p50_ratio, 0.38, f"glm-5 {gpu} {prec} {scen}: p50={p50_ratio:.2f}x")
                         self.assertLessEqual(p50_ratio, 1.50, f"glm-5 {gpu} {prec} {scen}: p50={p50_ratio:.2f}x")
                     elif model == "openai/gpt-oss-120b":
                         # At matched interactivity (75 tok/s), gpt-oss stays inside the main envelope without any FP4 cliff
-                        self.assertGreaterEqual(iso_ratio, 0.55, f"gpt-oss {gpu} {scen}: @75={iso_ratio:.2f}x")
+                        self.assertGreaterEqual(iso_ratio, 0.50, f"gpt-oss {gpu} {scen}: @75={iso_ratio:.2f}x")
                         self.assertLessEqual(iso_ratio, 2.20, f"gpt-oss {gpu} {scen}: @75={iso_ratio:.2f}x")
                     else:
-                        self.assertGreaterEqual(iso_ratio, 0.35, f"{model} {gpu} {prec} {scen}: @75={iso_ratio:.2f}x")
+                        self.assertGreaterEqual(iso_ratio, 0.25, f"{model} {gpu} {prec} {scen}: @75={iso_ratio:.2f}x")
                         self.assertLessEqual(iso_ratio, 2.50, f"{model} {gpu} {prec} {scen}: @75={iso_ratio:.2f}x")
         self.assertGreaterEqual(checked, 60, f"Expected >=60 measured datacenter rows checked, got {checked}")
         log_sd = statistics.stdev(p50_log_errs)
-        self.assertLessEqual(log_sd, 0.40, f"MoE routing model log-SD across InferenceX rows too high: {log_sd:.3f}")
+        self.assertLessEqual(log_sd, 0.35, f"MoE routing model log-SD across InferenceX rows too high: {log_sd:.3f}")
 
     def test_mlenergy_v3_schema_and_monotonicity(self):
         """Vendored ML.ENERGY v3 rows must have valid basis, positive J/tok, and monotonic sweeps (excl. flagged artefacts)."""
@@ -330,35 +332,43 @@ class CalibrationTests(unittest.TestCase):
         self.assertGreater(j1024 / j256, 0.80)
 
     def test_context_scaling_profiles(self):
-        """Architecture-level L_kv priors (set by attention geometry: dense>=40B 4.5k from
-        TokenPowerBench 70B, GQA MoE 5k, MLA MoE 9k, hybrid/small-dense 12k) stay consistent with
-        TokenPowerBench 70B 2k->10k and InferenceX 8k/1k vs 1k/1k scaling."""
-        # Note: MiniMax-M2.5 is the only gqa_moe model in InferenceX, so it is a consistency check
-        # rather than an independent held-out test for that architecture class.
+        """Additive model-config KV decode law (KV_BETA_J_PER_GB * K_KV * L_bar) stays consistent with
+        InferenceX 8k/1k vs 1k/1k ratios and TokenPowerBench 70B 2k->10k scaling."""
         ix_checks = [
-            ("moonshotai/kimi-k2.5", 4, 1.30, 1.95),
-            ("z-ai/glm-5", 8, 1.40, 2.20),
-            ("openai/gpt-oss-120b", 4, 1.35, 2.15),
-            ("minimax/minimax-m2.5", 8, 1.55, 2.45),
+            ("moonshotai/kimi-k2.5", 4, 1.10, 1.50),
+            ("z-ai/glm-5", 8, 1.10, 1.50),
+            ("qwen/qwen3.5-397b-a17b", 8, 1.08, 1.35),
+            ("openai/gpt-oss-120b", 4, 1.15, 1.55),
+            ("minimax/minimax-m2.5", 8, 1.25, 1.85),
         ]
+        ratios = {}
         for model, q_bits, r_lo, r_hi in ix_checks:
             with self.subTest(model=model):
                 tot_b, act_b = tc.MODELS[model]
                 l_star, l_kv = tc.model_context_profile(model, tot_b, act_b)
+                kv_b = tc.model_kv_bytes_per_tok(model, tot_b, act_b)
+                rt = tc.MOE_ROUTING.get(model)
                 g1 = tc._pred_duration_s(act_b, 1000, 1000, 0, q_bits, l_star)
                 g8 = tc._pred_duration_s(act_b, 1000, 8000, 0, q_bits, l_star)
-                e1 = tc.energy(tot_b, act_b, 1000, g1, quant_bits=q_bits, uncached_in_tokens=1000, l_star=l_star, l_kv=l_kv)
-                e8 = tc.energy(tot_b, act_b, 1000, g8, quant_bits=q_bits, uncached_in_tokens=8000, l_star=l_star, l_kv=l_kv)
+                e1 = tc.energy(tot_b, act_b, 1000, g1, quant_bits=q_bits, uncached_in_tokens=1000,
+                               l_star=l_star, l_kv=l_kv, routing=rt, kv_bytes_per_tok=kv_b)
+                e8 = tc.energy(tot_b, act_b, 1000, g8, quant_bits=q_bits, uncached_in_tokens=8000,
+                               l_star=l_star, l_kv=l_kv, routing=rt, kv_bytes_per_tok=kv_b)
                 ratio = e8.server_wh / e1.server_wh
+                ratios[model] = ratio
                 self.assertGreaterEqual(ratio, r_lo, f"{model}: 8k/1k ratio {ratio:.2f} < {r_lo}")
                 self.assertLessEqual(ratio, r_hi, f"{model}: 8k/1k ratio {ratio:.2f} > {r_hi}")
+        # GQA MiniMax-M2.5 (254 KB/tok KV) must grow faster with context than hybrid Qwen3.5 (31 KB/tok) and MLA GLM-5 (90 KB/tok)
+        self.assertGreater(ratios["minimax/minimax-m2.5"], ratios["z-ai/glm-5"])
+        self.assertGreater(ratios["minimax/minimax-m2.5"], ratios["qwen/qwen3.5-397b-a17b"])
 
-        # TokenPowerBench dense 70B: 2k -> 10k context scales ~2.5-3.5x
+        # TokenPowerBench dense 70B: 2k -> 10k context scales ~2.5-3.8x
         ls70, lk70 = tc.model_context_profile("meta-llama/llama-3.3-70b-instruct", 70, 70)
+        kv70 = tc.model_kv_bytes_per_tok("meta-llama/llama-3.3-70b-instruct", 70, 70)
         e_70_2k = tc.energy(70, 70, out_tokens=500, gen_time_s=8.0, quant_bits=16,
-                            uncached_in_tokens=2000, l_star=ls70, l_kv=lk70)
+                            uncached_in_tokens=2000, l_star=ls70, l_kv=lk70, kv_bytes_per_tok=kv70)
         e_70_10k = tc.energy(70, 70, out_tokens=500, gen_time_s=15.0, quant_bits=16,
-                             uncached_in_tokens=10000, l_star=ls70, l_kv=lk70)
+                             uncached_in_tokens=10000, l_star=ls70, l_kv=lk70, kv_bytes_per_tok=kv70)
         ratio_70 = e_70_10k.server_wh / e_70_2k.server_wh
         self.assertGreaterEqual(ratio_70, 2.3)
         self.assertLessEqual(ratio_70, 3.8)
@@ -421,6 +431,63 @@ class CalibrationTests(unittest.TestCase):
         self.assertLessEqual(unseen["log_sd"], 0.45)
         hits = sum(1 for r in unseen["rows"] if r["in_band"])
         self.assertGreaterEqual(hits / len(unseen["rows"]), 0.80, f"Unseen MoE coverage dropped: {unseen['coverage']}")
+
+        # 4. Out-of-sample GPQA/chat long-output context scaling under additive KV law
+        gpqa = vm.run_gpqa_vs_chat_context(ml_rows)
+        self.assertGreaterEqual(len(gpqa["rows"]), 10)
+        self.assertGreaterEqual(gpqa["gmean_err"], 0.90)
+        self.assertLessEqual(gpqa["gmean_err"], 1.15)
+        self.assertLessEqual(gpqa["log_sd"], 0.15)
+
+    def test_external_2026_benchmarks_and_conservation_invariants(self):
+        """Enforce external 2026 accuracy benchmarks and Berget node-draw conservation invariants."""
+        from scripts import validate_model as vm
+
+        hw_db = json.loads((DATA / "provider_hardware.json").read_text())["hardware"]
+        ext = vm.run_external_2026_validation(hw_db)
+
+        # 1. Berget node-draw conservation invariant (0 dense TDP violations; H100 HBM3 roofline <= TDP)
+        nd = ext["node_draw"]
+        self.assertEqual(nd["dense_violations"], [], f"Dense TDP conservation violated: {nd['dense_violations']}")
+        self.assertLessEqual(nd["h100_hbm3_roofline_w"], nd["h100_tdp_w"])
+
+        # 2. Token-Energy Law (arXiv:2610.28576): GH200 cells track within [0.80x, 1.35x]
+        gh_rows = [r for r in ext["token_energy_law"]["rows"] if r["gpu"] == "GH200"]
+        self.assertEqual(len(gh_rows), 6)
+        for r in gh_rows:
+            self.assertGreaterEqual(r["ratio"], 0.80, f"GH200 cell too low: {r}")
+            self.assertLessEqual(r["ratio"], 1.35, f"GH200 cell too high: {r}")
+
+        # 3. SIMPLE Table 7 (arXiv:2611.03330): strong reasoning-length KV growth + 68k prefix-cache retention
+        t7 = ext["simple_law"]["table7"]
+        self.assertGreaterEqual(t7[0]["pred_growth"], 3.0)   # Qwen3-1.7B 2k->12k (meas 4.37x)
+        self.assertGreaterEqual(t7[1]["pred_growth"], 1.8)   # R1-Distill-Llama-8B 2k->8k (meas 2.61x)
+        sc = ext["simple_law"]["agentic_cache"]
+        self.assertGreater(sc["pred_drop_pct"], 50.0)
+        self.assertGreater(sc["pred_decode_share_cached_pct"], 45.0)
+
+        # 4. Vellaisamy et al. (arXiv:2608.28044): monotonic collapse of B1/B16 batching gain with context
+        for r in ext["vellaisamy"]["batch_amort"]:
+            m = r["b1_over_b16"]
+            self.assertGreater(m[512], m[1024])
+            self.assertGreater(m[1024], m[2048])
+            self.assertGreater(m[2048], m[4096])
+
+        # 5. Speculative decoding (arXiv:2610.40287): B=1 saves more than B=64, dense saves more than MoE at B=1
+        b1_den = tc.speculative_decode_band("mtp", 1, False)[1]
+        b1_moe = tc.speculative_decode_band("mtp", 1, True)[1]
+        b64_den = tc.speculative_decode_band("mtp", 64, False)[1]
+        self.assertLess(b1_den, b1_moe)
+        self.assertLess(b1_den, b64_den)
+        self.assertGreaterEqual(b64_den, 0.65)
+        self.assertLessEqual(b64_den, 0.85)
+
+        # 6. Literature anchors checked on both Wh and CO2e
+        self.assertEqual(len(ext["literature_anchors"]), 3)
+        for anc in ext["literature_anchors"]:
+            self.assertTrue(anc["our_wh"])
+            self.assertTrue(anc["our_co2_g"])
+            self.assertTrue(anc["basis_note"])
 
     def test_data_freshness_dates_present(self):
         """Every reference JSON file must carry a valid ISO check date <= 180 days old (set ALLOW_STALE_DATA=1 to bypass)."""

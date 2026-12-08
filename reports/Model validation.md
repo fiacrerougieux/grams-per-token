@@ -1,6 +1,6 @@
 # Model validation report
 
-*Generated: 2026-12-07 (`grams-per-token v0.3.0`) by `scripts/validate_model.py`.*
+*Generated: 2026-12-08 (`grams-per-token v0.3.0`) by `scripts/validate_model.py`.*
 
 Offline, non-circular validation across vendored ML.ENERGY v3 (453 rows), SemiAnalysis InferenceX (78 rows), and MLPerf Inference Power v5.0/v5.1 (12 rows).
 
@@ -22,60 +22,60 @@ Fitting `(a_w, c)` by relative least squares on 8 models and predicting the held
 
 ## 2. Leave-One-Family-Out (LOMO) CV: MoE routing-aware decode (InferenceX)
 
-Fitting `kappa_moe` on 5 MoE families and predicting the 6th held-out family across `n = 60` non-CDNA3-FP4 rows gives OOS `p50` geometric mean **`1.02×`** (`log-SD = 0.385`) and matched-interactivity `@75 tok/s` **`0.81×`** (`log-SD = 0.523`).
+Fitting `kappa_moe` on 5 MoE families and predicting the 6th held-out family across `n = 60` non-CDNA3-FP4 rows gives OOS `p50` geometric mean **`1.02×`** (`log-SD = 0.305`) and matched-interactivity `@75 tok/s` **`0.81×`** (`log-SD = 0.570`).
 
 | Held-out MoE family | Rows | Train `kappa` (`@60` / `p50`) | OOS `p50` geom (min–max) | OOS `@75 tok/s` geom |
 |---|---:|---|---:|---:|
-| `deepseek/deepseek-r1` | 9 | 3.05 / 4.70 | 1.01× (0.71×–1.23×) | 0.64× |
-| `minimax/minimax-m2.5` | 16 | 3.45 / 5.10 | 1.27× (0.67×–1.85×) | 0.91× |
-| `moonshotai/kimi-k2.5` | 6 | 3.10 / 4.50 | 0.73× (0.33×–1.24×) | 0.63× |
-| `openai/gpt-oss-120b` | 6 | 3.25 / 4.45 | 0.64× (0.42×–0.85×) | 1.19× |
-| `qwen/qwen3.5-397b-a17b` | 16 | 3.75 / 4.95 | 1.18× (0.66×–2.16×) | 1.16× |
-| `z-ai/glm-5` | 7 | 2.90 / 4.65 | 0.92× (0.70×–1.68×) | 0.32× |
+| `deepseek/deepseek-r1` | 9 | 4.50 / 6.90 | 0.94× (0.83×–1.12×) | 0.59× |
+| `minimax/minimax-m2.5` | 16 | 5.15 / 7.40 | 1.18× (0.81×–2.26×) | 0.88× |
+| `moonshotai/kimi-k2.5` | 6 | 4.65 / 6.75 | 0.75× (0.42×–1.00×) | 0.64× |
+| `openai/gpt-oss-120b` | 6 | 4.90 / 6.70 | 0.72× (0.56×–0.86×) | 1.35× |
+| `qwen/qwen3.5-397b-a17b` | 16 | 5.75 / 7.55 | 1.24× (0.84×–1.98×) | 1.21× |
+| `z-ai/glm-5` | 7 | 4.40 / 6.90 | 0.90× (0.63×–1.34×) | 0.31× |
 
 ## 3. True out-of-sample Tier-3 transfer check (5 ML.ENERGY MoEs absent from InferenceX)
 
-Evaluates `estimate_it_energy` (Tier 3 routing-aware transfer, no idle) on MoE models that have **no** rows in InferenceX (`ML.ENERGY GPU J/tok × 1.40` reference). Geometric mean `pred / meas`: **`1.21×`** (`log-SD = 0.403`), band coverage: **`10/10 (100%)`**.
+Evaluates `estimate_it_energy` (Tier 3 routing-aware transfer, no idle) on MoE models that have **no** rows in InferenceX (`ML.ENERGY GPU J/tok × 1.40` reference). Geometric mean `pred / meas`: **`1.37×`** (`log-SD = 0.405`), band coverage: **`10/10 (100%)`**.
 
 | Unseen MoE model | Task · Prec · GPU | `B` | Tier | Measured IT (`×1.40`) | Pred `[low / mid / high]` | Ratio | In band? |
 |---|---|---:|---:|---:|---|---:|---|
-| `meta-llama/llama-4-maverick` | lm-arena-chat · fp8 · H100 | 64 | T3 | 1.322 | 0.747 / **1.327** / 3.592 | 1.00× | Yes |
-| `meta-llama/llama-4-scout` | lm-arena-chat · bf16 · H100 | 64 | T3 | 1.483 | 1.050 / **2.591** / 6.593 | 1.75× | Yes |
-| `openai/gpt-oss-20b` | gpqa · mxfp4 · B200 | 64 | T3 | 0.112 | 0.051 / **0.118** / 0.321 | 1.06× | Yes |
-| `openai/gpt-oss-20b` | gpqa · mxfp4 · H100 | 64 | T3 | 0.143 | 0.125 / **0.262** / 0.666 | 1.83× | Yes |
-| `qwen/qwen3-235b-a22b` | lm-arena-chat · bf16 · B200 | 64 | T3 | 2.860 | 0.818 / **2.363** / 6.423 | 0.83× | Yes |
-| `qwen/qwen3-235b-a22b` | lm-arena-chat · bf16 · H100 | 64 | T3 | 3.352 | 1.971 / **5.253** / 13.310 | 1.57× | Yes |
-| `qwen/qwen3-235b-a22b` | lm-arena-chat · fp8 · B200 | 64 | T3 | 2.061 | 0.504 / **1.304** / 3.374 | 0.63× | Yes |
-| `qwen/qwen3-235b-a22b` | lm-arena-chat · fp8 · H100 | 64 | T3 | 2.438 | 1.225 / **2.896** / 6.959 | 1.19× | Yes |
-| `qwen/qwen3-30b-a3b` | lm-arena-chat · bf16 · B200 | 64 | T3 | 0.349 | 0.111 / **0.315** / 0.858 | 0.90× | Yes |
-| `qwen/qwen3-30b-a3b` | lm-arena-chat · bf16 · H100 | 64 | T3 | 0.311 | 0.267 / **0.700** / 1.776 | 2.25× | Yes |
+| `meta-llama/llama-4-maverick` | lm-arena-chat · fp8 · H100 | 64 | T3 | 1.322 | 0.869 / **1.544** / 4.182 | 1.17× | Yes |
+| `meta-llama/llama-4-scout` | lm-arena-chat · bf16 · H100 | 64 | T3 | 1.483 | 1.218 / **3.014** / 7.675 | 2.03× | Yes |
+| `openai/gpt-oss-20b` | gpqa · mxfp4 · B200 | 64 | T3 | 0.112 | 0.057 / **0.132** / 0.355 | 1.18× | Yes |
+| `openai/gpt-oss-20b` | gpqa · mxfp4 · H100 | 64 | T3 | 0.143 | 0.142 / **0.293** / 0.735 | 2.04× | Yes |
+| `qwen/qwen3-235b-a22b` | lm-arena-chat · bf16 · B200 | 64 | T3 | 2.860 | 0.919 / **2.648** / 7.188 | 0.93× | Yes |
+| `qwen/qwen3-235b-a22b` | lm-arena-chat · bf16 · H100 | 64 | T3 | 3.352 | 2.214 / **5.884** / 14.891 | 1.76× | Yes |
+| `qwen/qwen3-235b-a22b` | lm-arena-chat · fp8 · B200 | 64 | T3 | 2.061 | 0.568 / **1.464** / 3.782 | 0.71× | Yes |
+| `qwen/qwen3-235b-a22b` | lm-arena-chat · fp8 · H100 | 64 | T3 | 2.438 | 1.383 / **3.254** / 7.804 | 1.33× | Yes |
+| `qwen/qwen3-30b-a3b` | lm-arena-chat · bf16 · B200 | 64 | T3 | 0.349 | 0.126 / **0.354** / 0.959 | 1.01× | Yes |
+| `qwen/qwen3-30b-a3b` | lm-arena-chat · bf16 · H100 | 64 | T3 | 0.311 | 0.304 / **0.787** / 1.987 | 2.53× | Yes |
 
 ## 4. Out-of-sample long-output context scaling (`GPQA` vs. `lm-arena-chat`)
 
-Tests `L_kv` on models with both short chat (`~400–600` out) and long reasoning (`~5k–8k` out) at the same batch size in ML.ENERGY v3. Geometric mean `pred_ratio / meas_ratio`: **`1.06×`** (`log-SD = 0.433`).
+Tests the additive model-config KV decode law (`KV_BETA_J_PER_GB = 0.22 J/GB` × verified HF `config.json` KV bytes/tok) on models with both short chat (`~400–600` out) and long reasoning (`~5k–8k` out) at the same batch size in ML.ENERGY v3. Geometric mean `pred_ratio / meas_ratio`: **`1.0×`** (`log-SD = 0.055`).
 
-| Model | Prec · GPU | `B` | Out (chat → GPQA) | `L_kv` | Measured `GPQA/chat` | Predicted `GPQA/chat` | Pred / Meas |
+| Model | Prec · GPU | `B` | Out (chat → GPQA) | KV KB/tok | Measured `GPQA/chat` | Predicted `GPQA/chat` | Pred / Meas |
 |---|---|---:|---|---:|---:|---:|---:|
-| `qwen/qwen3-14b` | bf16 · B200 | 64 | 609 → 6990 | 12000 | 1.74× | 1.25× | **0.72×** |
-| `qwen/qwen3-14b` | bf16 · H100 | 64 | 617 → 6711 | 12000 | 1.67× | 1.24× | **0.74×** |
-| `qwen/qwen3-235b-a22b` | bf16 · B200 | 64 | 869 → 9434 | 5000 | 0.95× | 1.75× | **1.85×** |
-| `qwen/qwen3-235b-a22b` | bf16 · H100 | 32 | 865 → 8955 | 5000 | 0.94× | 1.71× | **1.81×** |
-| `qwen/qwen3-235b-a22b` | fp8 · B200 | 64 | 869 → 9158 | 5000 | 1.14× | 1.72× | **1.52×** |
-| `qwen/qwen3-235b-a22b` | fp8 · H100 | 64 | 876 → 9020 | 5000 | 1.09× | 1.71× | **1.57×** |
-| `qwen/qwen3-30b-a3b` | bf16 · B200 | 64 | 929 → 8298 | 5000 | 1.22× | 1.64× | **1.34×** |
-| `qwen/qwen3-30b-a3b` | bf16 · H100 | 64 | 918 → 8116 | 5000 | 1.11× | 1.62× | **1.46×** |
-| `qwen/qwen3-32b` | bf16 · B200 | 64 | 631 → 7088 | 12000 | 1.49× | 1.26× | **0.84×** |
-| `qwen/qwen3-32b` | bf16 · H100 | 64 | 635 → 7058 | 12000 | 1.46× | 1.25× | **0.86×** |
-| `qwen/qwen3-8b` | bf16 · B200 | 64 | 643 → 8368 | 12000 | 2.14× | 1.31× | **0.61×** |
-| `qwen/qwen3-8b` | bf16 · H100 | 64 | 644 → 8367 | 12000 | 2.24× | 1.31× | **0.58×** |
+| `qwen/qwen3-14b` | bf16 · B200 | 64 | 609 → 6990 | 160.0 | 1.74× | 1.63× | **0.94×** |
+| `qwen/qwen3-14b` | bf16 · H100 | 64 | 617 → 6711 | 160.0 | 1.67× | 1.60× | **0.96×** |
+| `qwen/qwen3-235b-a22b` | bf16 · B200 | 64 | 869 → 9434 | 188.0 | 0.95× | 1.04× | **1.10×** |
+| `qwen/qwen3-235b-a22b` | bf16 · H100 | 32 | 865 → 8955 | 188.0 | 0.94× | 1.03× | **1.09×** |
+| `qwen/qwen3-235b-a22b` | fp8 · B200 | 64 | 869 → 9158 | 188.0 | 1.14× | 1.08× | **0.95×** |
+| `qwen/qwen3-235b-a22b` | fp8 · H100 | 64 | 876 → 9020 | 188.0 | 1.09× | 1.07× | **0.98×** |
+| `qwen/qwen3-30b-a3b` | bf16 · B200 | 64 | 929 → 8298 | 96.0 | 1.22× | 1.14× | **0.93×** |
+| `qwen/qwen3-30b-a3b` | bf16 · H100 | 64 | 918 → 8116 | 96.0 | 1.11× | 1.14× | **1.02×** |
+| `qwen/qwen3-32b` | bf16 · B200 | 64 | 631 → 7088 | 256.0 | 1.49× | 1.47× | **0.98×** |
+| `qwen/qwen3-32b` | bf16 · H100 | 64 | 635 → 7058 | 256.0 | 1.46× | 1.46× | **1.00×** |
+| `qwen/qwen3-8b` | bf16 · B200 | 64 | 643 → 8368 | 144.0 | 2.14× | 2.22× | **1.04×** |
+| `qwen/qwen3-8b` | bf16 · H100 | 64 | 644 → 8367 | 144.0 | 2.24× | 2.22× | **0.99×** |
 
 ## 5. Uncertainty band coverage, sharpness & IT/GPU bridge
 
 | Validation bucket | `n` | Empirical coverage (`meas ∈ [lo, hi]`) | Geom `mid / meas` | Geom sharpness (`hi / lo`) | Center offset (`log`) |
 |---|---:|---:|---:|---:|---:|
-| ML.ENERGY dense H100 (`B ∈ [16, 256]`) | 64 | **90.6%** (58/64) | 0.89× | 4.68× | -0.20 |
-| ML.ENERGY dense B200 (`B ∈ [16, 256]`) | 51 | **78.4%** (40/51) | 0.63× | 5.2× | -0.17 |
-| InferenceX MoE `p50` via Tier-4 only (bypassing T1/T2) | 60 | **95.0%** (57/60) | 0.73× | 5.93× | -0.09 |
+| ML.ENERGY dense H100 (`B ∈ [16, 256]`) | 64 | **90.6%** (58/64) | 0.9× | 4.62× | -0.20 |
+| ML.ENERGY dense B200 (`B ∈ [16, 256]`) | 51 | **78.4%** (40/51) | 0.63× | 5.14× | -0.17 |
+| InferenceX MoE `p50` via Tier-4 only (bypassing T1/T2) | 60 | **95.0%** (57/60) | 0.62× | 5.47× | -0.09 |
 
 **Cross-dataset IT / GPU ratios (reference default `1.40×`, band `1.30–1.50×`):**
 
@@ -85,7 +85,7 @@ Tests `L_kv` on models with both short chat (`~400–600` out) and long reasonin
 
 ## 6. Component shares & variance attribution (Tornado)
 
-For a 500/500 dense 70B prompt at Google PUE `1.09` (`0.219 Wh` vs Google Aug 2025 median `0.24 Wh`):
+For a 500/500 dense 70B prompt at Google PUE `1.09` (`0.214 Wh` vs Google Aug 2025 median `0.24 Wh`):
 
 | Component | `grams-per-token` (70B, PUE 1.09) | Google Aug 2025 median prompt |
 |---|---:|---:|
@@ -98,7 +98,70 @@ For a 500/500 dense 70B prompt at Google PUE `1.09` (`0.219 Wh` vs Google Aug 20
 
 | Deployment scenario | Total `hi / lo` | Grid + BTM variance share | IT energy variance share | PUE variance share |
 |---|---:|---:|---:|---:|
-| Pinned clean (Azure Sweden, DeepSeek-R1) | 3.9× | 0.0% | 100.0% | 0.0% |
-| Multi-region neocloud (DeepInfra, DeepSeek-R1) | 15.5× | 71.6% | 27.8% | 0.6% |
-| Unpinned + BTM (OpenAI, Llama-3.3-70B) | 4.3× | 4.4% | 94.3% | 1.3% |
-| Unpinned + closed size (OpenAI, GPT-4o 200B est) | 5.4× | 3.2% | 95.8% | 1.0% |
+| Pinned clean (Azure Sweden, DeepSeek-R1) | 3.6× | 0.0% | 99.7% | 0.3% |
+| Multi-region neocloud (DeepInfra, DeepSeek-R1) | 14.9× | 73.8% | 25.6% | 0.6% |
+| Unpinned + BTM (OpenAI, Llama-3.3-70B) | 3.9× | 5.0% | 93.5% | 1.5% |
+| Unpinned + closed size (OpenAI, GPT-4o 200B est) | 5.2× | 3.4% | 95.5% | 1.0% |
+
+## 7. External 2026 benchmarks, node-draw conservation & literature anchors
+
+### 7a. Berget node-draw conservation invariant
+
+- Checked `108` `(model, batch)` cells (`B ∈ {1, 8, 64}` across all `36` catalog models): **`0` dense TDP violations** (max `60.6%` TDP), **`3` total violations** under MoE effective-bandwidth step floor (max `121.9%` of node GPU TDP).
+- H100 HBM3 roofline check: `DENSE_A_W_J_PER_GB × 3350 GB/s = 680.1 W <= 700 W` TDP.
+
+### 7b. Token-Energy Law (`arXiv:2610.28576`) GH200 & GB300 held-out dense cells
+
+Geometric mean `pred / Token-Energy Law ref`: **`0.84×`** across `B = 8..32`, `4k..16k` context. GH200 cells track within `1.02–1.20×`; GB300 cells sit at `0.55–0.69×` because our flat `gb300 mult_dense = 0.52×` scales the byte terms down too, whereas `arXiv:2610.28576` measured GB300 `α ≈ 0.116` and `β ≈ 0.192 J/GB` nearly equal to GH200.
+
+| Model | GPU | `B` | Context | Token-Energy ref (J/tok) | `grams-per-token` (J/tok) | Ratio |
+|---|---|---:|---:|---:|---:|---:|
+| Qwen2.5-7B-Instruct | GH200 | 8 | 4000 | 0.395 | 0.473 | 1.20× |
+| Qwen2.5-7B-Instruct | GH200 | 16 | 8000 | 0.284 | 0.330 | 1.16× |
+| Qwen2.5-7B-Instruct | GH200 | 32 | 16000 | 0.309 | 0.335 | 1.08× |
+| Qwen2.5-14B-Instruct | GH200 | 8 | 4000 | 0.843 | 0.986 | 1.17× |
+| Qwen2.5-14B-Instruct | GH200 | 16 | 8000 | 0.710 | 0.784 | 1.10× |
+| Qwen2.5-14B-Instruct | GH200 | 32 | 16000 | 0.924 | 0.942 | 1.02× |
+| Qwen2.5-7B-Instruct | GB300 | 8 | 4000 | 0.358 | 0.246 | 0.69× |
+| Qwen2.5-7B-Instruct | GB300 | 16 | 8000 | 0.263 | 0.172 | 0.65× |
+| Qwen2.5-7B-Instruct | GB300 | 32 | 16000 | 0.295 | 0.174 | 0.59× |
+| Qwen2.5-14B-Instruct | GB300 | 8 | 4000 | 0.771 | 0.513 | 0.67× |
+| Qwen2.5-14B-Instruct | GB300 | 16 | 8000 | 0.667 | 0.408 | 0.61× |
+| Qwen2.5-14B-Instruct | GB300 | 32 | 16000 | 0.887 | 0.490 | 0.55× |
+
+### 7c. SIMPLE Table 7 (`arXiv:2611.03330`) reasoning-length KV scaling & 68k agentic cache
+
+| Model | Output budget | Measured (mJ/tok) | Meas growth | Predicted (mJ/tok) | Pred growth |
+|---|---|---|---|---|---|
+| Qwen3-1.7B (SIMPLE T7) | 2048 -> 11896 | 43.6 -> 190.4 | 4.37× | 28.2 -> 152.4 | 5.41× |
+| R1-Distill-Llama-8B (SIMPLE T7) | 2048 -> 8145 | 64.0 -> 167.3 | 2.61× | 76.1 -> 164.0 | 2.16× |
+
+- **68k agentic prefix caching (`Llama-3.1-8B`, 93% hit rate):** measured `-62.6%` request energy (KV `86.0%` of remaining) vs. predicted `-75.3%` (decode `54.3%` of remaining).
+
+### 7d. Vellaisamy et al. (`arXiv:2608.28044`) MoE vs. dense `B1/B16` amortisation & H200/H100
+
+| Model | `C=512` `B1/B16` | `C=1k` `B1/B16` | `C=2k` `B1/B16` | `C=4k` `B1/B16` |
+|---|---:|---:|---:|---:|
+| Llama-3.1-8B (dense) | 13.18× | 12.50× | 11.34× | 9.62× |
+| Qwen3-30B-A3B (MoE) | 4.70× | 4.67× | 4.61× | 4.49× |
+| Mixtral-8x7B (MoE) | 6.06× | 6.04× | 6.01× | 5.94× |
+
+- **Context-length batching collapse:** Every model shows monotonically declining `B1/B16` batching gain as context grows (`512 -> 4k`), matching `arXiv:2608.28044` because the additive KV read term is batch-independent. Note: our routed-expert vLLM/SGLang model reads only `k` experts at `B = 1` (so MoE `B1/B16` is smaller than Vellaisamy's HF-eager all-expert launch).
+- **H200/H100 ratio:** Vellaisamy dense range `0.61–0.84×` vs. our `mult_dense = 0.85×` (band `0.80–0.95×`, upper edge) and `mult_moe = 0.67×`.
+
+### 7e. Opt-in speculative decoding (`arXiv:2610.40287`)
+
+| Case | Paper saving range | `grams-per-token` decode band `(lo, mid, hi)` |
+|---|---|---|
+| Dense MTP B=1 | 54% median (35-77%) | `(0.35, 0.46, 0.65)` |
+| MoE MTP B=1 | 15-39% | `(0.60, 0.72, 0.85)` |
+| Dense/MoE MTP B=64 | 15-52% | `(0.65, 0.74, 0.85)` |
+| Dense/MoE EAGLE B=64 | 15-36% | `(0.70, 0.80, 0.92)` |
+
+### 7f. Published literature anchors (Wh and CO2e, with basis annotations)
+
+| Anchor | Published Wh | Our Wh | Published CO2e | Our CO2e | Scope / basis note |
+|---|---|---|---|---|---|
+| Google Gemini Apps (Aug 2025, median prompt) | 0.24 Wh comprehensive (0.10 Wh active-chip narrow) | 0.214 Wh (70B dense proxy, PUE 1.09, 1.11x idle) | 0.030 gCO2e (market-based ~94 g/kWh) | 0.074 gCO2e loc US (345 g/kWh) / 0.020 gCO2e at 94 g/kWh | Matches Wh tightly; 3.5x CO2e gap is market-based PPA (94 g/kWh) vs US location-based (345 g/kWh). |
+| Mistral Large 2 (Jul 2025 LCA, 400 tokens) | not separately published (full-LCA CO2e reported) | 0.361 Wh (123B dense, Mistral FR PUE 1.25) | 1.14 gCO2e (full LCA incl. training + hardware) | 0.019 gCO2e (FR 41 g/kWh, inference + server embodied only) | Out-of-band by design: Mistral 1.14 g includes full training amortization on low-carbon FR grid. |
+| Epoch AI GPT-4o (Feb 2025, 500 tokens) | ~0.30 Wh | 0.230 Wh (70B BF16 proxy; band 0.108-0.605 Wh) | ~0.10-0.12 gCO2e (US location-based) | 0.084 gCO2e (US-PJM 367 g/kWh) | GPT-4o size is undisclosed; 70B dense proxy brackets Epoch ~0.3 Wh cleanly. |
