@@ -587,23 +587,30 @@ def run_external_2026_validation(hw_db: dict) -> dict:
                 "ratio": round(pred_j / tel_ref_j, 2),
             })
 
-    # 7c. SIMPLE Table 7 (arXiv:2611.03330) reasoning-length KV scaling & 68k agentic prefix-cache check
+    # 7c. SIMPLE Table 7 (arXiv:2611.03330) reasoning-length KV scaling & 68k agentic prefix-cache check.
+    # SIMPLE's Table 7 energies are the paper's own model ESTIMATES, not measurements, so this is a
+    # model-to-model comparison. We run the production tc.energy() path (which selects the under-7B
+    # EcoLogits fallback for Qwen3-1.7B) and compare GPU decode energy per output token on both sides.
     simple_rows = []
     # Qwen3-1.7B (28L, 8 kv_heads, 128 d_head -> 114,688 B/tok) & R1-Distill-Llama-8B (131,072 B/tok)
     for lbl, p_b, kv_b, o_lo, o_hi, m_lo_mj, m_hi_mj in [
         ("Qwen3-1.7B (SIMPLE T7)", 1.7, 114_688, 2048, 11896, 43.6, 190.4),
         ("R1-Distill-Llama-8B (SIMPLE T7)", 8.0, 131_072, 2048, 8145, 64.0, 167.3),
     ]:
-        # TRT-LLM saturated throughput mode (~B=256)
-        base_j = tc.dense_decode_j(p_b, 16, 256)
-        p_lo_mj = (base_j + tc.KV_BETA_J_PER_GB * kv_b * (105 + 0.5 * o_lo - tc.MLENERGY_REF_CONTEXT) / 1e9) * 1000.0
-        p_hi_mj = (base_j + tc.KV_BETA_J_PER_GB * kv_b * (105 + 0.5 * o_hi - tc.MLENERGY_REF_CONTEXT) / 1e9) * 1000.0
+        # TRT-LLM saturated throughput mode (~B=256), 105-token prompt, BF16
+        mj = []
+        for o in (o_lo, o_hi):
+            e = tc.energy(p_b, p_b, o, 10.0, quant_bits=16, uncached_in_tokens=105, batch=256,
+                          kv_bytes_per_tok=kv_b)
+            mj.append(e.decode_wh * 3600.0 / o * 1000.0)
+        branch = "EcoLogits fallback (<7B)" if p_b < tc.DENSE_MIN_PARAMS_B else "two-term dense"
         simple_rows.append({
             "model": lbl, "budget": f"{o_lo} -> {o_hi}",
-            "meas_mj": f"{m_lo_mj:.1f} -> {m_hi_mj:.1f}",
-            "meas_growth": round(m_hi_mj / m_lo_mj, 2),
-            "pred_mj": f"{p_lo_mj:.1f} -> {p_hi_mj:.1f}",
-            "pred_growth": round(p_hi_mj / p_lo_mj, 2),
+            "ref_mj": f"{m_lo_mj:.1f} -> {m_hi_mj:.1f}",
+            "ref_growth": round(m_hi_mj / m_lo_mj, 2),
+            "pred_mj": f"{mj[0]:.1f} -> {mj[1]:.1f}",
+            "pred_growth": round(mj[1] / mj[0], 2),
+            "branch": branch,
         })
     # SIMPLE 68k agentic prefix-cache case study (Llama-3.1-8B, tau_out=247, 68k in, 63k cached = 93% hit)
     ls8, lk8 = tc.model_context_profile("meta-llama/llama-3.1-8b-instruct", 8.0, 8.0)
@@ -654,21 +661,35 @@ def run_external_2026_validation(hw_db: dict) -> dict:
 
     # 7f. Published literature anchors checked on BOTH Wh and CO2e (with explicit market vs location basis)
     lit_anchors = []
-    # 1. Google Gemini Apps (Aug 2025, arXiv:2508.15734): 0.24 Wh comprehensive (0.10 Wh narrow), 0.03 gCO2e market-based
+    # 1. Google Gemini Apps (Aug 2025, arXiv:2508.15734): 0.24 Wh comprehensive (0.10 Wh narrow), 0.03 gCO2e.
+    # Google's 0.03 g follows its section 3.3 equation: market-based electricity emissions PLUS allocated
+    # Scope 1 and Scope 3 (including embodied hardware) per prompt. Electricity is compared directly; the
+    # CO2e totals have different boundaries, so no single cause is assigned to their difference.
     est_g = tc.estimate_it_energy(
         "meta-llama/llama-3.3-70b-instruct", "Google", 70.0, 70.0, 500, 500, 0, 8.0, 16, "user", False,
         hardware="h100", apply_idle=True,
     )
     g_wh = est_g["it_wh_mid"] * 1.09
+    g_elec_loc = g_wh * 0.345
+    g_emb = est_g["embodied_g_mid"]
     lit_anchors.append({
         "anchor": "Google Gemini Apps (Aug 2025, median prompt)",
+        "source": "https://arxiv.org/abs/2508.15734",
         "ref_wh": "0.24 Wh comprehensive (0.10 Wh active-chip narrow)",
         "our_wh": f"{g_wh:.3f} Wh (70B dense proxy, PUE 1.09, 1.11x idle)",
-        "ref_co2_g": "0.030 gCO2e (market-based ~94 g/kWh)",
-        "our_co2_g": f"{g_wh * 0.345:.3f} gCO2e loc US (345 g/kWh) / {g_wh * 0.094:.3f} gCO2e at 94 g/kWh",
-        "basis_note": "Matches Wh tightly; 3.5x CO2e gap is market-based PPA (94 g/kWh) vs US location-based (345 g/kWh).",
+        "wh_ratio": round(g_wh / 0.24, 2),
+        "ref_co2_g": "0.030 gCO2e (market-based electricity + allocated Scope 1 + Scope 3 incl. embodied)",
+        "our_co2_g": (f"{g_elec_loc:.3f} g electricity only (US location-based 345 g/kWh); "
+                      f"+{g_emb:.4f} g server embodied"),
+        "basis_note": (f"Electricity compared directly: {g_wh / 0.24:.2f}x Google's comprehensive 0.24 Wh. "
+                       "CO2e not comparable: Google's total adds market-based factors and Scope 1/3 terms "
+                       "(incl. embodied) under its own allocation; we do not attribute the gap to one cause."),
+        "status": "electricity_compared",
     })
-    # 2. Mistral Large 2 (Jul 2025 LCA, 400 tokens): 1.14 gCO2e full LCA (incl. training + embodied)
+    # 2. Mistral Large 2 (Jul 2025 LCA): 1.14 gCO2e is the MARGINAL INFERENCE impact of one 400-token Le
+    # Chat response (training reported separately). Our estimate is ~60x lower and we cannot reconcile the
+    # allocation and deployment assumptions from the public disclosure, so the gap is left unresolved.
+    # The proxy assumes a 500-token prompt because the public anchor specifies response length only.
     est_m = tc.estimate_it_energy(
         "mistralai/mistral-large-2411", "Mistral", 123.0, 123.0, 400, 500, 0, 10.0, 16, "user", False,
         hardware="h100", apply_idle=True,
@@ -677,28 +698,42 @@ def run_external_2026_validation(hw_db: dict) -> dict:
     fr_g = float(tc.ANNUAL_INTENSITY["FR"]["intensity"])
     m_co2_g = m_wh * fr_g / 1000.0 + est_m["embodied_g_mid"]
     lit_anchors.append({
-        "anchor": "Mistral Large 2 (Jul 2025 LCA, 400 tokens)",
-        "ref_wh": "not separately published (full-LCA CO2e reported)",
-        "our_wh": f"{m_wh:.3f} Wh (123B dense, Mistral FR PUE 1.25)",
-        "ref_co2_g": "1.14 gCO2e (full LCA incl. training + hardware)",
-        "our_co2_g": f"{m_co2_g:.3f} gCO2e (FR {fr_g:.0f} g/kWh, inference + server embodied only)",
-        "basis_note": "Out-of-band by design: Mistral 1.14 g includes full training amortization on low-carbon FR grid.",
+        "anchor": "Mistral Large 2 (Jul 2025 LCA, 400-token Le Chat response)",
+        "source": "https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai/",
+        "ref_wh": "not separately published",
+        "our_wh": f"{m_wh:.3f} Wh (123B dense, assumed 500-token prompt, FR PUE 1.25)",
+        "ref_co2_g": "1.14 gCO2e (marginal inference impact per response; training reported separately)",
+        "our_co2_g": f"{m_co2_g:.3f} gCO2e (FR {fr_g:.0f} g/kWh, inference + server embodied)",
+        "co2_ratio": round(1.14 / m_co2_g, 1) if m_co2_g > 0 else None,
+        "basis_note": (f"UNRESOLVED ~{1.14 / m_co2_g:.0f}x gap. Mistral does not publish Wh, utilisation, "
+                       "batch, hardware count, or how embodied and facility impacts are allocated per "
+                       "response, so the cause cannot be isolated. Candidates (none confirmed): lower serving "
+                       "utilisation, LCA boundary and allocation, grid factor, and response length/mix."),
+        "status": "unresolved",
     })
-    # 3. Epoch AI GPT-4o (Feb 2025, 500 tokens): ~0.3 Wh
+    # 3. Epoch AI GPT-4o (Feb 2025, ~500 output tokens): ~0.3 Wh. One proxy run supplies low/mid/high:
+    # 70B dense at 8-bit on H100 with OpenAI facility PUE 1.17 (GPT-4o architecture is undisclosed).
     est_e = tc.estimate_it_energy(
         "meta-llama/llama-3.3-70b-instruct", "OpenAI", 70.0, 70.0, 500, 500, 0, 8.0, 8, "user", False,
         hardware="h100", apply_idle=True,
     )
-    e_wh_lo = est_e["it_wh_low"] * 1.17
-    e_wh_hi = est_g["it_wh_high"] * 1.17
-    e_wh_mid = est_g["it_wh_mid"] * 1.17
+    e_pue = 1.17
+    e_wh_lo = est_e["it_wh_low"] * e_pue
+    e_wh_mid = est_e["it_wh_mid"] * e_pue
+    e_wh_hi = est_e["it_wh_high"] * e_pue
+    in_band = e_wh_lo <= 0.30 <= e_wh_hi
     lit_anchors.append({
-        "anchor": "Epoch AI GPT-4o (Feb 2025, 500 tokens)",
+        "anchor": "Epoch AI GPT-4o (Feb 2025, ~500 output tokens)",
+        "source": "https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use",
         "ref_wh": "~0.30 Wh",
-        "our_wh": f"{e_wh_mid:.3f} Wh (70B BF16 proxy; band {e_wh_lo:.3f}-{e_wh_hi:.3f} Wh)",
-        "ref_co2_g": "~0.10-0.12 gCO2e (US location-based)",
+        "our_wh": f"{e_wh_mid:.3f} Wh (70B dense 8-bit proxy, PUE {e_pue}; band {e_wh_lo:.3f}-{e_wh_hi:.3f} Wh)",
+        "our_wh_band": [round(e_wh_lo, 3), round(e_wh_mid, 3), round(e_wh_hi, 3)],
+        "ref_co2_g": "not published by Epoch (0.30 Wh x 367 g/kWh = 0.11 g for reference)",
         "our_co2_g": f"{e_wh_mid * 0.367:.3f} gCO2e (US-PJM 367 g/kWh)",
-        "basis_note": "GPT-4o size is undisclosed; 70B dense proxy brackets Epoch ~0.3 Wh cleanly.",
+        "basis_note": (f"Single proxy run for all three values. Epoch's 0.30 Wh is "
+                       f"{'inside' if in_band else 'outside'} our band; our mid is "
+                       f"{e_wh_mid / 0.30:.2f}x Epoch. GPT-4o size and serving precision are undisclosed."),
+        "status": "in_band" if in_band else "out_of_band",
     })
 
     return {
@@ -878,11 +913,16 @@ def format_markdown(res: dict) -> str:
             "",
             "### 7c. SIMPLE Table 7 (`arXiv:2611.03330`) reasoning-length KV scaling & 68k agentic cache",
             "",
-            "| Model | Output budget | Measured (mJ/tok) | Meas growth | Predicted (mJ/tok) | Pred growth |",
-            "|---|---|---|---|---|---|",
+            "Model-to-model comparison: SIMPLE Table 7 reports the paper's own *estimated* decode energy, not measurements. "
+            "Our column runs the production `energy()` path (GPU decode energy per output token, `B = 256`, BF16, 105-token prompt). "
+            "Qwen3-1.7B falls below the `7B` two-term dense threshold and uses the EcoLogits fallback, whose large per-token "
+            "static term dilutes KV growth; this is a known under-prediction of reasoning-length scaling for small models.",
+            "",
+            "| Model | Output budget | SIMPLE estimate (mJ/tok) | SIMPLE growth | `grams-per-token` (mJ/tok) | Our growth | Our branch |",
+            "|---|---|---|---|---|---|---|",
         ]
         for r in sim["table7"]:
-            lines.append(f"| {r['model']} | {r['budget']} | {r['meas_mj']} | {r['meas_growth']:.2f}× | {r['pred_mj']} | {r['pred_growth']:.2f}× |")
+            lines.append(f"| {r['model']} | {r['budget']} | {r['ref_mj']} | {r['ref_growth']:.2f}× | {r['pred_mj']} | {r['pred_growth']:.2f}× | {r['branch']} |")
         sc = sim["agentic_cache"]
         lines += [
             "",
@@ -919,7 +959,7 @@ def format_markdown(res: dict) -> str:
         ]
         for a in ext["literature_anchors"]:
             lines.append(
-                f"| {a['anchor']} | {a['ref_wh']} | {a['our_wh']} | {a['ref_co2_g']} | {a['our_co2_g']} | {a['basis_note']} |"
+                f"| [{a['anchor']}]({a['source']}) | {a['ref_wh']} | {a['our_wh']} | {a['ref_co2_g']} | {a['our_co2_g']} | {a['basis_note']} |"
             )
     lines.append("")
     return "\n".join(lines)
@@ -953,7 +993,7 @@ def main() -> None:
     if args.write_report:
         REPORT_PATH.write_text(md)
         print(f"Wrote {REPORT_PATH}", file=sys.stderr)
-    print(md)
+    print(md, end="")
 
 
 if __name__ == "__main__":

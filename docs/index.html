@@ -194,9 +194,30 @@ footer{font-size:13px;color:var(--mute)}
 .cmp-verdict{margin-top:12px;padding:11px 14px;border-radius:6px;border:1px solid var(--rule);background:var(--paper);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:13.5px}
 .cmp-verdict.ok{border-left:4px solid var(--teal)}
 .cmp-verdict.tie{border-left:4px solid var(--amber)}
-@media(max-width:960px){.pgrid{grid-template-columns:minmax(0,1fr)}}
+.adv-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:20px;align-items:start;margin-top:14px}
+.adv-ta{width:100%;min-height:190px;font:12.5px/1.4 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:5px;padding:9px 11px;resize:vertical}
+.adv-ctrls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.adv-ctrls label{display:block;font-size:11.5px;font-weight:600;color:var(--mute);margin-bottom:3px}
+.adv-ctrls select,.adv-ctrls input[type=number]{width:100%;min-height:34px;padding:5px 8px;font:13px "Libre Franklin",system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:4px}
+.adv-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.adv-kpi{background:var(--paper);border:1px solid var(--rule);border-radius:6px;padding:10px 12px}
+.adv-kpi.hi{border-left:4px solid var(--teal)}
+.adv-kpi.attr{border-left:4px solid var(--amber)}
+.adv-kpi .k{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.adv-kpi .v{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:2px;line-height:1.15}
+.adv-kpi .s{font-size:11.5px;color:var(--mute);margin-top:3px;font-variant-numeric:tabular-nums}
+.adv-bar{height:8px;background:var(--tealsoft);border-radius:2px;margin:5px 0 4px;overflow:hidden}
+.adv-bar i{display:block;height:100%;background:var(--teal)}
+.adv-bar i.attr{background:var(--amber)}
+.adv-item{padding:9px 0;border-bottom:1px solid var(--rule)}
+.adv-item:last-child{border-bottom:0}
+.adv-item-hd{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;font-size:13.5px}
+.adv-kind{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;border-radius:3px;padding:1px 5px;margin-right:6px}
+.adv-kind.phys{color:var(--teal);border:1px solid var(--teal)}
+.adv-kind.attr{color:var(--amber);border:1px solid var(--amber)}
+@media(max-width:960px){.pgrid,.adv-grid{grid-template-columns:minmax(0,1fr)}.adv-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:860px){.hero,.two,.cmp-grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:520px){.cmp-kpis{grid-template-columns:1fr}}
+@media(max-width:520px){.cmp-kpis,.adv-ctrls,.adv-kpis{grid-template-columns:1fr}}
 @media(max-width:700px){.route{grid-template-columns:minmax(0,1fr);margin-top:20px}.st{padding:0 0 16px 32px}.st::before{top:0;bottom:0;left:7px;right:auto;width:4px;height:auto}.st:last-child::before{width:4px;height:12px;bottom:auto}.st::after{top:0}.strip{grid-template-columns:minmax(0,1fr)}.result{text-align:left}.row{grid-template-columns:minmax(7em,9em) minmax(0,1fr) 4.8em}}
 @media(max-width:600px){table{font-size:12.5px}th,td{padding:5px 4px}.zrows .zr{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:no-preference){.st .bar i,.hb{transition:width .25s}}
@@ -205,7 +226,7 @@ footer{font-size:13px;color:var(--mute)}
 <body>
 <header class="band" style="padding-block:0">
  <div class="wrap">
-  <nav class="top"><b>grams-per-token <span class="wip">WIP</span></b><a href="#compare">Compare</a><a href="#pareto">Pareto</a><a href="#energy">Energy</a><a href="#where">Location</a><a href="#router">Router</a><a href="#limits">Limits</a><a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a></nav>
+  <nav class="top"><b>grams-per-token <span class="wip">WIP</span></b><a href="#compare">Compare</a><a href="#pareto">Pareto</a><a href="#advisor">Advisor</a><a href="#energy">Energy</a><a href="#where">Location</a><a href="#router">Router</a><a href="#limits">Limits</a><a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a></nav>
   <div class="hero">
    <div>
     <h1 id="headline"></h1>
@@ -321,13 +342,45 @@ footer{font-size:13px;color:var(--mute)}
  </div>
 </section>
 
-<section class="band sec" id="energy">
+<section class="band sec" id="advisor">
+ <div class="wrap">
+  <div class="phead">
+   <div>
+    <div class="kicker">Same task, fewer grams · 100% client-side · Zero uploads</div>
+    <h2>Physical CO2e reduction advisor</h2>
+    <p class="small mute">Paste an OpenRouter Activity CSV or JSONL generation log (or load the built-in 12-turn coding-agent sample) to rank verifiable physical savings (model right-sizing, reasoning caps, prompt caching, context compaction, and async batching) separately from attributional grid shifts. CLI equivalent: <code>python3 advisor.py &lt;logs.jsonl|csv&gt;</code>.</p>
+   </div>
+   <div class="cmp-actions">
+    <button type="button" class="cmp-btn" id="advDemo">Load 12-turn agent sample</button>
+    <button type="button" class="pbtn" id="advRun">Analyze logs</button>
+   </div>
+  </div>
+  <div class="adv-grid">
+   <div class="panel">
+    <label for="advInput" class="small" style="display:block;font-weight:600;margin-bottom:6px">OpenRouter JSONL, JSON, or Activity CSV</label>
+    <textarea id="advInput" class="adv-ta" spellcheck="false" aria-label="Paste OpenRouter JSONL or CSV usage logs"></textarea>
+    <div class="adv-ctrls">
+     <div><label for="advQual">Min coding quality</label><select id="advQual"><option value="0.70" selected>0.70 (frontier SWE)</option><option value="0.56">0.56 (compact coding)</option><option value="0.50">0.50 (general)</option></select></div>
+     <div><label for="advReas">Reasoning cap (tok)</label><input type="number" id="advReas" value="4000" min="500" max="32000" step="500"></div>
+     <div><label for="advCtx">Context cap (tok)</label><input type="number" id="advCtx" value="16000" min="2000" max="128000" step="2000"></div>
+    </div>
+    <p class="small mute" style="margin:0">Runs locally in your browser using the exact synced physics engine above. Closed models without published sizes are excluded rather than guessed.</p>
+   </div>
+   <div>
+    <div class="adv-kpis" id="advKpis"></div>
+    <div class="panel" id="advList" aria-live="polite"></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec alt" id="energy">
  <div class="wrap two">
   <div>
    <h2>Energy &amp; context scaling</h2>
    <div class="eq">E<sub>pre</sub> = e<sub>lin</sub>·[U + ((C+U)²−C²)/L*] + e<sub>read</sub>·C</div>
-   <div class="eq">E<sub>dec</sub> = O·e<sub>dec,0</sub>·(1 + (C + U + O/2)/L<sub>kv</sub>)</div>
-   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode uses a two-term weight-read + per-token model calibrated to ML.ENERGY v3 (<code>0.203·GB/B + 0.00566·P</code> J/tok on H100, with coupon-collector expert coverage for MoEs) and KV-cache length <code>L<sub>kv</sub></code>. Measured InferenceX rows use <code>p50</code> (<code>p25–p75</code> spread); independent factors combine in log space via root-sum-square.</p>
+   <div class="eq">E<sub>dec</sub> = O·[e<sub>dec,0</sub> + β<sub>KV</sub>·K<sub>KV</sub>·(L̄ − L<sub>ref</sub>)/10⁹]</div>
+   <p class="small mute">Prefill scales with FLOPs per active parameter (<code>7.9×10⁻⁷ Wh/B/tok</code> at H100 BF16), quadratic attention over length <code>L*</code>, and cache reads (<code>2–10%</code> of prefill). Decode uses a two-term weight-read + per-token model calibrated to ML.ENERGY v3 (<code>0.203·GB/B + 0.00566·P</code> J/tok on H100, with coupon-collector expert coverage for MoEs) plus an additive, batch-independent model-config KV-read term (<code>β<sub>KV</sub> = 0.22 J/GB</code>, verified HF <code>config.json</code> bytes/tok across attended history <code>L̄ = C + U + O/2</code>). Measured InferenceX rows use <code>p50</code> (<code>p25–p75</code> spread); independent factors combine in log space via root-sum-square.</p>
    <table class="mini">
     <thead><tr><th>Tier</th><th>Energy basis</th><th>Used for</th></tr></thead>
     <tbody>
@@ -477,42 +530,46 @@ const REGIMES={"single_node":[64,[16,256]],"interactive":[8,[2,32]],"single_stre
 const QBYTES={"4":0.53,"6":0.75,"8":1.0,"16":2.0,"32":4.0};
 const PRE_WH_B=7.9e-07,MFU=[0.65,0.5,0.35],CREAD=[0.02,0.05,0.1];
 const IDLE=[1.0,1.11,1.25],IT_RATIO=[1.3,1.4,1.5];
-const PUE_CLS={"hyperscaler":[1.06,1.12,1.2],"ai_factory":[1.1,1.18,1.3],"neocloud_colo":[1.15,1.25,1.4],"chinese_hyperscale":[1.18,1.22,1.26],"retail_colo":[1.3,1.45,1.6]};
-const PUE_DEF=[1.1,1.25,1.56];
+const PUE_CLS={"hyperscaler":[1.06,1.12,1.2],"ai_factory":[1.1,1.18,1.3],"neocloud_colo":[1.15,1.25,1.4],"chinese_hyperscale":[1.18,1.22,1.26],"retail_colo":[1.3,1.45,1.54]};
+const PUE_DEF=[1.1,1.25,1.54];
 const ZI={"IE":256.5,"DE":329.7,"SE-SE2":35.3,"SE-SE3":35.3,"FR":41.4,"GB":217.4,"FI":57.5,"NL":253.6,"BE":149.8,"ES":153.6,"IS":27.8,"NO":28.1,"CZ":401.5,"IT":284.8,"PL":588.6,"IL":492.7,"SG":497.1,"CN":525.3,"SA":692.0,"KR":417.1,"MY-WM":602.0,"ID":680.3,"JP":477.3,"IN":670.1,"TW":633.2,"AU-NSW":706.6,"CA-QC":25.0,"CA-BC":44.9,"CA-ON":99.6,"CA-AB":439.0,"US-CAL-CISO":277.0,"US-MIDA-PJM":415.0,"US-TEX-ERCO":422.3,"US-MIDW-MISO":500.0,"US-SE-SOCO":486.6,"US-SW-AZPS":412.6,"US-NY-NYIS":301.2,"US-TEN-TVA":501.1,"US-CENT-SWPP":469.4,"US-NE-ISNE":345.2,"US-NW-BPAT":56.0,"US-NW-AVA":354.0,"US-NW-NEVP":354.0,"US-NW-PACE":354.0,"US-NW-PACW":354.0};
 const DIRECT_Z=new Set([]);
 const CLOUD={"aws:us-east-1":"US-MIDA-PJM","aws:us-east-2":"US-MIDA-PJM","aws:us-west-2":"US-NW-PACW","aws:eu-west-1":"IE","gcp:us-central1":"US-MIDW-MISO","gcp:us-east5":"US-MIDA-PJM","gcp:europe-west1":"BE","azure:swedencentral":"SE-SE3","azure:eastus":"US-MIDA-PJM","azure:eastus2":"US-MIDA-PJM"};
 const GR={"US":["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","US-SE-SOCO","US-NY-NYIS","US-NE-ISNE","US-CENT-SWPP"],"GLOBAL":["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","IE","DE","SE-SE3","FR","GB","SG"]};
 const HW={
- h100:{"lbl":"NVIDIA H100","memGb":80,"gpuEmbKg":164,"srvEmbKg":5700,"fp4":false,"moe":[1.0,1.0,1.0],"dense":[1.0,1.0,1.0]},
- h800:{"lbl":"NVIDIA H800","memGb":80,"gpuEmbKg":164,"srvEmbKg":5700,"fp4":false,"moe":[0.95,1.0,1.15],"dense":[0.95,1.0,1.1]},
- h200:{"lbl":"NVIDIA H200","memGb":141,"gpuEmbKg":185,"srvEmbKg":5700,"fp4":false,"moe":[0.65,0.67,0.9],"dense":[0.8,0.85,0.95]},
- b200:{"lbl":"NVIDIA B200","memGb":180,"gpuEmbKg":284,"srvEmbKg":5700,"fp4":true,"moe":[0.3,0.45,0.65],"dense":[0.45,0.62,0.75]},
- b300:{"lbl":"NVIDIA B300","memGb":288,"gpuEmbKg":310,"srvEmbKg":5700,"fp4":true,"moe":[0.24,0.43,0.6],"dense":[0.4,0.56,0.7]},
- gb200:{"lbl":"NVIDIA GB200","memGb":188,"gpuEmbKg":320,"srvEmbKg":5700,"fp4":true,"moe":[0.2,0.45,0.65],"dense":[0.35,0.55,0.7]},
- gb300:{"lbl":"NVIDIA GB300","memGb":288,"gpuEmbKg":350,"srvEmbKg":5700,"fp4":true,"moe":[0.18,0.4,0.6],"dense":[0.32,0.52,0.68]},
- mi355x:{"lbl":"AMD MI355X","memGb":288,"gpuEmbKg":290,"srvEmbKg":5700,"fp4":true,"moe":[0.45,0.6,0.85],"dense":[0.55,0.72,0.9]},
- mi300x:{"lbl":"AMD MI300X","memGb":192,"gpuEmbKg":220,"srvEmbKg":5700,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
- mi325x:{"lbl":"AMD MI325X","memGb":256,"gpuEmbKg":240,"srvEmbKg":5700,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]}
+ h100:{"lbl":"NVIDIA H100","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[1.0,1.0,1.0],"dense":[1.0,1.0,1.0]},
+ h800:{"lbl":"NVIDIA H800","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.95,1.0,1.15],"dense":[0.95,1.0,1.1]},
+ h200:{"lbl":"NVIDIA H200","memGb":141,"itRatio":1.51,"gpuEmbKg":237,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.65,0.67,0.9],"dense":[0.8,0.85,0.95]},
+ b200:{"lbl":"NVIDIA B200","memGb":180,"itRatio":1.37,"gpuEmbKg":284,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.3,0.45,0.65],"dense":[0.45,0.62,0.75]},
+ b300:{"lbl":"NVIDIA B300","memGb":288,"itRatio":1.4,"gpuEmbKg":352,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.24,0.43,0.6],"dense":[0.4,0.56,0.7]},
+ gb200:{"lbl":"NVIDIA GB200","memGb":188,"itRatio":1.32,"gpuEmbKg":320,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.2,0.45,0.65],"dense":[0.35,0.55,0.7]},
+ gb300:{"lbl":"NVIDIA GB300","memGb":288,"itRatio":1.32,"gpuEmbKg":385,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.18,0.4,0.6],"dense":[0.32,0.52,0.68]},
+ mi355x:{"lbl":"AMD MI355X","memGb":288,"itRatio":1.33,"gpuEmbKg":352,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.45,0.6,0.85],"dense":[0.55,0.72,0.9]},
+ mi300x:{"lbl":"AMD MI300X","memGb":192,"itRatio":1.33,"gpuEmbKg":277,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
+ mi325x:{"lbl":"AMD MI325X","memGb":256,"itRatio":1.29,"gpuEmbKg":327,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
+ tpu_v4:{"lbl":"Google TPU v4","memGb":32,"itRatio":1.3,"gpuEmbKg":693,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.85,1.15,1.6],"dense":[0.8,1.05,1.45]},
+ tpu_v5e:{"lbl":"Google TPU v5e","memGb":16,"itRatio":1.3,"gpuEmbKg":402,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.65,0.9,1.3],"dense":[0.6,0.85,1.2]},
+ tpu_v5p:{"lbl":"Google TPU v5p","memGb":95,"itRatio":1.3,"gpuEmbKg":1101,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.55,0.8,1.15],"dense":[0.55,0.78,1.1]},
+ tpu_v6e:{"lbl":"Google TPU v6e","memGb":32,"itRatio":1.3,"gpuEmbKg":692,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.35,0.55,0.85],"dense":[0.4,0.58,0.85]}
 };
-const NON_GPU_BANDS={"groq":[0.8,2.5,10.0],"cerebras":[0.9,2.5,8.0],"sambanova":[0.6,1.4,5.0],"tenstorrent":[1.2,2.0,3.8]};
-// [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing]
+const NON_GPU_BANDS={"groq":[0.8,2.5,10.0],"cerebras":[0.9,2.5,8.0],"sambanova":[0.6,1.4,5.0],"tenstorrent":[1.2,2.0,3.8]},NON_GPU_EMB={"groq":[600,1800,5000],"cerebras":[800,2400,6000],"sambanova":[500,1100,2500],"tenstorrent":[450,950,2000]},PROV_LIFE={"amazon bedrock":5.0,"claude platform on aws":5.0,"coreweave":6.0,"google":6.0,"google ai studio":6.0};
+// [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing, kvLocal=[bytesPerTok,window]|null]
 const MODELS=[
- ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,131072,null],
- ["Qwen3 14B","qwen/qwen3-14b",14.8,14.8,16,"dense",35000,163840,null],
- ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,163840,null],
- ["Gemma 3 27B","google/gemma-3-27b-it",27.4,27.4,16,"dense",669000,81920,null],
- ["Qwen3 32B","qwen/qwen3-32b",32.8,32.8,16,"dense",35000,262144,null],
- ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,327680,null],
- ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,516096,null],
- ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,49152,[128,1,1.0,2.0]],
- ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,192512,[128,8,2.0,2.0]],
- ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,30720,[512,10,1.0,2.0]],
- ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,70272,[256,8,1.0,2.0]],
- ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,70272,[384,8,0.53,2.0]],
- ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,89856,[256,8,1.0,2.0]],
- ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,253952,[256,8,1.0,2.0]],
- ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,36864,[128,4,0.53,2.0]]
+ ["Llama 3.1 8B","meta-llama/llama-3.1-8b-instruct",8,8,16,"dense",61000,131072,null,null],
+ ["Qwen3 14B","qwen/qwen3-14b",14.8,14.8,16,"dense",35000,163840,null,null],
+ ["Mistral Small 3.1","mistralai/mistral-small-3.1-24b-instruct",24,24,16,"dense",35000,163840,null,null],
+ ["Gemma 3 27B","google/gemma-3-27b-it",27.4,27.4,16,"dense",669000,81920,null,[425984,1024]],
+ ["Qwen3 32B","qwen/qwen3-32b",32.8,32.8,16,"dense",35000,262144,null,null],
+ ["Llama 3.3 70B","meta-llama/llama-3.3-70b-instruct",70,70,16,"dense",108000,327680,null,null],
+ ["Llama 3.1 405B","meta-llama/llama-3.1-405b-instruct",405,405,16,"dense",120000,516096,null,null],
+ ["Llama 4 Maverick","meta-llama/llama-4-maverick",400,17,16,"gqa_moe",45000,49152,[128,1,1.0,2.0],null],
+ ["Qwen3 235B A22B","qwen/qwen3-235b-a22b",235,22,16,"gqa_moe",45000,192512,[128,8,2.0,2.0],null],
+ ["Qwen3.5 397B A17B","qwen/qwen3.5-397b-a17b",397,17,8,"hybrid_moe",138000,30720,[512,10,1.0,2.0],null],
+ ["DeepSeek V3 / R1","deepseek/deepseek-r1",671,37,8,"mla_moe",30000,70272,[256,8,1.0,2.0],null],
+ ["Kimi K2.5","moonshotai/kimi-k2.5",1000,32,4,"mla_moe",30000,70272,[384,8,0.53,2.0],null],
+ ["GLM-5","z-ai/glm-5",744,40,8,"mla_moe",30000,89856,[256,8,1.0,2.0],null],
+ ["MiniMax M2.5","minimax/minimax-m2.5",230,10,8,"gqa_moe",45000,253952,[256,8,1.0,2.0],null],
+ ["gpt-oss-120b","openai/gpt-oss-120b",117,5.1,4,"hybrid_moe",69000,36864,[128,4,0.53,2.0],[36864,128]]
 ];
 const MODEL_PRICES={"meta-llama/llama-3.1-8b-instruct":[0.04,0.05],"qwen/qwen3-14b":[0.06,0.24],"mistralai/mistral-small-3.1-24b-instruct":[0.1,0.3],"google/gemma-3-27b-it":[0.1,0.2],"qwen/qwen3-32b":[0.1,0.3],"meta-llama/llama-3.3-70b-instruct":[0.2,0.4],"meta-llama/llama-3.1-405b-instruct":[0.8,1.0],"meta-llama/llama-4-maverick":[0.2,0.6],"qwen/qwen3-235b-a22b":[0.2,0.6],"qwen/qwen3.5-397b-a17b":[0.3,0.9],"deepseek/deepseek-r1":[0.5,2.0],"moonshotai/kimi-k2.5":[0.45,2.2],"z-ai/glm-5":[0.8,2.5],"minimax/minimax-m2.5":[0.3,1.1],"openai/gpt-oss-120b":[0.15,0.6]};
 // Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p25, p50, p75, nPoints]
@@ -530,7 +587,7 @@ const PROV=[
  ["Amazon Bedrock · eu-west-1","amazon-bedrock/eu-west-1","official",[1.09,1.11,1.14],"published_region",["aws:eu-west-1"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
  ["Google Vertex · us","google-vertex/us","official",[1.07,1.1,1.13],"published_region",["gcp:us-central1","gcp:us-east5"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
  ["Amazon Bedrock · us","amazon-bedrock/us","official",[1.08,1.14,1.18],"published_region",["aws:us-east-1","aws:us-east-2","aws:us-west-2"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
- ["Crusoe","crusoe","official",[1.1,1.18,1.3],"class:ai_factory",["US-TEX-ERCO","US-MIDA-PJM","US-NW-NEVP","IS","NO"],{"b200":1.0},{"h200":1.0},null,null],
+ ["Crusoe","crusoe","official",[1.1,1.18,1.4],"facility_scoped",["US-TEX-ERCO","US-MIDA-PJM","US-NW-NEVP","IS","NO"],{"b200":1.0},{"h200":1.0},null,null],
  ["CoreWeave","coreweave","official",[1.1,1.18,1.3],"class:ai_factory",["US-NY-NYIS","US-MIDA-PJM","US-SE-SOCO","US-MIDW-MISO","US-TEX-ERCO","US-CENT-SWPP","US-NW-NEVP","US-NW-BPAT"],{"b200":1.0},{"h200":1.0},null,null],
  ["DeepInfra","deepinfra","reported",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO","US-NW-BPAT","US-NW-PACW","US-NW-PACE","US-SE-SOCO","CA-ON"],{"b200":0.5,"h200":0.5},{"h200":1.0},null,null],
  ["Fireworks · us","fireworks/us","reported",[1.15,1.25,1.4],"class:neocloud_colo",["US-MIDW-MISO","US-MIDA-PJM","US-CAL-CISO","US-NW-BPAT","US-SE-SOCO","US-SW-AZPS"],{"b200":1.0},{"h200":1.0},null,null],
@@ -543,7 +600,7 @@ const PROV=[
  ["xAI (TVA + BTM gas)","xai","reported",[1.1,1.18,1.3],"class:ai_factory",["US-TEN-TVA"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,BTM_XAI],
  ["Alibaba (SG)","alibaba","official",[1.18,1.22,1.26],"class:chinese_hyperscale",["SG"],{"h100":0.5,"h200":0.5},{"h100":1.0},null,null],
  ["DeepSeek (H800)","deepseek","official",[1.18,1.22,1.26],"class:chinese_hyperscale",["CN"],{"h800":1.0},{"h800":1.0},null,null],
- ["Chutes","chutes","unknown",[1.1,1.25,1.56],"default_band",["@GLOBAL"],{"h200":0.5,"b200":0.15,"h100":0.35},{"h200":0.5,"b200":0.15,"h100":0.35},null,null]
+ ["Chutes","chutes","unknown",[1.1,1.25,1.54],"default_band",["@GLOBAL"],{"h200":0.5,"b200":0.15,"h100":0.35},{"h200":0.5,"b200":0.15,"h100":0.35},null,null]
 ].map(([name,tag,conf,pueBand,pueSrc,z,hwMoe,hwDen,chip,btm],idx)=>{
  const raw=P(z);const zones=[...new Set(raw.map(x=>CLOUD[x]||x))];
  const puePub=pueSrc.startsWith("published");
@@ -585,24 +642,36 @@ function hwMult(g,isMoe,qb=16){
  const a=isMoe?sp.moe:sp.dense;
  return[a[0],a[1],a[2]];
 }
+// Mean attended KV bytes per decode step: global layers grow with context, sliding-window layers cap at the window.
+function kvAttBytes(kvB,kvL,l0,o){
+ l0=Math.max(0,l0);o=Math.max(0,o);
+ let att=kvB*(l0+0.5*o);
+ if(kvL&&kvL[0]>0&&kvL[1]>0){
+  const w=kvL[1],l1=l0+o;let mm;
+  if(o<=0)mm=Math.min(l0,w);else if(l1<=w)mm=l0+0.5*o;else if(l0>=w)mm=w;else mm=(0.5*(w*w-l0*l0)+w*(l1-w))/o;
+  att+=kvL[0]*mm;
+ }
+ return att;
+}
 function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode="skewed"){
  const g=gpusFor(m[2],qBits),isDen=m[3]>=0.99*m[2],rt=m[8];
- const cmP=u>0?1+(2*c+u)/m[6]:1,lBar=c+u+0.5*out,kvB=m[7];
+ const cmP=u>0?1+(2*c+u)/m[6]:1,lBar=c+u+0.5*out,kvB=m[7],kvL=m[9]||null;
+ const kvAtt=kvAttBytes(kvB,kvL,c+u,out),kvAttRef=kvAttBytes(kvB,kvL,ML_REF_CTX,0);
  const useMlDen=isDen&&m[2]>=D_MIN_B&&!useEco,useRtMoe=!isDen&&!!rt&&!useEco;
  let dec,cmD;
  if(useMlDen){
   const baseJ=denseDecJ(m[2],qBits,b);
-  const decJ=Math.max(0.85*baseJ,baseJ+KV_BETA*kvB*(lBar-ML_REF_CTX)/1e9);
+  const decJ=Math.max(0.85*baseJ,baseJ+KV_BETA*(kvAtt-kvAttRef)/1e9);
   cmD=baseJ>0?decJ/baseJ:1;
   dec=out*decJ/3600;
  }else if(useRtMoe){
   const baseJ=KAPPA_MOE*moeDecJRaw(m[2],m[3],rt,qBits,b,rMode);
-  const decJ=Math.max(0.85*baseJ,baseJ+KV_BETA*kvB*(lBar-ML_REF_CTX)/1e9);
+  const decJ=Math.max(0.85*baseJ,baseJ+KV_BETA*(kvAtt-kvAttRef)/1e9);
   cmD=baseJ>0?decJ/baseJ:1;
   dec=out*decJ/3600;
  }else{
   const baseJ=g*fE(m[3],b)*3600;
-  const decJ=baseJ+KV_BETA*kvB*Math.max(0,lBar)/1e9;
+  const decJ=baseJ+KV_BETA*Math.max(0,kvAtt)/1e9;
   cmD=baseJ>0?decJ/baseJ:1;
   dec=out*decJ/3600;
  }
@@ -621,17 +690,30 @@ function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode
  const rest=server-gpu;
  return{g,dec,pre,gpu,rest,server,cmP,cmD,emb:gen/(b*LIFE)*((g/8)*SRV_EMB_KG+g*GPU_EMB_KG)*1e6};
 }
-function hwEmbProfile(tot,qb,weights){
+function hwEmbProfile(tot,qb,weights,p=null,isNonGpu=false){
  const memReq=1.2*tot*qb/8;
- let avgG=0,embKg=0;
+ if(isNonGpu&&p&&NON_GPU_EMB[p.tag]){
+  const b=NON_GPU_EMB[p.tag],slots=2**Math.ceil(Math.log2(Math.max(1,Math.ceil(memReq/80))));
+  return[slots,slots*b[1],slots*b[0],slots*b[2],5.0];
+ }
+ let avgG=0,embKg=0;const lifeYrs=[];
  for(const[g,wt]of Object.entries(weights||{h100:1})){
   const sp=HW[g]||{};
-  const memGb=sp.memGb||80,gKg=sp.gpuEmbKg||GPU_EMB_KG,sKg=sp.srvEmbKg||SRV_EMB_KG;
+  const memGb=sp.memGb||80,gKg=sp.gpuEmbKg??GPU_EMB_KG,sKg=sp.srvEmbKg??SRV_EMB_KG;
   const gpus=2**Math.ceil(Math.log2(Math.max(1,Math.ceil(memReq/memGb))));
   avgG+=wt*gpus;
   embKg+=wt*((gpus/8)*sKg+gpus*gKg);
+  if(sp.lifeYr&&sp.lifeYr!==5)lifeYrs.push(sp.lifeYr);
  }
- return[avgG,embKg];
+ let lifeYr=5.0;
+ if(lifeYrs.length)lifeYr=med(lifeYrs);
+ else if(p){
+  const pLow=(p.name||"").toLowerCase(),tLow=(p.tag||"").toLowerCase();
+  if(tLow.startsWith("amazon-bedrock"))lifeYr=PROV_LIFE["amazon bedrock"]||5.0;
+  else if(tLow.startsWith("google-vertex"))lifeYr=PROV_LIFE["google"]||6.0;
+  else if(PROV_LIFE[pLow])lifeYr=PROV_LIFE[pLow];
+ }
+ return[avgG,embKg,embKg,embKg,lifeYr];
 }
 function combineLogRss(mid,factors){
  if(mid<=0)return[0,0];
@@ -643,9 +725,9 @@ function combineLogRss(mid,factors){
  return[mid*Math.exp(-Math.sqrt(sL)),mid*Math.exp(Math.sqrt(sH))];
 }
 function rowItJ(r){
- const useIt=r[3]==="it",mult=useIt?1:IT_RATIO[1];
+ const useIt=r[3]==="it",mult=useIt?1:((HW[r[0]]&&HW[r[0]].itRatio)||IT_RATIO[1]);
  const p25=r[4]*mult,p50=r[5]*mult,p75=r[6]*mult;
- return[Math.min(p25,p50),p50,Math.max(p75,p50),useIt?"it_modeled":"gpu_measured_x1.40"];
+ return[Math.min(p25,p50),p50,Math.max(p75,p50),useIt?"it_modeled":("gpu_measured_x"+mult.toFixed(2))];
 }
 function pickRow(rows,gpu,scen,qBits,targetHwMid=null,targetFp4=null,isMoe=true){
  let c=gpu?rows.filter(r=>r[0]===gpu):rows;
@@ -695,14 +777,15 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
  const pB8=physH100(m,out,u,c,gen,bHi,MFU[2],CREAD[2],m[4],useEco,"skewed");
  const pUni=useRtMoe?physH100(m,out,u,c,gen,bMid,MFU[1],CREAD[1],m[4],false,"uniform"):null;
  const p16=m[4]<16?physH100(m,out,u,c,gen,bMid,MFU[2],CREAD[2],16,useEco,"skewed"):null;
- const[hwGpus,hwEmbKg]=hwEmbProfile(m[2],m[4],hw.w);
- const[,hwEmbKg16]=m[4]<16?hwEmbProfile(m[2],16,hw.w):[hwGpus,hwEmbKg];
- const embLo=(gen/(bLo*LIFE_LO))*hwEmbKg*1e6*IDLE[0];
- const embMid=(gen/(bMid*LIFE))*hwEmbKg*1e6*IDLE[1];
+ const[hwGpus,hwEmbKg,hwEmbLo,hwEmbHi,hwLifeYr]=hwEmbProfile(m[2],m[4],hw.w,p,hw.nonGpu);
+ const[,,,hwEmbHi16]=m[4]<16?hwEmbProfile(m[2],16,hw.w,p,hw.nonGpu):[hwGpus,hwEmbKg,hwEmbLo,hwEmbHi,hwLifeYr];
+ const hwLifeS=hwLifeYr*365*24*3600;
+ const embLo=(gen/(bLo*Math.max(LIFE_LO,hwLifeS)))*hwEmbLo*1e6*IDLE[0];
+ const embMid=(gen/(bMid*hwLifeS))*hwEmbKg*1e6*IDLE[1];
  const embHi=Math.max(
-  (gen/(bHi*LIFE_HI))*hwEmbKg*1e6,
-  (gen/(bMid*LIFE_HI))*hwEmbKg*1e6*IDLE[2],
-  m[4]<16?(gen/(bMid*LIFE_HI))*hwEmbKg16*1e6*IDLE[1]:0
+  (gen/(bHi*LIFE_HI))*hwEmbHi*1e6,
+  (gen/(bMid*LIFE_HI))*hwEmbHi*1e6*IDLE[2],
+  m[4]<16?(gen/(bMid*LIFE_HI))*hwEmbHi16*1e6*IDLE[1]:0
  );
  const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
@@ -1279,6 +1362,165 @@ $("pinsp").addEventListener("click",e=>{
  $("ctl").scrollIntoView({behavior:"smooth",block:"center"});
 });
 renderPareto();
+
+// --- Client-side Physical CO2e Reduction Advisor (zero uploads) ---
+const ADV_QUALITY={"minimax/minimax-m2.5":0.758,"z-ai/glm-5":0.728,"moonshotai/kimi-k2.5":0.708,"deepseek/deepseek-r1":0.700,"qwen/qwen3.5-397b-a17b":0.710,"qwen/qwen3-235b-a22b":0.660,"openai/gpt-oss-120b":0.640,"mistralai/mistral-small-3.1-24b-instruct":0.564,"z-ai/glm-4.5":0.554,"meta-llama/llama-3.1-405b-instruct":0.540,"meta-llama/llama-3.3-70b-instruct":0.520,"qwen/qwen3-32b":0.580,"qwen/qwen-2.5-72b-instruct":0.500,"google/gemma-3-27b-it":0.480,"meta-llama/llama-3.1-8b-instruct":0.300};
+const ADV_MODEL_MAP=Object.fromEntries(MODELS.map(m=>[m[1],m]));
+function advFindProv(name){
+ const k=String(name||"").trim().toLowerCase();
+ if(!k)return PROV[0];
+ return PROV.find(p=>p.name.toLowerCase()===k||p.tag.toLowerCase()===k||p.tag.split("/")[0].toLowerCase()===k||p.name.toLowerCase().startsWith(k))||PROV[PROV.length-1];
+}
+function advNormSlug(s){
+ let id=String(s||"").trim();
+ for(const suf of[":free",":nitro",":floor",":exacto",":thinking"])if(id.endsWith(suf))id=id.slice(0,-suf.length);
+ if(id==="deepseek/deepseek-r1-0528"||id==="deepseek/deepseek-v3.1"||id==="deepseek/deepseek-chat")return"deepseek/deepseek-r1";
+ return id;
+}
+function advParse(txt){
+ const s=txt.trim();if(!s)return[];
+ if(s[0]==="["||s[0]==="{"){
+  try{const p=JSON.parse(s);if(Array.isArray(p))return p;for(const k of["data","generations","records"])if(Array.isArray(p[k]))return p[k];return[p];}catch(e){}
+  return s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>JSON.parse(l));
+ }
+ const lines=s.split(/\r?\n/).filter(l=>l.trim());
+ if(lines.length<2)return[];
+ const hdr=lines[0].split(",").map(h=>h.trim().replace(/^"|"$/g,""));
+ return lines.slice(1).map(ln=>{
+  const vals=ln.split(",").map(v=>v.trim().replace(/^"|"$/g,""));
+  const o={};hdr.forEach((h,i)=>{o[h]=vals[i]??"";});return o;
+ });
+}
+function advCallCarbon(mRow,pObj,tIn,tOut,tCac,reg="single_node",idleScale=1.0,gridOverride=null){
+ const unc=Math.max(0,tIn-tCac),gen=predDur(mRow[3],tOut,unc,tCac,mRow[4],mRow[6]);
+ const it=estimateIT(mRow,pObj,tOut,unc,tCac,gen,"auto",reg);
+ const pue=gridOverride?1.14:pObj.pue;
+ const gInt=gridOverride??(pObj.zones.reduce((a,z)=>a+(ZI[z]??415),0)/Math.max(1,pObj.zones.length));
+ const eWh=pue*it.itMid*idleScale;
+ return{wh:eWh,g:eWh*gInt/1000,gInt,pue};
+}
+function advDemoText(){
+ const rows=[];let pr=4000;
+ for(let t=0;t<12;t++){
+  const prov=t===4?"Together":t===8?"Novita":"DeepSeek";
+  const cac=(t===0||t===2||t===4||t===8)?0:Math.round(pr*0.85);
+  const reas=(t===1||t===3||t===5||t===7||t===9)?6800:2400;
+  rows.push(JSON.stringify({session_id:"agent-fix-pr-42",model:"deepseek/deepseek-r1",provider_name:prov,native_tokens_prompt:pr,native_tokens_cached:cac,native_tokens_completion:reas+450,native_tokens_reasoning:reas,batch_eligible:t>=8}));
+  pr+=2600;
+ }
+ return rows.join("\n");
+}
+function runAdvisor(){
+ const minQ=+$("advQual").value||0.70,rCap=Math.max(500,+$("advReas").value||4000),cCap=Math.max(2000,+$("advCtx").value||16000);
+ let raw=[];
+ try{raw=advParse($("advInput").value);}catch(err){$("advList").innerHTML=`<p class="small" style="color:var(--claret)">Could not parse logs: ${esc(err.message)}</p>`;return;}
+ const calls=[],closed=new Map();
+ raw.forEach((r,idx)=>{
+  const id=advNormSlug(r.model||r.model_permaslug||r.model_id||"");
+  const mRow=ADV_MODEL_MAP[id];
+  if(!mRow){const k=String(r.model||r.model_permaslug||"unknown");closed.set(k,(closed.get(k)||0)+1);return;}
+  const pName=String(r.provider_name||r.provider||"").trim();
+  const pObj=advFindProv(pName);
+  const tIn=Math.max(0,+(r.native_tokens_prompt??r.tokens_prompt??r.prompt_tokens??0)||0);
+  const tOut=Math.max(0,+(r.native_tokens_completion??r.tokens_completion??r.output_tokens??0)||0);
+  const tCac=Math.min(tIn,Math.max(0,+(r.native_tokens_cached??r.tokens_cached??r.cached_tokens??0)||0));
+  const tReas=Math.min(tOut,Math.max(0,+(r.native_tokens_reasoning??r.tokens_reasoning??r.reasoning_tokens??0)||0));
+  const batchElig=r.batch_eligible===true||String(r.batch_eligible).toLowerCase()==="true";
+  const base=advCallCarbon(mRow,pObj,tIn,tOut,tCac);
+  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:String(r.session_id||"default"),tIn,tOut,tCac,tReas,batchElig,base});
+ });
+ if(!calls.length){
+  $("advKpis").innerHTML="";
+  $("advList").innerHTML=`<p class="small mute">No open-weight catalog calls found. Paste OpenRouter JSONL/CSV logs or click <b>Load 12-turn agent sample</b>.</p>`;
+  return;
+ }
+ const totG=calls.reduce((a,c)=>a+c.base.g,0),totWh=calls.reduce((a,c)=>a+c.base.wh,0);
+ const qualCands=Object.entries(ADV_QUALITY).filter(([k,q])=>q>=minQ&&ADV_MODEL_MAP[k]);
+ let rsG=0,rsN=0,reasG=0,reasN=0,cacG=0,cacN=0,swN=0,ctxG=0,ctxN=0,agG=0,agN=0,batG=0,batN=0,attrG=0;
+ const bestMap=new Map(),tOutMap=new Map(),tCacMap=new Map(),tInMap=new Map();
+ calls.forEach(c=>{
+  // 1. Model right-sizing
+  let bestId=c.id,bestScore=c.base.g/Math.max(ADV_QUALITY[c.id]||0.5,0.05),bestG=c.base.g;
+  for(const[cid,q]of qualCands){
+   const alt=advCallCarbon(ADV_MODEL_MAP[cid],c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1.0,c.base.gInt);
+   if(alt.g/q<bestScore){bestScore=alt.g/q;bestId=cid;bestG=alt.g;}
+  }
+  if(bestId!==c.id&&bestG<c.base.g*0.92){rsG+=c.base.g-bestG;rsN++;bestMap.set(c.idx,bestId);}
+  // 2a. Reasoning cap
+  if(c.tReas>rCap){
+   const nOut=Math.max(1,c.tOut-(c.tReas-rCap));
+   const alt=advCallCarbon(c.mRow,c.pObj,c.tIn,nOut,c.tCac);
+   if(alt.g<c.base.g){reasG+=c.base.g-alt.g;reasN++;tOutMap.set(c.idx,nOut);}
+  }
+  // 2c. Context compaction
+  if(c.tIn>cCap){
+   const frac=c.tIn>0?c.tCac/c.tIn:0,nCac=Math.round(cCap*frac);
+   const alt=advCallCarbon(c.mRow,c.pObj,cCap,c.tOut,nCac);
+   if(alt.g<c.base.g){ctxG+=c.base.g-alt.g;ctxN++;tInMap.set(c.idx,cCap);}
+  }
+  // 4. Async batch tier
+  if(c.batchElig){
+   const alt=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1/1.11);
+   const estBat=alt.g*0.72;
+   if(estBat<c.base.g){batG+=c.base.g-estBat;batN++;}
+  }
+  // 5. Attributional grid shift (FI 57.5 g/kWh reference)
+  const clean=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1.0,ZI.FI||57.5);
+  if(clean.g<c.base.g)attrG+=c.base.g-clean.g;
+ });
+ // 2b & 3. Session cache misses and long agent tails
+ const byS=new Map();calls.forEach(c=>{if(!byS.has(c.sess))byS.set(c.sess,[]);byS.get(c.sess).push(c);});
+ for(const grp of byS.values()){
+  for(let i=1;i<grp.length;i++){
+   const pr=grp[i-1],cu=grp[i],sh=Math.min(pr.tIn,cu.tIn);
+   if(sh>=1000&&cu.tCac<0.8*sh){
+    const tC=Math.round(0.9*sh),alt=advCallCarbon(cu.mRow,cu.pObj,cu.tIn,cu.tOut,tC);
+    if(alt.g<cu.base.g){cacG+=cu.base.g-alt.g;cacN++;tCacMap.set(cu.idx,tC);if(pr.pName!==cu.pName)swN++;}
+   }
+  }
+  if(grp.length>10&&grp[grp.length-1].tIn>=grp[0].tIn*1.5){
+   const trim=Math.max(1,Math.round(0.25*grp.length));
+   for(const cu of grp.slice(-trim)){agG+=cu.base.g;agN++;}
+  }
+ }
+ // Stacking-safe combined physical waterfall
+ let combAfter=0;
+ calls.forEach(c=>{
+  const mRow=ADV_MODEL_MAP[bestMap.get(c.idx)||c.id],nIn=tInMap.get(c.idx)??c.tIn,nOut=tOutMap.get(c.idx)??c.tOut;
+  let nCac=tCacMap.get(c.idx)??c.tCac;
+  if(nIn<c.tIn&&c.tIn>0)nCac=Math.min(nIn,Math.round(nIn*(Math.max(c.tCac,nCac)/c.tIn)));
+  let alt=advCallCarbon(mRow,c.pObj,nIn,nOut,Math.min(nIn,nCac),"single_node",c.batchElig?(1/1.11):1.0).g;
+  if(c.batchElig)alt*=0.72;
+  combAfter+=Math.min(c.base.g,alt);
+ });
+ const combSaved=Math.max(0,totG-combAfter),combPct=totG>0?combSaved/totG*100:0;
+ const attrPct=totG>0?attrG/totG*100:0;
+ const levers=[
+  {k:"model",t:"Model right-sizing (quality-floored)",kind:"phys",n:rsN,g:rsG,d:`Switch eligible calls to the lowest-carbon open model clearing quality >= ${minQ.toFixed(2)}.`},
+  {k:"reas",t:"Reasoning-token budget cap",kind:"phys",n:reasN,g:reasG,d:`Cap reasoning traces at ${rCap.toLocaleString("en")} tokens (SIMPLE accuracy/J sweet spot).`},
+  {k:"agent",t:"Agent workflow shape (turn trimming)",kind:"phys",n:agN,g:agG,d:`Trim 25% tail turns via early stopping on long sequential tool loops.`},
+  {k:"batch",t:"Async batch / flex tier",kind:"phys",n:batN,g:batG,d:`Move non-interactive calls to async batch APIs (higher batching, zero idle, ~50% cheaper).`},
+  {k:"ctx",t:"Context compaction (additive KV reads)",kind:"phys",n:ctxN,g:ctxG,d:`Compact prompt history above ${cCap.toLocaleString("en")} tokens to curb KV-cache read energy.`},
+  {k:"cache",t:"Prompt caching & session stickiness",kind:"phys",n:cacN,g:cacG,d:`Eliminate repeated uncached prefixes${swN?` (${swN} from mid-session provider switches)`:""}.`}
+ ].filter(x=>x.g>0).sort((a,b)=>b.g-a.g);
+ if(attrG>0)levers.push({k:"grid",t:"Provider & grid routing (attributional)",kind:"attr",n:calls.length,g:attrG,d:`Scope 2 attribution shift to clean FI grid (58 g/kWh). Does not cut physical Wh (backfill caveat).`});
+ const topPhys=levers.find(l=>l.kind==="phys");
+ $("advKpis").innerHTML=
+  `<div class="adv-kpi"><div class="k">Observed CO2e</div><div class="v">${totG.toFixed(2)} g</div><div class="s">${calls.length} calls · ${totWh.toFixed(1)} Wh</div></div>`
+  +`<div class="adv-kpi hi"><div class="k">Physical reduction</div><div class="v">-${combPct.toFixed(1)}%</div><div class="s">-${combSaved.toFixed(2)} g stacking-safe</div></div>`
+  +`<div class="adv-kpi"><div class="k">Top physical lever</div><div class="v">${topPhys?"-"+(topPhys.g/totG*100).toFixed(0)+"%":"None"}</div><div class="s">${topPhys?esc(topPhys.t.split("(")[0].trim()):"Already lean"}</div></div>`
+  +`<div class="adv-kpi attr"><div class="k">Grid shift (Scope 2)</div><div class="v">-${attrPct.toFixed(0)}%</div><div class="s">-${attrG.toFixed(2)} g · attributional only</div></div>`;
+ const exNote=closed.size?`<p class="small mute" style="margin:10px 0 0">Excluded ${[...closed.values()].reduce((a,b)=>a+b,0)} closed/unlisted call(s) (sizes undisclosed).</p>`:"";
+ $("advList").innerHTML=(levers.length?levers.map((l,i)=>{
+  const pct=totG>0?l.g/totG*100:0;
+  return`<div class="adv-item"><div class="adv-item-hd"><div><span class="adv-kind ${l.kind}">${l.kind==="phys"?"Physical":"Attributional"}</span><b>${i+1}. ${esc(l.t)}</b></div><div class="val"><b>-${l.g.toFixed(2)} g</b> <span class="mute">(-${pct.toFixed(1)}% · ${l.n} calls)</span></div></div><div class="adv-bar"><i class="${l.kind==="attr"?"attr":""}" style="width:${Math.min(100,pct).toFixed(1)}%"></i></div><div class="small mute">${esc(l.d)}</div></div>`;
+ }).join(""):`<p class="small mute" style="margin:0">No large savings triggered under current thresholds.</p>`)+exNote;
+}
+$("advDemo").addEventListener("click",()=>{$("advInput").value=advDemoText();runAdvisor();});
+$("advRun").addEventListener("click",runAdvisor);
+for(const id of["advQual","advReas","advCtx"])$(id).addEventListener("change",runAdvisor);
+$("advInput").value=advDemoText();
+runAdvisor();
 }
 </script>
 </body>

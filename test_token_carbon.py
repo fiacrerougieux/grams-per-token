@@ -332,7 +332,9 @@ class TokenCarbonTests(unittest.TestCase):
         ls8, lk8 = tc.model_context_profile("meta-llama/llama-3.1-8b-instruct", 8, 8)
         e_expected = tc.energy(8, 8, 60, 0.076, quant_bits=16, uncached_in_tokens=46,
                                l_star=ls8, l_kv=lk8, idle_overhead=tc.IDLE_OVERHEAD_MID,
-                               gpu_mem_gb=141, gpu_embodied_kg=185)
+                               gpu_mem_gb=141,
+                               gpu_embodied_kg=tc.PROVIDER_HARDWARE["hardware"]["h200"]["gpu_embodied_kg"],
+                               server_embodied_kg=tc.PROVIDER_HARDWARE["hardware"]["h200"]["server_embodied_kg"])
         self.assertAlmostEqual(fp_s.embodied_g, e_expected.embodied_g, places=9)
 
         # Runaway queue stall (60 s TTFT on a short 60-token call) is capped at the EcoLogits bound.
@@ -356,7 +358,9 @@ class TokenCarbonTests(unittest.TestCase):
         ls70, lk70 = tc.model_context_profile("meta-llama/llama-3.3-70b-instruct", 70, 70)
         e_lp = tc.energy(70, 70, 10, 2.2, quant_bits=16, uncached_in_tokens=16000,
                          l_star=ls70, l_kv=lk70, idle_overhead=tc.IDLE_OVERHEAD_MID,
-                         gpu_mem_gb=141, gpu_embodied_kg=185)
+                         gpu_mem_gb=141,
+                         gpu_embodied_kg=tc.PROVIDER_HARDWARE["hardware"]["h200"]["gpu_embodied_kg"],
+                         server_embodied_kg=tc.PROVIDER_HARDWARE["hardware"]["h200"]["server_embodied_kg"])
         self.assertAlmostEqual(fp_lp.embodied_g, e_lp.embodied_g, places=9)
 
     @mock.patch("grid.intensity", return_value=None)
@@ -532,6 +536,56 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertLess(fp_mtp_b1.energy_wh / fp_none_b1.energy_wh, fp_mtp.energy_wh / fp_none.energy_wh)
         with self.assertRaises(ValueError):
             tc.footprint(base, zones=["FR"], speculative="ngram")
+
+    def test_sliding_window_kv_bytes_match_gemma2_report(self):
+        # Gemma 2 9B: 42 layers alternating local(4096)/global, 8 KV heads x 256 dim (Gemma 2 report, Table 1).
+        m = "google/gemma-2-9b-it"
+        tot, act = tc.MODELS[m]
+        self.assertEqual(tc.model_kv_bytes_per_tok(m, tot, act), 2 * 21 * 8 * 256 * 2)  # 172,032
+        loc_b, win = tc.model_kv_local(m)
+        self.assertEqual((loc_b, win), (172_032.0, 4096.0))
+        # Below the window every layer's attended history grows: 344,064 bytes per extra context token.
+        below = tc.kv_attended_bytes(172_032, 2001, 0, loc_b, win) - tc.kv_attended_bytes(172_032, 2000, 0, loc_b, win)
+        self.assertAlmostEqual(below, 344_064.0, places=6)
+        # Above the window only the 21 global layers grow.
+        above = tc.kv_attended_bytes(172_032, 9001, 0, loc_b, win) - tc.kv_attended_bytes(172_032, 9000, 0, loc_b, win)
+        self.assertAlmostEqual(above, 172_032.0, places=6)
+        # Decode-trajectory mean straddling the window matches numeric integration.
+        l0, o = 3000.0, 2000.0
+        num = sum(min(l0 + o * (i + 0.5) / 20000, win) for i in range(20000)) / 20000
+        self.assertAlmostEqual(tc._mean_min_window(l0, o, win), num, places=3)
+        # Models without local layers are unchanged.
+        self.assertEqual(tc.model_kv_local("meta-llama/llama-3.1-8b-instruct"), (0.0, 0.0))
+
+    def test_speculative_never_discounts_prefill_only_requests(self):
+        # Review of aefd0ae: a request with zero output tokens has no decode to accelerate, so every
+        # speculative mode must return identical IT energy (parametric and empirical tiers alike).
+        cases = [
+            ("meta-llama/llama-3.1-8b-instruct", "h100"),
+            ("deepseek/deepseek-r1", "h200"),
+        ]
+        for model, hw in cases:
+            tot, act = tc.MODELS[model]
+            with self.subTest(model=model, hw=hw):
+                res = {
+                    mode: tc.estimate_it_energy(
+                        model, None, tot, act, 0, 4096, 0, 1.0, 16, "test", False,
+                        hardware=hw, batch=1, speculative=mode,
+                    )["it_wh_mid"]
+                    for mode in ("none", "mtp", "eagle")
+                }
+                self.assertGreater(res["none"], 0.0)
+                self.assertAlmostEqual(res["mtp"], res["none"], places=12)
+                self.assertAlmostEqual(res["eagle"], res["none"], places=12)
+                # And the discount still applies once decode tokens exist.
+                with_out = {
+                    mode: tc.estimate_it_energy(
+                        model, None, tot, act, 500, 4096, 0, 5.0, 16, "test", False,
+                        hardware=hw, batch=1, speculative=mode,
+                    )["it_wh_mid"]
+                    for mode in ("none", "mtp")
+                }
+                self.assertLess(with_out["mtp"], with_out["none"])
 
     @mock.patch("grid.intensity", return_value=None)
     def test_agentic_single_stream_regime_uplift(self, *_):

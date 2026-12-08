@@ -5,7 +5,8 @@
     "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), ML.ENERGY Benchmark v3 (Apache-2.0), Tenstorrent tt-metal (Apache-2.0), and public arXiv papers.",
     "fp4_emulation_penalty": [1.00, 1.00, 1.00],
     "fp4_penalty_note": "Removed unmeasured 1.60x Hopper FP4 cliff (QUANT_TO_BYTES already models 4-bit HBM weight reads; ML.ENERGY H100 vs B200 MXFP4 sweeps show no 1.6x Hopper penalty).",
-    "embodied_note": "Per-GPU baseboard footprints anchored to NVIDIA ISO 14067 PCF summaries (HGX H100 1,312 kg = 164 kg/GPU; HGX B200 2,274 kg = 284 kg/GPU) plus 5,700 kg per 8-GPU host chassis (EcoLogits), amortized over 5 yr (4-6 yr band) with fleet idle overhead.",
+    "embodied_note": "Primary GPU PCFs: NVIDIA ISO 14067 HGX H100 (1,312 kg = 164 kg/GPU) and HGX B200 (2,274 kg = 284 kg/GPU: 80.4 kg ICs + 140.4 kg HBM3E at 0.78 kg/GB + 47.0 kg thermal/PCB/other). Extrapolated GPUs use this component decomposition (HBM sensitivity 0.5-0.8 kg/GB) plus 5,700 kg per 8-GPU host chassis (EcoLogits). Google TPU profiles use cradle-to-grave LCA (arXiv:2502.01671: 386-1,101 kg/chip over 6 yr) with server_embodied_kg=0 because host and DC construction are already included.",
+    "it_to_gpu_note": "Per-system IT-to-GPU host overhead ratios derived from Apache-2.0 InferenceX 'both' rows (B200 1.37x, B300 1.40x, H200 1.51x, MI300X 1.33x, MI325X 1.29x, MI355X 1.33x), MLPerf Power v5.0/v5.1 (H100 1.40x), and NVL72 rack-scale amortisation (GB200/GB300 1.32x). GPL-3.0 power_model code is never vendored.",
     "caveat": "Provider fleet compositions evolve rapidly; multipliers represent typical inference deployment efficiency relative to an H100 SXM baseline. Pass hardware= or --hardware to override."
   },
   "hardware": {
@@ -19,6 +20,7 @@
       "it_to_gpu_ratio": 1.40,
       "gpu_embodied_kg": 164,
       "server_embodied_kg": 5700,
+      "embodied_basis": "primary_pcf",
       "sources": [
         "https://www.nvidia.com/en-us/data-center/h100/",
         "https://images.nvidia.com/aem-dam/Solutions/documents/HGX-H100-PCF-Summary.pdf",
@@ -36,6 +38,7 @@
       "it_to_gpu_ratio": 1.40,
       "gpu_embodied_kg": 164,
       "server_embodied_kg": 5700,
+      "embodied_basis": "primary_pcf",
       "sources": [
         "https://arxiv.org/abs/2412.19437",
         "https://www.nvidia.com/en-us/data-center/h100/"
@@ -48,9 +51,11 @@
       "fp4_native": false,
       "mult_moe": [0.65, 0.67, 0.90],
       "mult_dense": [0.80, 0.85, 0.95],
-      "it_to_gpu_ratio": 1.40,
-      "gpu_embodied_kg": 185,
+      "it_to_gpu_ratio": 1.51,
+      "gpu_embodied_kg": 237,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 80, "hbm": 110, "other": 47},
       "sources": [
         "https://www.nvidia.com/en-us/data-center/h200/",
         "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k"
@@ -63,9 +68,11 @@
       "fp4_native": true,
       "mult_moe": [0.30, 0.45, 0.65],
       "mult_dense": [0.45, 0.62, 0.75],
-      "it_to_gpu_ratio": 1.40,
+      "it_to_gpu_ratio": 1.37,
       "gpu_embodied_kg": 284,
       "server_embodied_kg": 5700,
+      "embodied_basis": "primary_pcf",
+      "embodied_components_kg": {"ic": 80, "hbm": 140, "other": 64},
       "sources": [
         "https://www.nvidia.com/en-us/data-center/technologies/blackwell-architecture/",
         "https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf",
@@ -81,8 +88,10 @@
       "mult_moe": [0.24, 0.43, 0.60],
       "mult_dense": [0.40, 0.56, 0.70],
       "it_to_gpu_ratio": 1.40,
-      "gpu_embodied_kg": 310,
+      "gpu_embodied_kg": 352,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 80, "hbm": 225, "other": 47},
       "sources": [
         "https://inferencex.semianalysis.com/"
       ]
@@ -94,9 +103,11 @@
       "fp4_native": true,
       "mult_moe": [0.20, 0.45, 0.65],
       "mult_dense": [0.35, 0.55, 0.70],
-      "it_to_gpu_ratio": 1.40,
+      "it_to_gpu_ratio": 1.32,
       "gpu_embodied_kg": 320,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 126, "hbm": 147, "other": 47},
       "sources": [
         "https://www.nvidia.com/en-us/data-center/gb200-nvl72/",
         "https://inferencex.semianalysis.com/"
@@ -109,9 +120,11 @@
       "fp4_native": true,
       "mult_moe": [0.18, 0.40, 0.60],
       "mult_dense": [0.32, 0.52, 0.68],
-      "it_to_gpu_ratio": 1.40,
-      "gpu_embodied_kg": 350,
+      "it_to_gpu_ratio": 1.32,
+      "gpu_embodied_kg": 385,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 113, "hbm": 225, "other": 47},
       "sources": [
         "https://inferencex.semianalysis.com/"
       ]
@@ -123,9 +136,11 @@
       "fp4_native": true,
       "mult_moe": [0.45, 0.60, 0.85],
       "mult_dense": [0.55, 0.72, 0.90],
-      "it_to_gpu_ratio": 1.40,
-      "gpu_embodied_kg": 290,
+      "it_to_gpu_ratio": 1.33,
+      "gpu_embodied_kg": 352,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 80, "hbm": 225, "other": 47},
       "sources": [
         "https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html",
         "https://inferencex.semianalysis.com/"
@@ -138,9 +153,11 @@
       "fp4_native": false,
       "mult_moe": [0.90, 1.20, 1.50],
       "mult_dense": [0.90, 1.15, 1.40],
-      "it_to_gpu_ratio": 1.40,
-      "gpu_embodied_kg": 220,
+      "it_to_gpu_ratio": 1.33,
+      "gpu_embodied_kg": 277,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 80, "hbm": 150, "other": 47},
       "sources": [
         "https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html",
         "https://inferencex.semianalysis.com/"
@@ -153,12 +170,82 @@
       "fp4_native": false,
       "mult_moe": [0.90, 1.20, 1.50],
       "mult_dense": [0.90, 1.15, 1.40],
-      "it_to_gpu_ratio": 1.40,
-      "gpu_embodied_kg": 240,
+      "it_to_gpu_ratio": 1.29,
+      "gpu_embodied_kg": 327,
       "server_embodied_kg": 5700,
+      "embodied_basis": "component_extrapolated",
+      "embodied_components_kg": {"ic": 80, "hbm": 200, "other": 47},
       "sources": [
         "https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html",
         "https://inferencex.semianalysis.com/"
+      ]
+    },
+    "tpu_v4": {
+      "label": "Google TPU v4 (32 GB)",
+      "mem_gb": 32,
+      "tdp_w": 170,
+      "fp4_native": false,
+      "mult_moe": [0.85, 1.15, 1.60],
+      "mult_dense": [0.80, 1.05, 1.45],
+      "it_to_gpu_ratio": 1.30,
+      "gpu_embodied_kg": 693,
+      "server_embodied_kg": 0,
+      "lifetime_years": 6.0,
+      "embodied_includes_host_and_dc": true,
+      "embodied_basis": "primary_lca_all_in",
+      "sources": [
+        "https://arxiv.org/html/2502.01671v1"
+      ]
+    },
+    "tpu_v5e": {
+      "label": "Google TPU v5e (16 GB)",
+      "mem_gb": 16,
+      "tdp_w": 150,
+      "fp4_native": false,
+      "mult_moe": [0.65, 0.90, 1.30],
+      "mult_dense": [0.60, 0.85, 1.20],
+      "it_to_gpu_ratio": 1.30,
+      "gpu_embodied_kg": 402,
+      "server_embodied_kg": 0,
+      "lifetime_years": 6.0,
+      "embodied_includes_host_and_dc": true,
+      "embodied_basis": "primary_lca_all_in",
+      "sources": [
+        "https://arxiv.org/html/2502.01671v1"
+      ]
+    },
+    "tpu_v5p": {
+      "label": "Google TPU v5p (95 GB)",
+      "mem_gb": 95,
+      "tdp_w": 450,
+      "fp4_native": false,
+      "mult_moe": [0.55, 0.80, 1.15],
+      "mult_dense": [0.55, 0.78, 1.10],
+      "it_to_gpu_ratio": 1.30,
+      "gpu_embodied_kg": 1101,
+      "server_embodied_kg": 0,
+      "lifetime_years": 6.0,
+      "embodied_includes_host_and_dc": true,
+      "embodied_basis": "primary_lca_all_in",
+      "sources": [
+        "https://arxiv.org/html/2502.01671v1"
+      ]
+    },
+    "tpu_v6e": {
+      "label": "Google TPU v6e Trillium (32 GB)",
+      "mem_gb": 32,
+      "tdp_w": 250,
+      "fp4_native": false,
+      "mult_moe": [0.35, 0.55, 0.85],
+      "mult_dense": [0.40, 0.58, 0.85],
+      "it_to_gpu_ratio": 1.30,
+      "gpu_embodied_kg": 692,
+      "server_embodied_kg": 0,
+      "lifetime_years": 6.0,
+      "embodied_includes_host_and_dc": true,
+      "embodied_basis": "primary_lca_all_in",
+      "sources": [
+        "https://arxiv.org/html/2502.01671v1"
       ]
     }
   },
@@ -213,6 +300,9 @@
       "label": "Groq LPU (v1 14nm / Groq 3)",
       "mult_band": [0.80, 2.50, 10.00],
       "hardware_source": "non_gpu_evidenced_proxy",
+      "embodied_status": "unreported_proxy",
+      "embodied_kg_per_slot_band": [600, 1800, 5000],
+      "embodied_note": "No public Groq PCF exists; wide proxy band reflects multi-rack SRAM LPU chassis overhead vs 8-GPU H100 slot (~876 kg).",
       "idle_tdp_note": "Deterministic clock; 14nm LPU v1 requires ~576 chips (~230 kW, SemiAnalysis) to hold Llama 70B in 230 MB/chip SRAM (~24 J/tok even at B=32 ceiling vs 1.05 J/tok batched H100). 4nm Groq 3 LPX (256 LPUs, 128 GB SRAM/rack) has no published rack kW.",
       "sources": [
         "https://arxiv.org/abs/2604.10852",
@@ -224,6 +314,9 @@
       "label": "Cerebras CS-3 (WSE-3)",
       "mult_band": [0.90, 2.50, 8.00],
       "hardware_source": "non_gpu_evidenced_proxy",
+      "embodied_status": "unreported_proxy",
+      "embodied_kg_per_slot_band": [800, 2400, 6000],
+      "embodied_note": "No public Cerebras PCF exists; wide proxy band reflects full-wafer 5nm WSE-3 silicon + 23 kW liquid-cooled chassis normalised per H100-equivalent capacity slot.",
       "idle_tdp_note": "CS-3 draws ~23 kW/chassis (15 kW wafer; 8-node cluster ~240 kW) and idles at ~80% of peak TDP (~18-20 kW, arXiv:2604.10852). 44 GB on-wafer SRAM holds 8B on 1 wafer (~12.8 J/tok at B=1, ~0.40 J/tok ceiling at B=32 vs 0.16 J/tok H100) and shards 70B across 2-4 wafers (46-92 kW).",
       "sources": [
         "https://arxiv.org/abs/2604.10852",
@@ -234,6 +327,9 @@
       "label": "SambaNova SN40L RDU",
       "mult_band": [0.60, 1.40, 5.00],
       "hardware_source": "non_gpu_evidenced_proxy",
+      "embodied_status": "unreported_proxy",
+      "embodied_kg_per_slot_band": [500, 1100, 2500],
+      "embodied_note": "No public SambaNova PCF exists; wide proxy band reflects 16-RDU tray with 1 TB HBM + 24 TB DDR host memory.",
       "idle_tdp_note": "16-socket air-cooled SambaRack SN40L draws ~10 kW typical (7-14.5 kW, 500 W/RDU TDP) with 1 TB HBM + 24 TB DDR (arXiv:2405.07518), fitting 70B-671B on one rack. Idles at ~40% TDP and draws ~75% TDP in decode (arXiv:2604.10852); batched aggregate tok/s is unverified (~1.0-2.0 J/tok batched est. vs ~20 J/tok at B=1 on 70B).",
       "sources": [
         "https://arxiv.org/abs/2405.07518",
@@ -245,6 +341,9 @@
       "label": "Tenstorrent Galaxy (Wormhole/Blackhole)",
       "mult_band": [1.20, 2.00, 3.80],
       "hardware_source": "non_gpu_evidenced_proxy",
+      "embodied_status": "unreported_proxy",
+      "embodied_kg_per_slot_band": [450, 950, 2000],
+      "embodied_note": "No public Tenstorrent PCF exists; wide proxy band reflects 6U 32-ASIC Wormhole/Blackhole Galaxy chassis without HBM.",
       "idle_tdp_note": "Only non-GPU vendor publishing batch-32 aggregate tok/s + 6U wall power (8-10 kW avg, 12 kW peak; p150 idle ~25% TDP). Open tt-metal Wormhole Galaxy Llama 3.3 70B B=32: 2,268.8 tok/s at ~8 kW = 3.53 J/tok (~3.4x H100 FP8); Blackhole Galaxy 70B B=32: 4,000-5,000 tok/s at ~9 kW = 2.00 J/tok (~1.9x H100 FP8).",
       "sources": [
         "https://github.com/tenstorrent/tt-metal",

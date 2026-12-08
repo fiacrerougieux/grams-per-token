@@ -113,6 +113,10 @@ HW_SHORT_LABELS: dict[str, str] = {
     "mi355x": "AMD MI355X",
     "mi300x": "AMD MI300X",
     "mi325x": "AMD MI325X",
+    "tpu_v4": "Google TPU v4",
+    "tpu_v5e": "Google TPU v5e",
+    "tpu_v5p": "Google TPU v5p",
+    "tpu_v6e": "Google TPU v6e",
 }
 
 
@@ -192,8 +196,10 @@ def build_generated_block() -> str:
         entry = {
             "lbl": HW_SHORT_LABELS.get(k, sp["label"]),
             "memGb": sp["mem_gb"],
+            "itRatio": sp.get("it_to_gpu_ratio", tc.IT_TO_GPU_RATIO),
             "gpuEmbKg": sp["gpu_embodied_kg"],
             "srvEmbKg": sp["server_embodied_kg"],
+            "lifeYr": sp.get("lifetime_years", tc.LIFETIME_YEARS_BAND[1]),
             "fp4": bool(sp["fp4_native"]),
             "moe": sp["mult_moe"],
             "dense": sp["mult_dense"],
@@ -205,10 +211,12 @@ def build_generated_block() -> str:
 
     ng_profs = tc.PROVIDER_HARDWARE.get("non_gpu_profiles", {})
     non_gpu_bands = {k.lower(): v["mult_band"] for k, v in ng_profs.items()}
-    lines.append(f"const NON_GPU_BANDS={_js(non_gpu_bands)};")
+    non_gpu_emb = {k.lower(): v["embodied_kg_per_slot_band"] for k, v in ng_profs.items() if v.get("embodied_kg_per_slot_band")}
+    prov_life = {k.lower(): v for k, v in tc.PROVIDER_LIFETIME_YEARS.items()}
+    lines.append(f"const NON_GPU_BANDS={_js(non_gpu_bands)},NON_GPU_EMB={_js(non_gpu_emb)},PROV_LIFE={_js(prov_life)};")
 
-    # 4. Models: [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing]
-    lines.append("// [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing]")
+    # 4. Models: [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing, kvLocal]
+    lines.append("// [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing, kvLocal=[bytesPerTok,window]|null]")
     m_lines = ["const MODELS=["]
     for idx, (lbl, mid) in enumerate(WEB_MODELS):
         tot_b, act_b = tc.MODELS[mid]
@@ -218,7 +226,9 @@ def build_generated_block() -> str:
         l_star, _ = tc.model_context_profile(mid, tot_b, act_b)
         kv_bytes = int(round(tc.model_kv_bytes_per_tok(mid, tot_b, act_b)))
         rt = list(tc.MOE_ROUTING[mid]) if mid in tc.MOE_ROUTING else None
-        row = [lbl, mid, tot_b, act_b, nat_bits, arch, int(l_star), kv_bytes, rt]
+        kv_loc_b, kv_win = tc.model_kv_local(mid)
+        kv_loc = [int(round(kv_loc_b)), int(kv_win)] if kv_loc_b > 0 and kv_win > 0 else None
+        row = [lbl, mid, tot_b, act_b, nat_bits, arch, int(l_star), kv_bytes, rt, kv_loc]
         comma = "," if idx < len(WEB_MODELS) - 1 else ""
         m_lines.append(f" {_js(row)}{comma}")
     m_lines.append("];")

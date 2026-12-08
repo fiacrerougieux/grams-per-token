@@ -2,6 +2,13 @@
 
 All notable changes to `grams-per-token` are documented in this file.
 
+## Unreleased
+
+- Added the Reduction Advisor, quality-floored multi-model routing, and historical settlement of routing decisions.
+- Fixed speculative decoding so it preserves prefill energy. Added sliding-window KV accounting to the Python and web calculators.
+- Added public-data tools for OpenRouter rankings, Epoch fleet priors, and EIA generator proximity checks.
+- Updated validation to compare SIMPLE's model estimates through the production estimator and to state the scope of the Gemini, Mistral, and Epoch anchors.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

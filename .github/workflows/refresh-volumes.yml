@@ -1,0 +1,36 @@
+name: Refresh OpenRouter Token Volumes (CC BY 4.0)
+
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Weekly Monday 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh-volumes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pull OpenRouter rankings-daily (CC BY 4.0) and verify attribution
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "OPENROUTER_API_KEY secret not configured; skipping refresh."
+            exit 0
+          fi
+          python3 scripts/refresh_openrouter_volumes.py --days 30 --dry-run > /tmp/openrouter_volumes.json
+          python3 -c '
+          import json
+          d = json.load(open("/tmp/openrouter_volumes.json"))
+          assert "CC BY 4.0" in d["_meta"]["license"]
+          assert d["_meta"]["as_of"] == d["_meta"]["upstream_meta"]["as_of"]
+          print("OK:", d["_meta"]["source"], "models:", len(d["models"]))
+          '

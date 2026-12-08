@@ -380,6 +380,38 @@ class RouterTests(unittest.TestCase):
         self.assertIn("static_annual", audit["summary_high"])
         self.assertIn("carbon_blind_mean", audit["summary_high"])
 
+    @mock.patch("grid.intensity", return_value=None)
+    def test_capacity_limits_are_hard_and_survive_fallback(self, *_):
+        import json
+        from pathlib import Path
+        snap = json.loads((Path(__file__).parent / "data" / "openrouter_endpoints_snapshot.json").read_text())
+        eps = snap["models"]["deepseek/deepseek-chat"]
+        self.assertIn(16384, [e.get("max_completion_tokens") for e in eps])
+        excluded: list = []
+        ranked = router.rank_endpoints(
+            eps, model="deepseek/deepseek-chat", prompt_tokens=1000, output_tokens=20000,
+            rank_by="throughput", capacity_excluded=excluded,
+        )
+        tags = [s.tag for s in ranked]
+        self.assertNotIn("deepinfra/fp4", tags)
+        self.assertNotIn("streamlake", tags)
+        self.assertIn("deepinfra/fp4/flex", tags)
+        ex_tags = {e["tag"] for e in excluded}
+        self.assertEqual(ex_tags, {"deepinfra/fp4", "streamlake"})
+        self.assertTrue(any("max_completion_tokens 16384" in v for e in excluded for v in e["violations"]))
+        # Impossible soft gate triggers min-violation fallback, which must not re-admit excluded endpoints.
+        fb = router.rank_endpoints(
+            eps, model="deepseek/deepseek-chat", prompt_tokens=1000, output_tokens=20000,
+            rank_by="throughput", max_latency_ms=1.0,
+        )
+        self.assertTrue(fb)
+        self.assertFalse({"deepinfra/fp4", "streamlake"} & {s.tag for s in fb})
+        # Context window: prompt + output beyond context_length is also excluded.
+        self.assertTrue(router.endpoint_capacity_violations(
+            {"context_length": 8192}, prompt_tokens=8000, output_tokens=500))
+        self.assertEqual(router.endpoint_capacity_violations(
+            {"max_completion_tokens": 16384, "context_length": 163840}, prompt_tokens=1000, output_tokens=16000), [])
+
 
 if __name__ == "__main__":
     unittest.main()

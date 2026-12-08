@@ -5,8 +5,8 @@
     "zones": "Electricity Maps zone keys (US-MIDA-PJM, FI) or cloud regions (aws:us-east-1), resolved by grid.resolve_zone. '@NAME' expands to a group below.",
     "confidence": "official = provider's own docs name the sites; declared = OpenRouter 'datacenters' field (country only); reported = trade press / third-party trackers; inferred = our guess from HQ, DNS or partners; unknown = location not knowable, range over a broad mix.",
     "lookup": "tags[endpoint tag qualifier] first, then data_region[gen.data_region], then zones. Weights are not modelled: candidates form a min/median/max range.",
-    "pue": "Optional published fleet-wide PUE (Google 1.09, AWS 1.14, Azure 1.17, Nebius 1.25) with non-zero empirical pue_band, optional per-region/campus pue_by_zone overrides, and pue_source; otherwise pue_class narrows the unpublished band (hyperscaler 1.06-1.20, ai_factory 1.10-1.30, neocloud_colo 1.15-1.40, chinese_hyperscale 1.18-1.26, retail_colo 1.30-1.60; unknown defaults to 1.10-1.56, mid 1.25).",
-    "btm": "Optional zone-scoped behind-the-meter fossil gas blend {zones, f_btm: [lo, hi], ef_lifecycle: [lo, mid, hi], ef_direct: [lo, mid, hi], fuel}. Blends only listed zones on matching direct/lifecycle basis.",
+    "pue": "Optional published fleet-wide PUE (Google 1.09, AWS 1.14, Azure 1.17, Nebius 1.25, Crusoe Abilene design 1.20-1.40) with non-zero empirical pue_band, optional per-region/campus pue_by_zone overrides, and pue_source; otherwise pue_class narrows the unpublished band (hyperscaler 1.06-1.20, ai_factory 1.10-1.30, neocloud_colo 1.15-1.40, chinese_hyperscale 1.18-1.26, retail_colo 1.30-1.54 anchored to Uptime 2025 & LBNL; unknown defaults to 1.10-1.54, mid 1.25).",
+    "btm": "Optional zone-scoped behind-the-meter fossil gas blend {zones, f_btm: [lo, hi], ef_lifecycle: [lo, mid, hi], ef_direct: [lo, mid, hi], fuel, onsite_gen?: [{site, prime_mover, mw_nameplate, status, as_of, phases?}]}. Blends only listed zones on matching direct/lifecycle basis.",
     "caveat": "No source says how a provider splits traffic between its sites. City/region -> grid zone mapping is ours unless the zone is a cloud region id. Re-check before citing.",
     "report": "reports/OpenRouter provider data centre locations.md"
   },
@@ -97,12 +97,33 @@
         "f_btm": [0.00, 0.50],
         "ef_lifecycle": [490, 560, 700],
         "ef_direct": [450, 500, 600],
-        "fuel": "simple_cycle_gas_turbines"
+        "fuel": "simple_cycle_gas_turbines",
+        "onsite_gen": [
+          {
+            "site": "Stargate Abilene (Crusoe / Lancium)",
+            "zone": "US-TEX-ERCO",
+            "prime_mover": "5x GE LM2500XPRESS + 5x Solar Titan 350 aeroderivative turbines",
+            "mw_nameplate": 360,
+            "mw_permitted_total": 1180,
+            "status": "operating_bridging_to_grid",
+            "as_of": "2026-12-08",
+            "phases": [
+              {"start_date": "2025-06-01", "end_date": "2026-06-30", "f_btm": [0.25, 0.75], "role": "primary_bridge_power"},
+              {"start_date": "2026-07-01", "end_date": null, "f_btm": [0.00, 0.50], "role": "grid_plus_backup_or_peaking"}
+            ],
+            "sources": [
+              "https://cleanview.co/reports/behind-the-meter-data-centers/full-report/stargate-abilene",
+              "https://newsletter.semianalysis.com/p/how-ai-labs-are-solving-the-power"
+            ]
+          }
+        ]
       },
       "confidence": "inferred",
-      "basis": "Default api.openai.com region undisclosed. PUE scoped by facility: Azure US regions use Azure hyperscaler PUE band (1.14-1.23, unblended); Abilene TX (Stargate, US-TEX-ERCO) uses AI factory PUE band (1.10-1.30) and partial on-site gas turbines (0-50% BTM). eu.api.openai.com exists for EU data residency.",
+      "evidence_date": "2026-12-08",
+      "basis": "Default api.openai.com region undisclosed. PUE scoped by facility: Azure US regions use Azure hyperscaler PUE band (1.14-1.23, unblended); Abilene TX (Stargate, US-TEX-ERCO) uses AI factory PUE band (1.10-1.30) and dated on-site gas turbines (360 MW initial GE LM2500XPRESS + Solar Titan 350; primary bridge pre-energisation transitioning to 0-50% BTM). eu.api.openai.com exists for EU data residency.",
       "sources": ["https://developers.openai.com/api/docs/guides/data-residency?site_locale=en",
-                  "https://openai.com/index/stargate-advances-with-partnership-with-oracle/"]
+                  "https://openai.com/index/stargate-advances-with-partnership-with-oracle/",
+                  "https://cleanview.co/reports/behind-the-meter-data-centers/full-report/stargate-abilene"]
     },
     "Anthropic": {
       "zones": ["aws:us-east-1", "US-MIDA-PJM", "gcp:us-central1", "US-TEX-ERCO", "US-NY-NYIS"],
@@ -134,13 +155,33 @@
         "f_btm": [0.10, 0.60],
         "ef_lifecycle": [490, 560, 700],
         "ef_direct": [450, 500, 600],
-        "fuel": "simple_cycle_gas_turbines"
+        "fuel": "simple_cycle_gas_turbines",
+        "onsite_gen": [
+          {
+            "site": "Colossus / Colossus 2 (Memphis TN)",
+            "zone": "US-TEN-TVA",
+            "prime_mover": "Solar SMT130 mobile turbines + VoltaGrid engines",
+            "mw_nameplate": 500,
+            "status": "operating_grid_plus_btm",
+            "as_of": "2026-12-08",
+            "phases": [
+              {"start_date": "2024-09-01", "end_date": "2026-10-31", "f_btm": [0.40, 0.85], "role": "primary_btm_turbines"},
+              {"start_date": "2026-11-01", "end_date": null, "f_btm": [0.10, 0.60], "role": "tva_grid_plus_btm_turbines"}
+            ],
+            "sources": [
+              "https://newsletter.semianalysis.com/p/how-ai-labs-are-solving-the-power",
+              "https://www.wsmv.com/2026/11/30/elon-musks-mega-data-center-west-tennessee-connects-tva-power-grid/"
+            ]
+          }
+        ]
       },
       "confidence": "reported",
-      "basis": "Colossus / Colossus 2 (Memphis TN, TVA). Colossus 2 connected to TVA power grid (~1 GW) with on-site battery storage in Nov 2026; remaining on-site gas turbine share uncertain, blended at 10-60% BTM.",
+      "evidence_date": "2026-12-08",
+      "basis": "Colossus / Colossus 2 (Memphis TN, TVA). >500 MW Solar SMT130 mobile turbines + VoltaGrid engines; Colossus 2 connected to TVA power grid (~1 GW) with on-site battery storage in Nov 2026; remaining on-site gas share blended at 10-60% BTM.",
       "sources": ["https://www.wsmv.com/2026/11/30/elon-musks-mega-data-center-west-tennessee-connects-tva-power-grid/",
                   "https://x.ai/memphis/updates",
-                  "https://www.datacenterdynamics.com/en/news/musks-xai-gets-go-ahead-for-41-natural-gas-turbines-in-mississippi-to-power-colossus-data-centers"]
+                  "https://www.datacenterdynamics.com/en/news/musks-xai-gets-go-ahead-for-41-natural-gas-turbines-in-mississippi-to-power-colossus-data-centers",
+                  "https://newsletter.semianalysis.com/p/how-ai-labs-are-solving-the-power"]
     },
     "Mistral": {
       "zones": ["@GLOBAL"],
@@ -190,9 +231,15 @@
     "Crusoe": {
       "zones": ["US-TEX-ERCO", "US-MIDA-PJM", "US-NW-NEVP", "IS", "NO"],
       "pue_class": "ai_factory",
+      "pue_by_zone": {
+        "US-TEX-ERCO": [1.20, 1.30, 1.40]
+      },
+      "pue_source": "https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report",
       "confidence": "official",
-      "basis": "Official locations: Houston TX, Virginia, Ohio, Sparks NV, Iceland x2, Norway. Explicitly unflagged for BTM (grid/geothermal/hydro + flare mitigation).",
-      "sources": ["https://docs.crusoe.ai/locations/index.html"]
+      "evidence_date": "2026-12-08",
+      "basis": "Official locations: Houston/Abilene TX, Virginia, Ohio, Sparks NV, Iceland x2, Norway. Crusoe 2025 Impact Report publishes Abilene annualised design PUE 1.2-1.4 (2026 new-project target 1.1-1.25). OpenRouter Crusoe Cloud pool unflagged for BTM (Abilene Stargate BTM tracked on OpenAI).",
+      "sources": ["https://docs.crusoe.ai/locations/index.html",
+                  "https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report"]
     },
     "Nebius": {
       "zones": ["FI", "FR", "US-CENT-SWPP", "US-MIDA-PJM", "IS", "GB"],
@@ -219,8 +266,10 @@
       "tags": {"us": ["US-NY-NYIS", "US-MIDA-PJM", "US-SE-SOCO", "US-MIDW-MISO", "US-TEX-ERCO", "US-CENT-SWPP", "US-NW-NEVP", "US-NW-BPAT"]},
       "pue_class": "ai_factory",
       "confidence": "official",
-      "basis": "Official CoreWeave US availability zones mapped to NYIS, PJM, SOCO, MISO, ERCO, SWPP, NEVP, BPAT.",
-      "sources": ["https://docs.coreweave.com/docs/platform/regions"]
+      "evidence_date": "2026-12-08",
+      "basis": "Official CoreWeave US availability zones mapped to NYIS, PJM, SOCO, MISO, ERCO, SWPP, NEVP, BPAT. Q1 2026 10-Q reports >1 GW active power across 49 data centres (6-yr server depreciation; no fleet PUE disclosed yet).",
+      "sources": ["https://docs.coreweave.com/docs/platform/regions",
+                  "https://s205.q4cdn.com/133937190/files/doc_financials/2026/q1/CoreWeave-1Q26-10-Q.pdf"]
     },
     "Cloudflare": {"zones": ["@US"], "pue_class": "neocloud_colo", "confidence": "inferred", "basis": "Edge GPUs in 180+ cities; served near the caller (OpenRouter egress, likely US).", "sources": []},
     "Novita": {"zones": ["@US"], "pue_class": "neocloud_colo", "confidence": "inferred", "basis": "14 GPU-cloud regions (2025 blog); LLM API location undisclosed.", "sources": []},
@@ -249,16 +298,21 @@
       "data_region": {"us": ["US-NW-AVA", "US-MIDW-MISO", "US-TEX-ERCO"], "europe": ["FI", "GB"]},
       "pue_class": "neocloud_colo",
       "confidence": "official",
-      "basis": "Groq products page lists 11 live sites: Liberty Lake WA, St Paul MN, Dallas, Houston, Kamloops, Vaudreuil-Dorion, Calgary, Helsinki, London, Sydney, Dammam (SA). No public region selection; split unknown.",
+      "evidence_date": "2026-12-08",
+      "basis": "Groq products page & press releases list 11 live sites: Liberty Lake WA, St Paul MN, Dallas, Houston, Kamloops, Vaudreuil-Dorion, Calgary, Equinix Helsinki (Jul 2025), London, Equinix Sydney (4.5 MW, Nov 2025), Dammam (SA). No public region selection or PUE; split unknown.",
       "sources": ["https://groq.com/products",
-                  "https://groq.com/blog/groq-becomes-exclusive-inference-provider-for-bell-canadas-sovereign-ai-network"]
+                  "https://groq.com/blog/groq-becomes-exclusive-inference-provider-for-bell-canadas-sovereign-ai-network",
+                  "https://groq.com/news/groq-launches-european-data-center-footprint-in-helsinki-finland",
+                  "https://groq.com/newsroom/groq-expands-to-asia-pacific-with-sydney-data-center-to-power-the-next-generation-of-ai-inference"]
     },
     "Cerebras": {
       "zones": ["US-CAL-CISO", "US-TEX-ERCO", "US-CENT-SWPP", "US-MIDW-MISO", "CA-QC"],
       "pue_class": "neocloud_colo",
       "confidence": "official",
-      "basis": "Official live Cerebras inference sites: Santa Clara, Stockton, Dallas, Oklahoma City (live Sept 2025), Minneapolis, Montreal. Mikkeli Finland remains under construction (excluded).",
-      "sources": ["https://rcrtech.com/ai-infrastructure-news/cerebras-dc-ai-demand/",
+      "evidence_date": "2026-12-08",
+      "basis": "Official live Cerebras inference sites: Santa Clara, Stockton, Dallas, Oklahoma City (Scale Datacenter, 300+ CS-3s, live Jun/Sep 2025), Minneapolis, Montreal (Cerebras-owned). Mikkeli Finland remains under construction (excluded). No PUE disclosed.",
+      "sources": ["https://www.cerebras.ai/press-release/cerebras-announces-six-new-ai-datacenters-across-north-america-and-europe-to-deliver-industry-s",
+                  "https://www.cerebras.ai/blog/okc",
                   "https://investors.cerebras.ai/news-releases/news-release-details/cerebras-and-compute-nordic-finland-announce-new-165-mw-ai-data"]
     },
     "SambaNova": {"zones": ["US-CAL-CISO"], "pue_class": "neocloud_colo", "confidence": "inferred",

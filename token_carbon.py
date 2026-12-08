@@ -104,7 +104,14 @@ GPU_MEM_GB, QUANT_BITS, MEM_OVERHEAD = 80, 16, 1.2
 SERVER_NON_GPU_W = 1200          # per 8-GPU server
 SERVER_EMBODIED_KG = 5700        # 8-GPU host chassis without GPUs (EcoLogits)
 GPU_EMBODIED_KG = 164            # per H100 baseboard share (NVIDIA ISO 14067 HGX H100 PCF: 1,312 kg / 8)
-LIFETIME_YEARS_BAND = (4.0, 5.0, 6.0)  # hyperscaler 5-6 yr depreciation / Google TPU LCA 6 yr; mid 5 yr
+LIFETIME_YEARS_BAND = (4.0, 5.0, 6.0)  # Amazon 5 yr, Meta 5.5 yr, CoreWeave/Google TPU LCA 6 yr; mid 5 yr
+PROVIDER_LIFETIME_YEARS: dict[str, float] = {
+    "Amazon Bedrock": 5.0,          # Amazon 10-K: moved subset of servers to 5 yr effective Jan 2025
+    "Claude Platform on AWS": 5.0,
+    "CoreWeave": 6.0,               # CoreWeave 10-Q/S-1: 6-yr straight-line depreciation for GPU servers
+    "Google": 6.0,                  # Google TPU LCA (arXiv:2502.01671) & Alphabet 6-yr useful life
+    "Google AI Studio": 6.0,
+}
 LIFETIME_S = 5 * 365 * 24 * 3600
 LIFETIME_S_LOW = 6 * 365 * 24 * 3600   # 6 yr -> lower embodied/s
 LIFETIME_S_HIGH = 4 * 365 * 24 * 3600  # 4 yr -> higher embodied/s
@@ -255,7 +262,7 @@ MODEL_KV_BYTES_PER_TOK: dict[str, int] = {
     "qwen/qwen3-30b-a3b": 98_304,                      # 2*48*4*128*2
     "qwen/qwen3-235b-a22b": 192_512,                   # 2*94*4*128*2
     "qwen/qwen3.5-397b-a17b": 30_720,                  # 2*15*2*256*2 (15 full-attn of 60; 45 Gated DeltaNet)
-    "google/gemma-2-9b-it": 86_016,                    # 2*21*4*256*2 (21 global of 42 alternating 4k window)
+    "google/gemma-2-9b-it": 172_032,                   # 2*21*8*256*2 (21 global of 42; 8 KV heads per Gemma 2 report Table 1)
     "google/gemma-2-27b-it": 188_416,                  # 2*23*16*128*2 (23 global of 46 alternating 4k window)
     "google/gemma-3-12b-it": 65_536,                   # 2*8*8*256*2 (8 global of 48; 5:1 local-1024:global)
     "google/gemma-3-27b-it": 81_920,                   # 2*10*16*128*2 (10 global of 62; 5:1 local-1024:global)
@@ -346,14 +353,16 @@ DEFAULT_CANDIDATES = ["US-CAL-CISO", "US-MIDA-PJM", "US-TEX-ERCO", "US-NW-BPAT",
                       "IE", "DE", "SE-SE3", "FR", "GB"]
 
 # Facility-class PUE bands when provider fleet PUE is not explicitly published.
+# Re-anchored to Uptime Institute Global Data Center Survey 2025 (weighted avg 1.54 across n=681;
+# size-weighted 1.36) and LBNL 2024/2025 US data-centre class priors (LBNL-2001637 / LBNL-2001758).
 PUE_CLASS_BANDS: dict[str, tuple[float, float, float]] = {
     "hyperscaler": (1.06, 1.12, 1.20),
     "ai_factory": (1.10, 1.18, 1.30),
     "neocloud_colo": (1.15, 1.25, 1.40),
     "chinese_hyperscale": (1.18, 1.22, 1.26),
-    "retail_colo": (1.30, 1.45, 1.60),
+    "retail_colo": (1.30, 1.45, 1.54),
 }
-DEFAULT_PUE_BAND = (1.10, 1.25, 1.56)  # (low, mid, high) for unknown / decentralized providers
+DEFAULT_PUE_BAND = (1.10, 1.25, 1.54)  # high edge anchored to Uptime 2025 survey weighted average (1.54)
 DEFAULT_PUE = DEFAULT_PUE_BAND[1]
 
 
@@ -393,6 +402,47 @@ def model_context_profile(model: str, total_b: float, active_b: float) -> tuple[
     l_star = MODEL_L_STAR.get(model, ARCH_DEFAULT_CONTEXT[arch][0])
     l_kv = DENSE_LARGE_L_KV if (arch == "dense" and active_b >= 40.0) else ARCH_DEFAULT_CONTEXT[arch][1]
     return (l_star, l_kv)
+
+
+# Sliding-window (local) attention layers: (BF16 bytes per context token across local layers, window tokens).
+# Local layers' attended history grows with context only until the window fills, then stays flat, so the
+# decode KV-read term is global_bytes * L + local_bytes * min(L, window) (Gemma 2/3 tech reports; HF configs).
+MODEL_KV_LOCAL: dict[str, tuple[float, float]] = {
+    "google/gemma-2-9b-it": (172_032.0, 4096.0),      # 2*21*8*256*2 (21 local layers, 4096-token window)
+    "google/gemma-2-27b-it": (188_416.0, 4096.0),     # 2*23*16*128*2 (23 local layers, 4096-token window)
+    "google/gemma-3-12b-it": (327_680.0, 1024.0),     # 2*40*8*256*2 (40 local layers, 1024-token window)
+    "google/gemma-3-27b-it": (425_984.0, 1024.0),     # 2*52*16*128*2 (52 local layers, 1024-token window)
+    "openai/gpt-oss-120b": (36_864.0, 128.0),         # 2*18*8*64*2 (18 banded layers, 128-token window)
+    "openai/gpt-oss-20b": (24_576.0, 128.0),          # 2*12*8*64*2 (12 banded layers, 128-token window)
+}
+
+
+def model_kv_local(model: str) -> tuple[float, float]:
+    """Return (local_bytes_per_tok, window) for sliding-window layers, or (0, 0) if none."""
+    return MODEL_KV_LOCAL.get(model, (0.0, 0.0))
+
+
+def _mean_min_window(l0: float, o: float, win: float) -> float:
+    """Mean of min(L, win) for L uniform on [l0, l0 + o] (decode context trajectory)."""
+    l0 = max(0.0, float(l0))
+    o = max(0.0, float(o))
+    if o <= 0.0:
+        return min(l0, win)
+    l1 = l0 + o
+    if l1 <= win:
+        return l0 + 0.5 * o
+    if l0 >= win:
+        return win
+    return (0.5 * (win * win - l0 * l0) + win * (l1 - win)) / o
+
+
+def kv_attended_bytes(kv_b: float, l0: float, o: float,
+                      kv_local_b: float = 0.0, kv_window: float = 0.0) -> float:
+    """Mean attended KV bytes per decode step: global layers grow with L, local layers cap at the window."""
+    att = kv_b * (max(0.0, l0) + 0.5 * max(0.0, o))
+    if kv_local_b > 0.0 and kv_window > 0.0:
+        att += kv_local_b * _mean_min_window(l0, o, kv_window)
+    return att
 
 
 def model_kv_bytes_per_tok(model: str, total_b: float, active_b: float) -> float:
@@ -585,15 +635,36 @@ def provider_btm(provider: str | None) -> bool:
     return bool(e and (e.get("btm") or e.get("btm_power")))
 
 
-def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None) -> tuple[float, float, float]:
-    """Return (low, mid, high) gCO2e/kWh for a single grid zone, applying BTM gas blend if scoped to this zone."""
+def _dated_btm_f_range(btm_spec: dict, zone: str, at_iso: str | None) -> tuple[float, float]:
+    """Resolve (f_lo, f_hi) behind-the-meter gas share, honoring dated onsite_gen phases when present."""
+    f_lo, f_hi = btm_spec["f_btm"]
+    if not at_iso or not btm_spec.get("onsite_gen"):
+        return (float(f_lo), float(f_hi))
+    day = str(at_iso).strip()[:10]
+    if len(day) != 10 or day[4] != "-":
+        return (float(f_lo), float(f_hi))
+    for plant in btm_spec["onsite_gen"]:
+        if plant.get("zone") and plant["zone"] != zone:
+            continue
+        for ph in plant.get("phases") or []:
+            start = ph.get("start_date") or "0000-01-01"
+            end = ph.get("end_date") or "9999-12-31"
+            if start <= day <= end and ph.get("f_btm"):
+                return (float(ph["f_btm"][0]), float(ph["f_btm"][1]))
+    return (float(f_lo), float(f_hi))
+
+
+def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None,
+                         at_iso: str | None = None) -> tuple[float, float, float]:
+    """Return (low, mid, high) gCO2e/kWh for a single grid zone, applying dated BTM gas blend if scoped to this zone."""
     i_grid = float(grid_entry["carbonIntensity"])
-    if not btm_spec or grid_entry.get("zone") not in set(btm_spec.get("zones") or []):
+    zone = grid_entry.get("zone")
+    if not btm_spec or zone not in set(btm_spec.get("zones") or []):
         return (i_grid, i_grid, i_grid)
     basis_s = grid_entry.get("basis") or ""
     is_direct = "direct" in basis_s and "lifecycle" not in basis_s
     ef_lo, ef_mid, ef_hi = btm_spec["ef_direct"] if is_direct else btm_spec["ef_lifecycle"]
-    f_lo, f_hi = btm_spec["f_btm"]
+    f_lo, f_hi = _dated_btm_f_range(btm_spec, zone, at_iso or grid_entry.get("datetime"))
     f_mid = 0.5 * (f_lo + f_hi)
     c_lo = f_lo * ef_lo + (1.0 - f_lo) * i_grid
     c_mid = f_mid * ef_mid + (1.0 - f_mid) * i_grid
@@ -770,22 +841,31 @@ def _canonical_ix_model(model: str) -> str | None:
     return target if target in INFERENCEX_POWER else None
 
 
+def hw_it_to_gpu_ratio(gpu_family: str | None) -> float:
+    """Return per-system whole-node IT-to-GPU host overhead ratio (Apache-2.0 InferenceX/PowerX)."""
+    if not gpu_family:
+        return IT_TO_GPU_RATIO
+    spec = PROVIDER_HARDWARE.get("hardware", {}).get(gpu_family.lower())
+    if spec and spec.get("it_to_gpu_ratio"):
+        return float(spec["it_to_gpu_ratio"])
+    return IT_TO_GPU_RATIO
+
+
 def _row_it_j(row: dict) -> tuple[float, float, float, str, float | None]:
     """Return (lo, mid, hi, basis_label, median_tps) in IT J/out-tok (no PUE, no idle).
 
     Reads every measured row consistently at p50 with p25-p75 interquartile spread
-    (falling back to p10/p90 only if p25/p75 are absent). Using the same reading point
-    across Tier 1, Tier 2, and Tier 3 avoids Pareto-frontier collapse, single-call
-    latency swings, and cross-tier ranking inversions.
+    (falling back to p10/p90 only if p25/p75 are absent). Where a row is GPU-only,
+    applies the per-system it_to_gpu_ratio from data/provider_hardware.json.
     """
     basis = row["basis"]
     use_it = basis in {"both", "it_modeled"} and row.get("it_j_p50") is not None
-    mult_mid = 1.0 if use_it else IT_TO_GPU_RATIO
+    mult_mid = 1.0 if use_it else hw_it_to_gpu_ratio(row.get("gpu_family"))
     pref = "it_j_" if use_it else "gpu_j_"
     p50 = float(row[f"{pref}p50"]) * mult_mid
     p25 = float(row.get(f"{pref}p25", row[f"{pref}p10"])) * mult_mid
     p75 = float(row.get(f"{pref}p75", row[f"{pref}p90"])) * mult_mid
-    basis_label = basis if use_it else "gpu_measured_x1.40"
+    basis_label = basis if use_it else f"gpu_measured_x{mult_mid:.2f}"
     med_tps = row.get("interactivity_tok_s_p50")
     return (min(p25, p50), p50, max(p75, p50), basis_label, round(float(med_tps), 1) if med_tps else None)
 
@@ -799,7 +879,7 @@ def _streamed_speed_sensitivity_j(row: dict, streamed_tps: float | None) -> floa
     curve = row.get("curve_it") if use_it else row.get("curve_gpu")
     if not curve or len(curve) < 2:
         return None
-    mult = 1.0 if use_it else IT_TO_GPU_RATIO
+    mult = 1.0 if use_it else hw_it_to_gpu_ratio(row.get("gpu_family"))
     clamped = max(float(curve[0][0]), min(float(curve[-1][0]), float(streamed_tps)))
     return round(_interp_curve(curve, clamped) * mult, 3)
 
@@ -920,23 +1000,70 @@ def moe_decode_j_raw(total_b: float, active_b: float, routing: tuple[int, int, f
     return (DENSE_A_W_J_PER_GB * gb_step) / max(float(batch), 1.0) + DENSE_C_J_PER_B_TOK_H100 * active_b
 
 
-def hardware_embodied_profile(total_b: float, quant_bits: int,
-                              weights: dict[str, float] | None = None) -> tuple[float, float]:
-    """Return weighted (gpu_count, embodied_kg) sized for target hardware HBM and NVIDIA PCF footprints."""
+def _embodied_profile_detailed(
+    total_b: float,
+    quant_bits: int,
+    weights: dict[str, float] | None = None,
+    *,
+    provider: str | None = None,
+    is_non_gpu: bool = False,
+) -> dict:
+    """Detailed embodied carbon profile honoring NVIDIA PCF, Google TPU LCA (server_embodied_kg=0),
+    provider accounting lifetimes (5-6 yr), and explicit non-GPU proxy bands."""
+    if is_non_gpu and provider in PROVIDER_HARDWARE.get("non_gpu_profiles", {}):
+        prof = PROVIDER_HARDWARE["non_gpu_profiles"][provider]
+        band = prof.get("embodied_kg_per_slot_band")
+        if band and len(band) == 3:
+            mem_req = MEM_OVERHEAD * total_b * quant_bits / 8.0
+            slots = 2 ** math.ceil(math.log2(max(1, math.ceil(mem_req / GPU_MEM_GB))))
+            return {
+                "gpus": float(slots),
+                "emb_kg_low": slots * float(band[0]),
+                "emb_kg_mid": slots * float(band[1]),
+                "emb_kg_high": slots * float(band[2]),
+                "lifetime_years": LIFETIME_YEARS_BAND[1],
+                "embodied_basis": prof.get("embodied_status", "unreported_proxy"),
+            }
     hw_table = PROVIDER_HARDWARE.get("hardware", {})
     w_map = weights or {"h100": 1.0}
     mem_req = MEM_OVERHEAD * total_b * quant_bits / 8.0
     avg_gpus = 0.0
     emb_kg = 0.0
+    bases: set[str] = set()
+    hw_life_yrs: list[float] = []
     for g, wt in w_map.items():
         spec = hw_table.get(g) or {}
         mem_gb = float(spec.get("mem_gb", GPU_MEM_GB))
         gpu_kg = float(spec.get("gpu_embodied_kg", GPU_EMBODIED_KG))
-        srv_kg = float(spec.get("server_embodied_kg", SERVER_EMBODIED_KG))
+        # Honor server_embodied_kg == 0 explicitly (Google TPU LCA already includes host + DC).
+        srv_kg = float(spec["server_embodied_kg"]) if "server_embodied_kg" in spec else float(SERVER_EMBODIED_KG)
         gpus_g = 2 ** math.ceil(math.log2(max(1, math.ceil(mem_req / mem_gb))))
         avg_gpus += wt * gpus_g
         emb_kg += wt * ((gpus_g / 8.0) * srv_kg + gpus_g * gpu_kg)
-    return avg_gpus, emb_kg
+        bases.add(str(spec.get("embodied_basis", "primary_pcf")))
+        if spec.get("lifetime_years"):
+            hw_life_yrs.append(float(spec["lifetime_years"]))
+    if hw_life_yrs:
+        life_yr = statistics.median(hw_life_yrs)
+    elif provider in PROVIDER_LIFETIME_YEARS:
+        life_yr = PROVIDER_LIFETIME_YEARS[provider]
+    else:
+        life_yr = LIFETIME_YEARS_BAND[1]
+    return {
+        "gpus": avg_gpus,
+        "emb_kg_low": emb_kg,
+        "emb_kg_mid": emb_kg,
+        "emb_kg_high": emb_kg,
+        "lifetime_years": life_yr,
+        "embodied_basis": next(iter(bases)) if len(bases) == 1 else "mixed_" + "+".join(sorted(bases)),
+    }
+
+
+def hardware_embodied_profile(total_b: float, quant_bits: int,
+                              weights: dict[str, float] | None = None) -> tuple[float, float]:
+    """Return weighted (gpu_count, embodied_kg) sized for target hardware HBM and PCF/LCA footprints."""
+    d = _embodied_profile_detailed(total_b, quant_bits, weights)
+    return d["gpus"], d["emb_kg_mid"]
 
 
 def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
@@ -952,7 +1079,9 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
            gpu_embodied_kg: float = GPU_EMBODIED_KG,
            server_embodied_kg: float = SERVER_EMBODIED_KG,
            lifetime_s: float = LIFETIME_S,
-           kv_bytes_per_tok: float | None = None) -> Energy:
+           kv_bytes_per_tok: float | None = None,
+           kv_local_bytes_per_tok: float = 0.0,
+           kv_window: float = 0.0) -> Energy:
     """H100 baseline energy: two-term dense/MoE decode + additive KV law + FLOP prefill + host."""
     u = max(0, uncached_in_tokens)
     c = max(0, cached_in_tokens)
@@ -963,6 +1092,9 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     ctx_pre_mult = (1.0 + (2.0 * c + u) / l_star) if (u > 0 and l_star > 0) else 1.0
     l_bar = c + u + 0.5 * o
     kv_b = float(kv_bytes_per_tok) if kv_bytes_per_tok is not None else model_kv_bytes_per_tok("", total_b, active_b)
+    # Attended KV bytes (global layers grow with context; sliding-window layers cap at their window)
+    kv_att = kv_attended_bytes(kv_b, c + u, o, kv_local_bytes_per_tok, kv_window)
+    kv_att_ref = kv_attended_bytes(kv_b, MLENERGY_REF_CONTEXT, 0.0, kv_local_bytes_per_tok, kv_window)
 
     # GPU count from total weights (drives host fallback & embodied carbon)
     mem = MEM_OVERHEAD * total_b * quant_bits / 8
@@ -975,7 +1107,7 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     use_routing_moe = (not is_dense) and (routing is not None) and (not use_ecologits_decode)
     if use_mlenergy_dense:
         base_dec_j = dense_decode_j(total_b, quant_bits, batch)
-        kv_delta_j = KV_BETA_J_PER_GB * kv_b * (l_bar - MLENERGY_REF_CONTEXT) / 1e9
+        kv_delta_j = KV_BETA_J_PER_GB * (kv_att - kv_att_ref) / 1e9
         dec_j = max(0.85 * base_dec_j, base_dec_j + kv_delta_j)
         ctx_dec_mult = (dec_j / base_dec_j) if base_dec_j > 0 else 1.0
         e_decode_total = o * dec_j / 3600.0
@@ -983,14 +1115,14 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
         base_dec_j = KAPPA_MOE_GPU * moe_decode_j_raw(
             total_b, active_b, routing, quant_bits=quant_bits, batch=batch, mode=routing_mode
         )
-        kv_delta_j = KV_BETA_J_PER_GB * kv_b * (l_bar - MLENERGY_REF_CONTEXT) / 1e9
+        kv_delta_j = KV_BETA_J_PER_GB * (kv_att - kv_att_ref) / 1e9
         dec_j = max(0.85 * base_dec_j, base_dec_j + kv_delta_j)
         ctx_dec_mult = (dec_j / base_dec_j) if base_dec_j > 0 else 1.0
         e_decode_total = o * dec_j / 3600.0
     else:
         f_e = ALPHA * math.exp(BETA * batch) * active_b + GAMMA          # Wh/decode-token/GPU
         base_dec_j = gpus * f_e * 3600.0
-        kv_add_j = KV_BETA_J_PER_GB * kv_b * max(0.0, l_bar) / 1e9
+        kv_add_j = KV_BETA_J_PER_GB * max(0.0, kv_att) / 1e9
         dec_j = base_dec_j + kv_add_j
         ctx_dec_mult = (dec_j / base_dec_j) if base_dec_j > 0 else 1.0
         e_decode_total = o * dec_j / 3600.0
@@ -1034,7 +1166,8 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                             scale_mid: float,
                             routing: tuple[int, int, float, float] | None = None,
                             batch: int = BATCH,
-                            kv_bytes_per_tok: float | None = None) -> tuple[float, float, float, float, str, float | None]:
+                            kv_bytes_per_tok: float | None = None,
+                            kv_local: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float, float, float, str, float | None]:
     """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O, batch) request.
 
     Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, median_tps) in Wh (no idle/PUE).
@@ -1046,18 +1179,22 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
     e_ref = energy(ref_tot_b, ref_act_b, o_ref, ref_gen_s, quant_bits=row_q_bits,
                    uncached_in_tokens=u_ref, cached_in_tokens=0, batch=BATCH,
                    l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing,
-                   kv_bytes_per_tok=kv_bytes_per_tok)
+                   kv_bytes_per_tok=kv_bytes_per_tok,
+                   kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
     e_act = energy(req_tot_b, req_act_b, t_out, gen_s, quant_bits=row_q_bits,
                    uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached, batch=batch,
                    l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing,
-                   kv_bytes_per_tok=kv_bytes_per_tok)
+                   kv_bytes_per_tok=kv_bytes_per_tok,
+                   kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
     transfer = (e_act.server_wh / e_ref.server_wh) if e_ref.server_wh > 0 else (max(t_out, 1) / o_ref)
 
     j_lo, j_mid, j_hi, basis_label, op_tps = _row_it_j(row)
     act_lo = (j_lo * o_ref / 3600.0) * transfer * scale_mid
     act_mid = (j_mid * o_ref / 3600.0) * transfer * scale_mid
     act_hi = (j_hi * o_ref / 3600.0) * transfer * scale_mid
-    prefill_share = (e_act.prefill_wh / e_act.server_wh) if e_act.server_wh > 0 else 0.0
+    # Prefill share on the same whole-node basis as act_mid: host overhead is allocated pro rata to
+    # GPU prefill/decode energy, so a prefill-only request has share 1.0 (no decode to discount).
+    prefill_share = (e_act.prefill_wh / e_act.gpu_wh) if e_act.gpu_wh > 0 else 0.0
     return act_lo, act_mid, act_hi, act_mid * prefill_share, basis_label, op_tps
 
 
@@ -1095,6 +1232,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         raise ValueError(f"Unknown speculative mode {speculative!r}; expected one of {sorted(SPECULATIVE_MODES)}")
     l_star, l_kv = model_context_profile(model, total_b, active_b)
     kv_bytes = model_kv_bytes_per_tok(model, total_b, active_b)
+    kv_local = model_kv_local(model)
     hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware, quant_bits=q_bits)
     is_moe = active_b < 0.99 * total_b
     routing = MOE_ROUTING.get(model) if is_moe else None
@@ -1124,21 +1262,24 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        cache_read_fraction=CACHE_READ_FRACTION_BAND[0],
                        l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                        use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
-                       kv_bytes_per_tok=kv_bytes)
+                       kv_bytes_per_tok=kv_bytes,
+                       kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
     e_mid_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                         uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                         batch=b_mid, prefill_mfu=PREFILL_MFU_BAND[1],
                         cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
                         l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                         use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
-                        kv_bytes_per_tok=kv_bytes)
+                        kv_bytes_per_tok=kv_bytes,
+                       kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
     e_hi_b8_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                           uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                           batch=b_hi_energy, prefill_mfu=PREFILL_MFU_BAND[2],
                           cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
                           l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                           use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
-                          kv_bytes_per_tok=kv_bytes)
+                          kv_bytes_per_tok=kv_bytes,
+                       kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
     e_hi_uniform_h100 = (
         energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
@@ -1146,7 +1287,8 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                cache_read_fraction=CACHE_READ_FRACTION_BAND[1],
                l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                use_ecologits_decode=False, routing=routing, routing_mode="uniform",
-               kv_bytes_per_tok=kv_bytes)
+               kv_bytes_per_tok=kv_bytes,
+                       kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
         if use_routing_moe else None
     )
     e_hi_16b_h100 = (
@@ -1156,21 +1298,30 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                cache_read_fraction=CACHE_READ_FRACTION_BAND[2],
                l_star=l_star, l_kv=l_kv, idle_overhead=1.0,
                use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed",
-               kv_bytes_per_tok=kv_bytes)
+               kv_bytes_per_tok=kv_bytes,
+                       kv_local_bytes_per_tok=kv_local[0], kv_window=kv_local[1])
         if widen_quant else None
     )
-    # Hardware-specific embodied carbon: sized to target GPU HBM + NVIDIA ISO 14067 PCF footprints,
-    # amortized over 5 yr (4-6 yr band), and scaled by fleet idle/utilisation overhead (without double-stacking on low batch).
-    hw_gpus, hw_emb_kg = hardware_embodied_profile(total_b, q_bits, weights)
-    _, hw_emb_kg_16 = hardware_embodied_profile(total_b, QUANT_BITS, weights) if widen_quant else (hw_gpus, hw_emb_kg)
+    # Hardware-specific embodied carbon: NVIDIA ISO 14067 PCFs, component-extrapolated GPUs,
+    # Google TPU cradle-to-grave LCA (server_embodied_kg=0, 6 yr), and explicit non-GPU proxy bands.
+    emb_prof = _embodied_profile_detailed(
+        total_b, q_bits, weights, provider=provider, is_non_gpu=hw["is_non_gpu"],
+    )
+    hw_gpus = emb_prof["gpus"]
+    hw_emb_kg = emb_prof["emb_kg_mid"]
+    hw_life_s = emb_prof["lifetime_years"] * 365.0 * 24.0 * 3600.0
+    emb_prof_16 = (
+        _embodied_profile_detailed(total_b, QUANT_BITS, weights, provider=provider, is_non_gpu=hw["is_non_gpu"])
+        if widen_quant else emb_prof
+    )
     idle_lo_f = IDLE_OVERHEAD_LOW if apply_idle else 1.0
     idle_mid_f = IDLE_OVERHEAD_MID if apply_idle else 1.0
     idle_hi_f = IDLE_OVERHEAD_HIGH_B64 if apply_idle else 1.0
-    emb_lo = (gen_s / (b_lo_energy * LIFETIME_S_LOW)) * hw_emb_kg * 1000.0 * idle_lo_f
-    emb_mid = (gen_s / (b_mid * LIFETIME_S)) * hw_emb_kg * 1000.0 * idle_mid_f
-    emb_hi_batch = (gen_s / (b_hi_energy * LIFETIME_S_HIGH)) * hw_emb_kg * 1000.0
-    emb_hi_idle = (gen_s / (b_mid * LIFETIME_S_HIGH)) * hw_emb_kg * 1000.0 * idle_hi_f
-    emb_hi_16 = ((gen_s / (b_mid * LIFETIME_S_HIGH)) * hw_emb_kg_16 * 1000.0 * idle_mid_f) if widen_quant else 0.0
+    emb_lo = (gen_s / (b_lo_energy * max(LIFETIME_S_LOW, hw_life_s))) * emb_prof["emb_kg_low"] * 1000.0 * idle_lo_f
+    emb_mid = (gen_s / (b_mid * hw_life_s)) * hw_emb_kg * 1000.0 * idle_mid_f
+    emb_hi_batch = (gen_s / (b_hi_energy * LIFETIME_S_HIGH)) * emb_prof["emb_kg_high"] * 1000.0
+    emb_hi_idle = (gen_s / (b_mid * LIFETIME_S_HIGH)) * emb_prof["emb_kg_high"] * 1000.0 * idle_hi_f
+    emb_hi_16 = ((gen_s / (b_mid * LIFETIME_S_HIGH)) * emb_prof_16["emb_kg_high"] * 1000.0 * idle_mid_f) if widen_quant else 0.0
     emb_hi = max(emb_hi_batch, emb_hi_idle, emb_hi_16)
 
     target_scenario = "1k/1k" if (t_in_uncached + t_cached) < 4000 else "8k/1k"
@@ -1208,7 +1359,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
                     r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
                     t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes,
+                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
                 )
                 act_lo += w * lo_g
                 act_mid += w * mid_g
@@ -1244,7 +1395,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
                     t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes,
+                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
                 )
                 matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -1294,7 +1445,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
                     t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes,
+                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
                 )
                 matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -1309,7 +1460,9 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     if use_parametric_eval:
         active_mid = e_mid_h100.server_wh * hw_mid
         it_mid = active_mid * idle_mid
-        prefill_it_mid = e_mid_h100.prefill_wh * hw_mid * idle_mid
+        # Same whole-node IT basis as it_mid (host overhead allocated pro rata to GPU prefill/decode).
+        pre_frac = (e_mid_h100.prefill_wh / e_mid_h100.gpu_wh) if e_mid_h100.gpu_wh > 0 else 0.0
+        prefill_it_mid = it_mid * pre_frac
         # Parametric operational spread (batch/MFU/quant) + fit/routing residual + hardware + idle via log-RSS
         param_hi = max(e_hi_b8_h100.server_wh, e_hi_16b_h100.server_wh if e_hi_16b_h100 else 0.0)
         rss_factors.append((e_lo_h100.server_wh, e_mid_h100.server_wh, param_hi))
@@ -1377,6 +1530,8 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "embodied_g_high": emb_hi,
         "hw_gpus": round(hw_gpus, 2),
         "embodied_kg": round(hw_emb_kg, 1),
+        "embodied_basis": emb_prof["embodied_basis"],
+        "embodied_lifetime_years": emb_prof["lifetime_years"],
         "energy_tier": tier,
         "energy_source": energy_source,
         "energy_basis": energy_basis,
@@ -1607,7 +1762,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     blended_highs: list[float] = []
     btm_applied_zones: list[str] = []
     for g in valid_grid:
-        z_lo, z_mid, z_hi = blend_zone_intensity(g, btm_spec)
+        z_lo, z_mid, z_hi = blend_zone_intensity(g, btm_spec, at_iso=at)
         blended_lows.append(z_lo)
         blended_mids.append(z_mid)
         blended_highs.append(z_hi)
@@ -1705,6 +1860,8 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "hardware_multiplier": est["hardware_multiplier"],
         "hw_gpus": est["hw_gpus"],
         "embodied_kg": est["embodied_kg"],
+        "embodied_basis": est["embodied_basis"],
+        "embodied_lifetime_years": est["embodied_lifetime_years"],
         "inferencex_run_id": est["inferencex_run_id"],
         "inferencex_scenario": est["inferencex_scenario"],
         "operating_tps": est["operating_tps"],

@@ -12,8 +12,9 @@
 
 Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter LLM calls. Uses the Python standard library only.
 
-- **Interactive calculator:** [fiacrerougieux.github.io/grams-per-token](https://fiacrerougieux.github.io/grams-per-token/) (source in [docs/index.html](./docs/index.html); Python-to-JS **fidelity** is verified in [`test_calculator_parity.py`](./test_calculator_parity.py), while empirical **accuracy** against external measurements is verified in [`test_calibration.py`](./test_calibration.py) and [`scripts/validate_model.py`](./scripts/validate_model.py))
-- **Carbon-aware router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by full per-request **attributed** operational CO2e (`IT energy x PUE x harmonised lifecycle grid intensity`), compares against grid-only and price baselines, flags an abstention tie-set when provider uncertainty bands overlap (`P < 85%`), and prints an OpenRouter `provider` filter.
+- **Interactive calculator & Reduction Advisor:** [fiacrerougieux.github.io/grams-per-token](https://fiacrerougieux.github.io/grams-per-token/) (source in [docs/index.html](./docs/index.html); includes a zero-upload client-side Reduction Advisor for OpenRouter logs; Python-to-JS **fidelity** is verified in [`test_calculator_parity.py`](./test_calculator_parity.py), while empirical **accuracy** against external measurements is verified in [`test_calibration.py`](./test_calibration.py) and [`scripts/validate_model.py`](./scripts/validate_model.py))
+- **Physical CO2e Reduction Advisor:** [`advisor.py`](./advisor.py) ingests real OpenRouter generation logs (JSONL, JSON, or Activity CSV) and ranks verifiable **physical** load reductions (model right-sizing, reasoning-token caps, prompt cache misses & session stickiness, context compaction, agent loop trimming, and async batch tiers) separately from **attributional** provider/grid shifts.
+- **Carbon-aware & quality-floored router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by full per-request **attributed** operational CO2e (`IT energy x PUE x harmonised lifecycle grid intensity`), supports quality-floored multi-model routing (`--models ... --task coding --min-quality 0.70`) optimizing **gCO2e per resolved task**, logs settleable decisions (`--log-decision`), and verifies realised savings against historical grid data (`router.py settle`).
 - **Request footprint:** [`token_carbon.py`](./token_carbon.py) wraps OpenRouter calls and estimates operational and amortized hardware CO2e per request from measured GPU sweeps, hardware multipliers, prompt/cache/output token counts, facility PUE, and grid or on-site gas intensity.
 - **Grid intensity:** [`grid.py`](./grid.py) fetches live average grid carbon intensity from public operators and falls back to annual zone averages offline.
 - **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
@@ -24,20 +25,32 @@ Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter L
 git clone https://github.com/fiacrerougieux/grams-per-token
 cd grams-per-token
 
-# 1. Rank live OpenRouter endpoints (requires network to openrouter.ai; no API key needed)
-python3 router.py openai/gpt-oss-120b
-python3 router.py openai/gpt-oss-120b --pinned-only
+# 1. Rank verifiable physical CO2e reductions on OpenRouter usage logs (or built-in demo)
+python3 advisor.py --demo
+python3 advisor.py openrouter_activity.csv --task coding --min-quality 0.70
 
-# 2. Run one live OpenRouter call and estimate its footprint
+# 2. Rank live OpenRouter endpoints or quality-floored multi-model choices (no API key needed)
+python3 router.py openai/gpt-oss-120b
+python3 router.py --models deepseek/deepseek-r1,minimax/minimax-m2.5,moonshotai/kimi-k2.5 \
+  --task coding --min-quality 0.70 --log-decision decisions.jsonl
+python3 router.py settle decisions.jsonl
+
+# 3. Run one live OpenRouter call and estimate its footprint
 export OPENROUTER_API_KEY="sk-or-..."
 python3 token_carbon.py "Explain PUE in one line" \
   --model deepseek/deepseek-r1 \
   --provider deepinfra \
   --hardware b200
 
-# 3. Run the fully offline test suite (unit, calibration, freshness, JS parity)
+# 4. Run the fully offline test suite (unit, calibration, advisor, settlement, JS parity)
 python3 -m unittest discover -v
 ```
+
+### Public data refreshes
+
+- Run `python3 scripts/refresh_openrouter_volumes.py --days 30` with `OPENROUTER_API_KEY` to write an attributed token-volume summary. Add `--dry-run` to print it. The weekly GitHub Actions workflow checks the refresh and attribution when the repository secret is configured.
+- Run `python3 scripts/refresh_epoch_priors.py` to build the fleet-vintage prior from Epoch's public CSVs. The campus export lists addresses. Supply verified coordinates before using it for a spatial check.
+- Run `python3 scripts/check_eia860_btm.py --eia generators.csv --sites campuses.json --json` to find nearby generators. Join the EIA generator export to the plant coordinates by plant ID first. A nearby generator is a candidate for follow-up on behind-the-meter supply.
 
 ### API keys
 
@@ -118,7 +131,7 @@ Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resol
 - **Provider locations:** OpenRouter names the provider, not the facility. Unpinned providers (OpenAI, Anthropic, Google AI Studio, untagged Mistral/Fireworks, brokers, and decentralised pools) produce wide ranges.
 - **Non-GPU accelerators:** Groq, Cerebras, SambaNova, and Tenstorrent lack audited MLPerf Power or InferenceX batched `J/tok` curves and use vendor-specific evidenced H100 proxy bands (`0.8-10x` Groq, `0.9-8x` Cerebras, `0.6-5x` SambaNova, `1.2-3.8x` Tenstorrent; see [`reports/Non-GPU accelerators.md`](./reports/Non-GPU%20accelerators.md)).
 - **Unobserved serving batch and large-EP production fleets:** Production per-replica batch sizes and live expert-routing skew are not disclosed by API providers. Default estimates model single-node serving (`B = 16-256` / InferenceX `p50`), which sits ~3-7x above disaggregated large-EP frontier fleets such as DeepSeek's Day-6 EP144 disclosure (`~1.0-1.7 Wh` for 2k/4k R1). Pass `serving_regime="large_ep"` (CLI `--regime large_ep`) to evaluate a `B = 4096` (`1024-16384`) disaggregated fleet regime.
-- **Unseen MoE out-of-sample accuracy:** Joint calibration (`KAPPA_MOE_GPU = 3.0`, band `0.70-1.45x`) and removing the unmeasured FP4-on-Hopper cliff reduce unseen Tier-3 MoE error on 5 ML.ENERGY MoEs from `1.94x` (`50%` coverage) to `1.21x` (`10/10` coverage; see [`reports/Model validation.md`](./reports/Model%20validation.md)), though metered provider telemetry remains the only way to narrow production MoE bands further.
+- **Unseen MoE out-of-sample accuracy:** Joint calibration (`KAPPA_MOE_GPU = 3.5`, band `0.70-1.45x`) and removing the unmeasured FP4-on-Hopper cliff maintain `10/10` (`100%`) band coverage on 5 unseen ML.ENERGY MoEs while tightening InferenceX `p50` `log-SD` to `0.286` (see [`reports/Model validation.md`](./reports/Model%20validation.md)), though metered provider telemetry remains the only way to narrow production MoE bands further.
 - **Grid accounting scope and lag:** ENTSO-E and EIA report production-based local generation (EIA lags by ~15-18 hours), while Electricity Maps and UK NESO are consumption-based (including imports). Annual fallbacks in `data/annual_intensity.json` are harmonised to a single lifecycle basis (converting direct-only eGRID, NIR, and NGA values with documented fuel-mix uplifts), and `grid.py` passes `emissionFactorType` to Electricity Maps and converts UK NESO operational values when `basis="lifecycle"`.
 
 ## References
@@ -127,5 +140,5 @@ Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resol
 - Frontier MoE & TDP sweeps: SemiAnalysis InferenceX (`inferencex.semianalysis.com`, Apache-2.0).
 - Audited node wall power: MLCommons MLPerf Inference Power v5.0 & v5.1 (Apache-2.0).
 - Tier-5 fallback decode curve: Rincé, S. & Banse, A. (2025), *EcoLogits: Evaluating the Environmental Impacts of Generative AI*, JOSS 10(111), 7471.
-- Long-context & routing scaling: Krupp et al. (`arXiv:2610.39621`), TokenPowerBench (AAAI 2026, `arXiv:2512.03024`), `arXiv:2510.08055`, `arXiv:2610.28576`.
+- Long-context & routing scaling. The prefill crossover comes from the Mistral-Small fit in Krupp et al. The expert-coverage curve is a repository fit to Lee et al.'s Qwen3-30B-A3B ShareGPT data. [Krupp et al.](https://arxiv.org/abs/2610.39621) · [Lee et al.](https://arxiv.org/abs/2510.08055) · [TokenPowerBench](https://arxiv.org/abs/2512.03024) · [Token-Energy Law](https://arxiv.org/abs/2610.28576)
 - Zone codes and fuel emission factors: `electricitymaps-contrib`.

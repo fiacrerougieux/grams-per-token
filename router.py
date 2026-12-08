@@ -17,10 +17,14 @@ from __future__ import annotations
 import json
 import math
 import statistics
+import sys
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 
+import grid
 import token_carbon as tc
 
 CONFIDENCE_RANK = {
@@ -500,6 +504,44 @@ def _sort_key_for(mode: str, strategy: str):
     raise ValueError(f"Unknown rank_by {mode!r}; expected one of {sorted(VALID_RANK_BY)}")
 
 
+def _positive_int(v) -> int | None:
+    try:
+        iv = int(v)
+    except (TypeError, ValueError):
+        return None
+    return iv if iv > 0 else None
+
+
+def endpoint_capacity_violations(ep: dict, *, prompt_tokens: int, output_tokens: int) -> list[str]:
+    """Hard capacity limits published by OpenRouter for an endpoint.
+
+    An endpoint whose max_completion_tokens, max_prompt_tokens, or context_length cannot hold the
+    request cannot complete it, so it must never be ranked (nor re-admitted by a soft-gate fallback).
+    Limits are read from the endpoint dict and from nested top_provider/limits blocks when present.
+    """
+    def _lim(key: str) -> int | None:
+        for src in (ep, ep.get("top_provider") or {}, ep.get("limits") or {}):
+            if isinstance(src, dict):
+                v = _positive_int(src.get(key))
+                if v is not None:
+                    return v
+        return None
+
+    viols: list[str] = []
+    p_tok = max(int(prompt_tokens or 0), 0)
+    o_tok = max(int(output_tokens or 0), 0)
+    max_out = _lim("max_completion_tokens")
+    max_in = _lim("max_prompt_tokens")
+    ctx = _lim("context_length")
+    if max_out is not None and o_tok > max_out:
+        viols.append(f"output {o_tok} > max_completion_tokens {max_out}")
+    if max_in is not None and p_tok > max_in:
+        viols.append(f"prompt {p_tok} > max_prompt_tokens {max_in}")
+    if ctx is not None and p_tok + o_tok > ctx:
+        viols.append(f"prompt+output {p_tok + o_tok} > context_length {ctx}")
+    return viols
+
+
 def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
                    data_region: str | None = None, strategy: str = "high",
                    pinned_only: bool = False, min_confidence: str | None = None,
@@ -516,7 +558,9 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
                    current_provider: str | None = None,
                    max_latency_ms: float | None = None,
                    min_tps: float | None = None,
-                   min_uptime: float | None = None) -> list[EndpointScore]:
+                   min_uptime: float | None = None,
+                   speculative: str | None = None,
+                   capacity_excluded: list | None = None) -> list[EndpointScore]:
     """Score and rank endpoints by full task carbon (default when model known) or another policy.
 
     strategy (applies to 'carbon' and 'grid'):
@@ -538,6 +582,10 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
 
     Feasibility gates: max_latency_ms, min_tps, min_uptime filter candidates before ranking, with a
     GAR-style minimum-violation fallback if no candidate satisfies every constraint.
+
+    Capacity limits (max_completion_tokens, max_prompt_tokens, context_length) are hard: endpoints
+    that cannot hold the request are dropped before scoring and never re-enter via the fallback.
+    Pass a list as capacity_excluded to receive {"tag", "provider", "violations"} records.
     """
     if strategy not in {"high", "mid", "low"}:
         raise ValueError(f"Unknown strategy {strategy!r}; expected 'high', 'mid', or 'low'")
@@ -553,13 +601,22 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
         # Skip explicitly offline/error endpoints when OpenRouter reports status != 0.
         if ep.get("status") not in (None, 0):
             continue
+        cap_viols = endpoint_capacity_violations(ep, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
+        if cap_viols:
+            if capacity_excluded is not None:
+                capacity_excluded.append({
+                    "tag": ep.get("tag") or ep.get("provider_name"),
+                    "provider": ep.get("provider_name"),
+                    "violations": cap_viols,
+                })
+            continue
         is_warm = _matches_incumbent(ep, current_provider) if stickiness_active else True
         s = score_endpoint(
             ep, at_iso=at_iso, data_region=data_region, model=model,
             prompt_tokens=prompt_tokens, output_tokens=output_tokens,
             cached_tokens=cached_tokens, total_b=total_b, active_b=active_b,
             include_embodied=include_embodied, serving_regime=serving_regime,
-            batch=batch, cache_warm=is_warm,
+            batch=batch, cache_warm=is_warm, speculative=speculative,
         )
         if s is None:
             continue
@@ -810,7 +867,9 @@ def rank_model(model: str, *, host: str = "https://openrouter.ai", at_iso: str |
                current_provider: str | None = None,
                max_latency_ms: float | None = None,
                min_tps: float | None = None,
-               min_uptime: float | None = None) -> list[EndpointScore]:
+               min_uptime: float | None = None,
+               speculative: str | None = None,
+               capacity_excluded: list | None = None) -> list[EndpointScore]:
     """Fetch a model's live endpoints from OpenRouter and rank them."""
     hostname = urllib.parse.urlparse(host).hostname or ""
     data_region = HOST_DATA_REGION.get(hostname)
@@ -823,7 +882,8 @@ def rank_model(model: str, *, host: str = "https://openrouter.ai", at_iso: str |
         include_embodied=include_embodied, rank_by=rank_by,
         serving_regime=serving_regime, batch=batch,
         current_provider=current_provider, max_latency_ms=max_latency_ms,
-        min_tps=min_tps, min_uptime=min_uptime,
+        min_tps=min_tps, min_uptime=min_uptime, speculative=speculative,
+        capacity_excluded=capacity_excluded,
     )
 
 
@@ -932,10 +992,534 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
     return "\n".join(lines)
 
 
+# ----------------------------------------------------------------------------
+# Quality-floored multi-model routing (Lever 1: gCO2e per resolved task)
+# ----------------------------------------------------------------------------
+DECISION_LEDGER_VERSION = "1.0"
+
+
+@dataclass
+class ModelRouteScore:
+    model: str
+    endpoint: EndpointScore
+    quality_score: float
+    quality_source: str
+    meets_quality_floor: bool
+    carbon_g_per_resolved_low: float | None
+    carbon_g_per_resolved_mid: float | None
+    carbon_g_per_resolved_high: float | None
+    cost_usd_per_resolved: float | None
+    physical_saved_g_vs_baseline: float | None = None
+    physical_saved_pct_vs_baseline: float | None = None
+
+
+def fetch_openrouter_benchmarks(host: str = "https://openrouter.ai", timeout: int = 30) -> dict:
+    """Fetch OpenRouter /api/v1/benchmarks (Artificial Analysis via OpenRouter)."""
+    url = f"{host.rstrip('/')}/api/v1/benchmarks"
+    headers = {"User-Agent": "grams-per-token/0.4"}
+    key = tc.secret("openrouter-api-key", "OPENROUTER_API_KEY")
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read())
+    return {
+        "attribution": "Source: Artificial Analysis (artificialanalysis.ai) via OpenRouter",
+        "data": data,
+    }
+
+
+def cascade_estimate(
+    small: ModelRouteScore,
+    large: ModelRouteScore,
+    *,
+    verifier_tpr: float = 0.80,
+    verifier_fpr: float = 0.20,
+    verifier_carbon_g: float = 0.0,
+) -> dict:
+    """Estimate realistic noisy-verifier 2-stage cascade (small -> large on rejection)."""
+    q1 = max(0.01, min(1.0, float(small.quality_score)))
+    q2 = max(0.01, min(1.0, float(large.quality_score)))
+    c1 = small.endpoint.carbon_g_mid or 0.0
+    c2 = large.endpoint.carbon_g_mid or 0.0
+    # Verifier accepts q1*tpr (true pass) + (1-q1)*fpr (false accept); remainder escalates.
+    p_accept = q1 * verifier_tpr + (1.0 - q1) * verifier_fpr
+    p_esc = max(0.0, min(1.0, 1.0 - p_accept))
+    # Expected resolve rate under conservative conditional independence for escalated items.
+    q_casc = min(1.0, q1 * verifier_tpr + (q1 * (1.0 - verifier_tpr) + (1.0 - q1) * (1.0 - verifier_fpr)) * q2)
+    e_casc = c1 + verifier_carbon_g + p_esc * c2
+    g_per_res = e_casc / max(q_casc, 0.01)
+    best_single = min(
+        small.carbon_g_per_resolved_mid or float("inf"),
+        large.carbon_g_per_resolved_mid or float("inf"),
+    )
+    return {
+        "stage1_model": small.model,
+        "stage2_model": large.model,
+        "verifier_tpr": verifier_tpr,
+        "verifier_fpr": verifier_fpr,
+        "escalation_rate": round(p_esc, 3),
+        "expected_quality": round(q_casc, 3),
+        "expected_carbon_g": round(e_casc, 6),
+        "carbon_g_per_resolved": round(g_per_res, 6),
+        "recommended": bool(g_per_res < best_single * 0.98 and q_casc >= max(q1, q2) - 0.02),
+    }
+
+
+def rank_models_by_quality(
+    models: list[str],
+    *,
+    task: str = "coding",
+    min_quality: float | None = None,
+    quality_scores: dict[str, float] | None = None,
+    endpoints_by_model: dict[str, list[dict]] | None = None,
+    host: str = "https://openrouter.ai",
+    at_iso: str | None = None,
+    strategy: str = "high",
+    pinned_only: bool = False,
+    min_confidence: str | None = None,
+    prompt_tokens: int = DEFAULT_PROMPT_TOKENS,
+    output_tokens: int = DEFAULT_OUTPUT_TOKENS,
+    cached_tokens: int = 0,
+    include_embodied: bool = False,
+    serving_regime: str = "single_node",
+    batch: int | None = None,
+    current_provider: str | None = None,
+    max_latency_ms: float | None = None,
+    min_tps: float | None = None,
+    min_uptime: float | None = None,
+    speculative: str | None = None,
+    baseline_model: str | None = None,
+) -> dict:
+    """Rank (model, provider) pairs by gCO2e per resolved task subject to a quality floor."""
+    import advisor as _adv
+
+    if task not in _adv.DEFAULT_MIN_QUALITY:
+        raise ValueError(f"Unknown task {task!r}; expected one of {sorted(_adv.DEFAULT_MIN_QUALITY)}")
+    q_floor = _adv.DEFAULT_MIN_QUALITY[task] if min_quality is None else float(min_quality)
+
+    q_lookup: dict[str, tuple[float, str]] = {}
+    for m, spec in _adv.QUALITY_BENCHMARKS.items():
+        if task in spec:
+            q_lookup[m] = (float(spec[task]), str(spec.get("source", "vendored")))
+    if quality_scores:
+        for m, q in quality_scores.items():
+            q_lookup[tc.resolve_model_id(m)] = (float(q), "user_eval")
+
+    hostname = urllib.parse.urlparse(host).hostname or ""
+    data_region = HOST_DATA_REGION.get(hostname)
+
+    routes: list[ModelRouteScore] = []
+    skipped: list[str] = []
+    for raw_m in models:
+        canon = tc.resolve_model_id(raw_m)
+        if canon not in tc.MODELS:
+            skipped.append(f"{raw_m} (not in open-weight catalog)")
+            continue
+        if canon not in q_lookup:
+            skipped.append(f"{raw_m} (no {task} quality score; pass --quality-map)")
+            continue
+        q_val, q_src = q_lookup[canon]
+        if endpoints_by_model is not None:
+            eps = endpoints_by_model.get(raw_m) or endpoints_by_model.get(canon) or []
+        else:
+            eps = fetch_endpoints(canon, host=host)
+        if not eps:
+            skipped.append(f"{raw_m} (no active endpoints)")
+            continue
+        ranked = rank_endpoints(
+            eps, at_iso=at_iso, data_region=data_region, strategy=strategy,
+            pinned_only=pinned_only, min_confidence=min_confidence, model=canon,
+            prompt_tokens=prompt_tokens, output_tokens=output_tokens,
+            cached_tokens=cached_tokens, include_embodied=include_embodied,
+            rank_by="carbon", serving_regime=serving_regime, batch=batch,
+            current_provider=current_provider, max_latency_ms=max_latency_ms,
+            min_tps=min_tps, min_uptime=min_uptime, speculative=speculative,
+        )
+        if not ranked:
+            skipped.append(f"{raw_m} (no endpoints passed filters)")
+            continue
+        best_ep = ranked[0]
+        q_safe = max(q_val, 0.01)
+        g_lo = (best_ep.carbon_g_low / q_safe) if best_ep.carbon_g_low is not None else None
+        g_mid = (best_ep.carbon_g_mid / q_safe) if best_ep.carbon_g_mid is not None else None
+        g_hi = (best_ep.carbon_g_high / q_safe) if best_ep.carbon_g_high is not None else None
+        c_res = (best_ep.task_cost_usd / q_safe) if best_ep.task_cost_usd is not None else None
+        routes.append(ModelRouteScore(
+            model=canon,
+            endpoint=best_ep,
+            quality_score=q_val,
+            quality_source=q_src,
+            meets_quality_floor=(q_val >= q_floor),
+            carbon_g_per_resolved_low=g_lo,
+            carbon_g_per_resolved_mid=g_mid,
+            carbon_g_per_resolved_high=g_hi,
+            cost_usd_per_resolved=c_res,
+        ))
+
+    if not routes:
+        return {
+            "task": task,
+            "min_quality": q_floor,
+            "strategy": strategy,
+            "quality_fallback": False,
+            "routes": [],
+            "baseline_model": baseline_model,
+            "cascade": None,
+            "skipped": skipped,
+        }
+
+    def _metric(r: ModelRouteScore) -> float:
+        if strategy == "low":
+            return r.carbon_g_per_resolved_low if r.carbon_g_per_resolved_low is not None else float("inf")
+        if strategy == "mid":
+            return r.carbon_g_per_resolved_mid if r.carbon_g_per_resolved_mid is not None else float("inf")
+        return r.carbon_g_per_resolved_high if r.carbon_g_per_resolved_high is not None else float("inf")
+
+    feasible = [r for r in routes if r.meets_quality_floor]
+    quality_fallback = not feasible
+    if feasible:
+        feasible.sort(key=lambda r: (_metric(r), r.model))
+        below = sorted([r for r in routes if not r.meets_quality_floor], key=lambda r: (-r.quality_score, _metric(r)))
+        ordered = feasible + below
+    else:
+        ordered = sorted(routes, key=lambda r: (-r.quality_score, _metric(r)))
+
+    # Reference baseline: explicit --baseline-model, else highest-carbon feasible candidate.
+    ref: ModelRouteScore | None = None
+    if baseline_model:
+        b_canon = tc.resolve_model_id(baseline_model)
+        ref = next((r for r in ordered if r.model == b_canon), None)
+    if ref is None:
+        pool = feasible if feasible else ordered
+        ref = max(pool, key=lambda r: r.carbon_g_per_resolved_mid or 0.0)
+
+    if ref and ref.carbon_g_per_resolved_mid and ref.carbon_g_per_resolved_mid > 0:
+        ref_g = ref.carbon_g_per_resolved_mid
+        for r in ordered:
+            if r.carbon_g_per_resolved_mid is not None:
+                dg = ref_g - r.carbon_g_per_resolved_mid
+                r.physical_saved_g_vs_baseline = round(dg, 6)
+                r.physical_saved_pct_vs_baseline = round(dg / ref_g * 100.0, 1)
+
+    # Optional 2-stage cascade check: lowest-carbon model vs highest-quality model (when distinct).
+    casc: dict | None = None
+    if len(ordered) >= 2:
+        lightest = min(ordered, key=lambda r: r.endpoint.carbon_g_mid or float("inf"))
+        strongest = max(ordered, key=lambda r: (r.quality_score, -(r.endpoint.carbon_g_mid or 0.0)))
+        if lightest.model != strongest.model and strongest.quality_score > lightest.quality_score:
+            casc = cascade_estimate(lightest, strongest)
+
+    return {
+        "task": task,
+        "min_quality": q_floor,
+        "strategy": strategy,
+        "quality_fallback": quality_fallback,
+        "routes": ordered,
+        "baseline_model": ref.model if ref else None,
+        "cascade": casc,
+        "skipped": skipped,
+    }
+
+
+def format_quality_table(res: dict) -> str:
+    routes: list[ModelRouteScore] = res.get("routes") or []
+    if not routes:
+        msg = "No models could be scored."
+        if res.get("skipped"):
+            msg += "\n  skipped: " + "; ".join(res["skipped"])
+        return msg
+
+    lines = [
+        f"Quality-Floored Multi-Model Routing (task={res['task']}, min_quality={res['min_quality']:.2f}, strategy={res['strategy']})",
+        f"{'MODEL':32s} {'TAG':22s} {'QUAL':6s} {'mg/call':10s} {'mg/solved':11s} {'vs BASE':9s} {'HW':12s} {'FLOOR'}",
+        "-" * 112,
+    ]
+    for r in routes:
+        ep = r.endpoint
+        c_call = f"{ep.carbon_g_mid*1000:.1f}" if ep.carbon_g_mid is not None else "-"
+        c_sol = f"{r.carbon_g_per_resolved_mid*1000:.1f}" if r.carbon_g_per_resolved_mid is not None else "-"
+        vs_b = f"{-r.physical_saved_pct_vs_baseline:+.1f}%" if r.physical_saved_pct_vs_baseline is not None else "-"
+        hw = f"{(ep.hardware_class or '-')[:8]} T{ep.energy_tier or '?'}"
+        fl = "PASS" if r.meets_quality_floor else "below"
+        lines.append(
+            f"{r.model[:32]:32s} {ep.tag[:22]:22s} {r.quality_score:5.1%}  {c_call:10s} {c_sol:11s} {vs_b:9s} {hw:12s} {fl}"
+        )
+
+    best = routes[0]
+    lines.append("")
+    if res.get("quality_fallback"):
+        lines.append(
+            f"Quality fallback: no candidate cleared {res['min_quality']:.2f}; picking highest quality ({best.model}, {best.quality_score:.1%})."
+        )
+    else:
+        vs_s = ""
+        if res.get("baseline_model") and res["baseline_model"] != best.model and best.physical_saved_pct_vs_baseline is not None:
+            vs_s = f" ({best.physical_saved_pct_vs_baseline:.1f}% lower gCO2e/resolved than {res['baseline_model']})"
+        lines.append(f"Winner: {best.model} via {best.endpoint.tag} ({best.quality_score:.1%} quality{vs_s}).")
+    lines.append(
+        f"OpenRouter request target: {json.dumps({'model': best.model, 'provider': best.endpoint.provider_preference()})}"
+    )
+    casc = res.get("cascade")
+    if casc:
+        verdict = "recommended" if casc["recommended"] else "not recommended (single model wins)"
+        lines.append(
+            f"Cascade check ({casc['stage1_model']} -> {casc['stage2_model']}, noisy verifier TPR={casc['verifier_tpr']:.2f}/FPR={casc['verifier_fpr']:.2f}): "
+            f"{casc['expected_quality']:.1%} est. quality, {casc['carbon_g_per_resolved']*1000:.1f} mg/solved ({casc['escalation_rate']*100:.0f}% escalated) -> {verdict}."
+        )
+    if res.get("skipped"):
+        lines.append("Skipped: " + "; ".join(res["skipped"]))
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------
+# Decision ledger & historical settlement (Lever 6: prove real savings)
+# ----------------------------------------------------------------------------
+def _endpoint_snapshot(ep: EndpointScore, quality: float | None = None) -> dict:
+    return {
+        "model": ep.model,
+        "provider_name": ep.provider_name,
+        "tag": ep.tag,
+        "zones": [z["zone"] for z in ep.zones if z.get("zone")],
+        "hardware_class": ep.hardware_class,
+        "quantization": ep.quantization,
+        "pue_mid": ep.pue,
+        "energy_wh_low": ep.energy_wh_low,
+        "energy_wh_mid": ep.energy_wh_mid,
+        "energy_wh_high": ep.energy_wh_high,
+        "intensity_mid": ep.intensity_mid,
+        "carbon_g_low": ep.carbon_g_low,
+        "carbon_g_mid": ep.carbon_g_mid,
+        "carbon_g_high": ep.carbon_g_high,
+        "task_cost_usd": ep.task_cost_usd,
+        "quality_score": quality,
+    }
+
+
+def _decompose_savings(chosen_wh: float, chosen_i: float, base_wh: float, base_i: float) -> dict:
+    """Exact Laspeyres identity: E_b*I_b - E_c*I_c == (E_b - E_c)*I_b + E_c*(I_b - I_c).
+
+    Separates physical load reduction (fewer Wh consumed, valued at baseline grid)
+    from attributional grid shift (cleaner grid intensity on remaining Wh).
+    """
+    d_wh = base_wh - chosen_wh
+    phys_g = d_wh * base_i / 1000.0
+    attr_g = chosen_wh * (base_i - chosen_i) / 1000.0
+    tot_g = (base_wh * base_i - chosen_wh * chosen_i) / 1000.0
+    return {
+        "physical_energy_saved_wh": round(d_wh, 6),
+        "physical_carbon_saved_g": round(phys_g, 6),
+        "attributional_grid_shift_g": round(attr_g, 6),
+        "total_carbon_delta_g": round(tot_g, 6),
+    }
+
+
+def log_decision(
+    path: str | Path,
+    chosen: EndpointScore,
+    *,
+    baseline: EndpointScore | None = None,
+    baseline_dict: dict | None = None,
+    at_iso: str | None = None,
+    prompt_tokens: int = DEFAULT_PROMPT_TOKENS,
+    output_tokens: int = DEFAULT_OUTPUT_TOKENS,
+    cached_tokens: int = 0,
+    task: str | None = None,
+    chosen_quality: float | None = None,
+    baseline_quality: float | None = None,
+    notes: list[str] | None = None,
+) -> dict:
+    """Append a settleable routing decision to a JSONL ledger."""
+    ts = at_iso or datetime.now(timezone.utc).isoformat()
+    chosen_snap = _endpoint_snapshot(chosen, quality=chosen_quality)
+    if baseline is not None:
+        base_snap = _endpoint_snapshot(baseline, quality=baseline_quality)
+    elif baseline_dict is not None:
+        base_snap = dict(baseline_dict)
+    else:
+        base_snap = dict(chosen_snap)
+
+    c_wh = float(chosen_snap.get("energy_wh_mid") or 0.0)
+    c_i = float(chosen_snap.get("intensity_mid") or 0.0)
+    b_wh = float(base_snap.get("energy_wh_mid") or c_wh)
+    b_i = float(base_snap.get("intensity_mid") or c_i)
+
+    rec = {
+        "ledger_version": DECISION_LEDGER_VERSION,
+        "timestamp_utc": ts,
+        "task": task,
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "cached_tokens": cached_tokens,
+        "serving_regime": chosen.serving_regime,
+        "batch": chosen.batch,
+        "chosen": chosen_snap,
+        "baseline": base_snap,
+        "dispatch_delta": _decompose_savings(c_wh, c_i, b_wh, b_i),
+        "notes": list(notes or []),
+    }
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+    return rec
+
+
+def _settle_side_intensity(side: dict, at_iso: str | None, *, live_grid: bool) -> tuple[float, int, int]:
+    """Query historical (or offline fallback) grid intensity for a logged chosen/baseline side."""
+    zones = side.get("zones") or []
+    prov = side.get("provider_name")
+    btm_spec = tc.provider_btm_spec(prov)
+    mids: list[float] = []
+    live_n = 0
+    total_n = 0
+    for z in zones:
+        if live_grid:
+            g = tc.grid_intensity(z, at_iso)
+        else:
+            try:
+                rz = grid.resolve_zone(z)
+            except KeyError:
+                rz = z
+            ann = tc.ANNUAL_INTENSITY.get(rz)
+            g = (
+                {"zone": rz, "carbonIntensity": float(ann["intensity"]), "basis": ann["basis"],
+                 "source": f"fallback-{ann['source']}-{ann['year']}"}
+                if ann else {"zone": rz, "carbonIntensity": None, "basis": None, "source": "fallback-missing"}
+            )
+        if g.get("carbonIntensity") is None:
+            continue
+        total_n += 1
+        if not str(g.get("source") or "").startswith("fallback"):
+            live_n += 1
+        _, mid_i, _ = tc.blend_zone_intensity(g, btm_spec)
+        mids.append(mid_i)
+    if not mids:
+        return float(side.get("intensity_mid") or 0.0), 0, 0
+    return statistics.median(mids), live_n, total_n
+
+
+def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
+    """Replay historical realised grid intensity against a decision JSONL ledger."""
+    p = Path(path)
+    entries: list[dict] = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s:
+            entries.append(json.loads(s))
+
+    disp_c_g = disp_b_g = 0.0
+    set_c_g = set_b_g = 0.0
+    set_phys_g = set_attr_g = set_phys_wh = 0.0
+    tot_live_z = tot_z = 0
+    settled_live_decisions = 0
+    rows: list[dict] = []
+
+    for rec in entries:
+        ts = rec.get("timestamp_utc")
+        chosen = rec["chosen"]
+        base = rec["baseline"]
+        c_wh = float(chosen.get("energy_wh_mid") or 0.0)
+        b_wh = float(base.get("energy_wh_mid") or c_wh)
+        c_disp_i = float(chosen.get("intensity_mid") or 0.0)
+        b_disp_i = float(base.get("intensity_mid") or c_disp_i)
+
+        c_set_i, c_live, c_tot = _settle_side_intensity(chosen, ts, live_grid=live_grid)
+        b_set_i, b_live, b_tot = _settle_side_intensity(base, ts, live_grid=live_grid)
+        tot_live_z += c_live + b_live
+        tot_z += c_tot + b_tot
+        if c_live > 0 or b_live > 0:
+            settled_live_decisions += 1
+
+        dc_g = c_wh * c_disp_i / 1000.0
+        db_g = b_wh * b_disp_i / 1000.0
+        sc_g = c_wh * c_set_i / 1000.0
+        sb_g = b_wh * b_set_i / 1000.0
+        dec = _decompose_savings(c_wh, c_set_i, b_wh, b_set_i)
+
+        disp_c_g += dc_g
+        disp_b_g += db_g
+        set_c_g += sc_g
+        set_b_g += sb_g
+        set_phys_g += dec["physical_carbon_saved_g"]
+        set_attr_g += dec["attributional_grid_shift_g"]
+        set_phys_wh += dec["physical_energy_saved_wh"]
+        rows.append({
+            "timestamp_utc": ts,
+            "chosen_model": chosen.get("model"),
+            "chosen_tag": chosen.get("tag"),
+            "baseline_model": base.get("model"),
+            "baseline_tag": base.get("tag"),
+            "dispatch_chosen_g": round(dc_g, 6),
+            "settled_chosen_g": round(sc_g, 6),
+            "settled_baseline_g": round(sb_g, 6),
+            "settled_delta": dec,
+            "live_zones": c_live + b_live,
+            "total_zones": c_tot + b_tot,
+        })
+
+    drift_g = set_c_g - disp_c_g
+    drift_pct = (drift_g / disp_c_g * 100.0) if disp_c_g > 0 else 0.0
+    phys_pct = (set_phys_g / set_b_g * 100.0) if set_b_g > 0 else 0.0
+    attr_pct = (set_attr_g / set_b_g * 100.0) if set_b_g > 0 else 0.0
+    tot_saved_g = set_b_g - set_c_g
+    return {
+        "ledger_path": str(p),
+        "n_decisions": len(entries),
+        "n_settled_live": settled_live_decisions,
+        "live_zone_share": round(tot_live_z / tot_z, 3) if tot_z else 0.0,
+        "dispatch_chosen_g": round(disp_c_g, 6),
+        "settled_chosen_g": round(set_c_g, 6),
+        "dispatch_baseline_g": round(disp_b_g, 6),
+        "settled_baseline_g": round(set_b_g, 6),
+        "forecast_drift_g": round(drift_g, 6),
+        "forecast_drift_pct": round(drift_pct, 2),
+        "settled_total_delta_g": round(tot_saved_g, 6),
+        "settled_physical_saved_wh": round(set_phys_wh, 6),
+        "settled_physical_saved_g": round(set_phys_g, 6),
+        "settled_physical_saved_pct": round(phys_pct, 2),
+        "settled_attributional_grid_g": round(set_attr_g, 6),
+        "settled_attributional_grid_pct": round(attr_pct, 2),
+        "decisions": rows,
+    }
+
+
+def format_settlement(rep: dict) -> str:
+    if rep["n_decisions"] == 0:
+        return f"No decisions found in {rep['ledger_path']}."
+    lines = [
+        f"Historical Settlement Report ({rep['n_decisions']} decisions from {rep['ledger_path']})",
+        f"  Historical grid coverage : {rep['n_settled_live']}/{rep['n_decisions']} decisions live ({rep['live_zone_share']*100:.0f}% zone lookups live)",
+        f"  Chosen total CO2e        : {rep['settled_chosen_g']:.4f} g settled vs {rep['dispatch_chosen_g']:.4f} g at dispatch (drift {rep['forecast_drift_g']:+.4f} g / {rep['forecast_drift_pct']:+.1f}%)",
+        f"  Baseline total CO2e      : {rep['settled_baseline_g']:.4f} g settled vs {rep['dispatch_baseline_g']:.4f} g at dispatch",
+        f"  Physical load savings    : {rep['settled_physical_saved_g']:+.4f} g ({rep['settled_physical_saved_pct']:+.1f}%, {rep['settled_physical_saved_wh']:+.3f} Wh) [directly verifiable energy cut]",
+        f"  Attributional grid shift : {rep['settled_attributional_grid_g']:+.4f} g ({rep['settled_attributional_grid_pct']:+.1f}%) [Scope 2 demand signal; subject to capacity backfill]",
+        f"  Combined settled delta   : {rep['settled_total_delta_g']:+.4f} g",
+    ]
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
     import argparse
-    p = argparse.ArgumentParser(description="Rank OpenRouter endpoints for a model by full task carbon or baseline policy")
-    p.add_argument("model", help="OpenRouter model id, e.g. openai/gpt-oss-120b")
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "settle":
+        sp = argparse.ArgumentParser(prog="router.py settle", description="Settle logged routing decisions against historical realised grid data")
+        sp.add_argument("ledger", help="Path to JSONL decision ledger created by --log-decision")
+        sp.add_argument("--offline", action="store_true", help="Use offline annual fallback instead of querying historical live grid APIs")
+        sp.add_argument("--json", action="store_true")
+        sa = sp.parse_args(sys.argv[2:])
+        srep = settle_decisions(sa.ledger, live_grid=not sa.offline)
+        print(json.dumps(srep, indent=2) if sa.json else format_settlement(srep))
+        raise SystemExit(0)
+
+    p = argparse.ArgumentParser(description="Rank OpenRouter endpoints for a model or quality-floored model set by full task carbon")
+    p.add_argument("model", nargs="?", default=None, help="OpenRouter model id, e.g. openai/gpt-oss-120b (omit when using --models)")
+    p.add_argument("--models", default=None, help="Comma-separated open-weight models for quality-floored multi-model routing (Lever 1)")
+    p.add_argument("--task", choices=["coding", "reasoning", "chat"], default="coding", help="Task domain for --models quality floor (default coding)")
+    p.add_argument("--min-quality", type=float, default=None, help="Minimum quality floor (0-1) for --models")
+    p.add_argument("--quality-map", default=None, help="Custom quality overrides: model=score,model2=score2")
+    p.add_argument("--baseline-model", default=None, help="Reference baseline model for physical savings delta and --log-decision")
+    p.add_argument("--log-decision", default=None, help="Append this routing decision to a settleable JSONL ledger (verify later with `router.py settle`)")
     p.add_argument("--host", default="https://openrouter.ai",
                    help="OpenRouter host (https://openrouter.ai, https://eu.openrouter.ai, https://us.openrouter.ai)")
     p.add_argument("--strategy", choices=["high", "mid", "low"], default="high",
@@ -948,8 +1532,10 @@ if __name__ == "__main__":
     p.add_argument("--current-provider", default=None,
                    help="Incumbent provider or tag holding warm prompt cache; non-matching endpoints pay cold prefill")
     p.add_argument("--regime", choices=sorted(tc.SERVING_REGIME_BATCH), default="single_node",
-                   help="Serving concurrency regime: single_node (B=64), interactive (B=8), single_stream (B=1), large_ep (B=4096)")
+                   help="Serving concurrency regime: single_node (B=64), interactive (B=8), single_stream (B=1), agentic_single_stream (B=1 + host/idle), large_ep (B=4096)")
     p.add_argument("--batch", type=int, default=None, help="Explicit serving concurrency batch size override")
+    p.add_argument("--speculative", choices=sorted(tc.SPECULATIVE_MODES), default="none",
+                   help="Opt-in speculative decoding mode (default: none; mtp/eagle)")
     p.add_argument("--max-latency-ms", type=float, default=None, help="Feasibility gate: max 30m median latency (ms)")
     p.add_argument("--min-tps", type=float, default=None, help="Feasibility gate: min 30m median throughput (tok/s)")
     p.add_argument("--min-uptime", type=float, default=None, help="Feasibility gate: min 30m uptime (%% or 0-1 fraction)")
@@ -961,6 +1547,57 @@ if __name__ == "__main__":
     p.add_argument("--compare-baselines", action="store_true", help="Output policy baseline comparison JSON (with --json)")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
+
+    if a.models:
+        import advisor as _adv
+        m_list = [m.strip() for m in a.models.split(",") if m.strip()]
+        q_res = rank_models_by_quality(
+            m_list,
+            task=a.task,
+            min_quality=a.min_quality,
+            quality_scores=_adv._parse_quality_map(a.quality_map),
+            host=a.host,
+            strategy=a.strategy,
+            pinned_only=a.pinned_only,
+            min_confidence=a.min_confidence,
+            prompt_tokens=a.in_tokens,
+            output_tokens=a.out_tokens,
+            cached_tokens=a.cached_tokens,
+            include_embodied=a.include_embodied,
+            serving_regime=a.regime,
+            batch=a.batch,
+            current_provider=a.current_provider,
+            max_latency_ms=a.max_latency_ms,
+            min_tps=a.min_tps,
+            min_uptime=a.min_uptime,
+            speculative=a.speculative,
+            baseline_model=a.baseline_model,
+        )
+        if a.log_decision and q_res["routes"]:
+            best_r = q_res["routes"][0]
+            base_r = next((r for r in q_res["routes"] if r.model == q_res.get("baseline_model")), best_r)
+            log_decision(
+                a.log_decision,
+                best_r.endpoint,
+                baseline=base_r.endpoint,
+                prompt_tokens=a.in_tokens,
+                output_tokens=a.out_tokens,
+                cached_tokens=a.cached_tokens,
+                task=a.task,
+                chosen_quality=best_r.quality_score,
+                baseline_quality=base_r.quality_score,
+            )
+        if a.json:
+            payload = {**q_res, "routes": [asdict(r) for r in q_res["routes"]]}
+            print(json.dumps(payload, indent=2))
+        else:
+            print(format_quality_table(q_res))
+        raise SystemExit(0)
+
+    if not a.model:
+        p.error("Provide a model id, pass --models m1,m2,..., or run `router.py settle <ledger.jsonl>`.")
+
+    cap_excl: list = []
     ranked = rank_model(
         a.model, host=a.host, strategy=a.strategy, pinned_only=a.pinned_only,
         min_confidence=a.min_confidence, prompt_tokens=a.in_tokens,
@@ -970,7 +1607,24 @@ if __name__ == "__main__":
         serving_regime=a.regime, batch=a.batch,
         current_provider=a.current_provider,
         max_latency_ms=a.max_latency_ms, min_tps=a.min_tps, min_uptime=a.min_uptime,
+        speculative=a.speculative, capacity_excluded=cap_excl,
     )
+    if cap_excl and not a.json:
+        for ex in cap_excl:
+            print(f"Excluded {ex['tag']}: cannot complete request ({'; '.join(ex['violations'])})", file=sys.stderr)
+    if a.log_decision and ranked:
+        # Baseline is OpenRouter carbon-blind median endpoint when single-model routing.
+        by_mid = sorted(ranked, key=lambda s: (s.carbon_g_mid is None, s.carbon_g_mid or float("inf"), s.tag))
+        base_ep = by_mid[len(by_mid) // 2]
+        log_decision(
+            a.log_decision,
+            ranked[0],
+            baseline=base_ep,
+            prompt_tokens=a.in_tokens,
+            output_tokens=a.out_tokens,
+            cached_tokens=a.cached_tokens,
+            notes=["single-model routing baseline: median active endpoint"],
+        )
     if a.json:
         if a.compare_baselines:
             print(json.dumps({"baselines": compare_policies(ranked, strategy=a.strategy),

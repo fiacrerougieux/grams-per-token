@@ -1,5 +1,7 @@
 # Combined Deep Research: Closing `token-trace`'s Three Biggest Estimator Blind Spots
 
+*Source attributions in the long-context section were reviewed and revised with AI assistance.*
+
 *Consolidated: 2026-12-04. Merges two independent primary-source research passes for `grams-per-token` (`token_carbon.py`, `router.py`, `grid.py`, `data/`, `test_calibration.py`), explicitly distinguishing **Sourced** values from **Derived / Judgement** figures and reconciling all discrepancies between the two passes.*
 
 ---
@@ -100,14 +102,14 @@ Halved for FP8 (`~3.95e-7 Wh/B_active/tok`, with an MFU uncertainty band `0.35�
 
 ### 3.2 Empirical + Analytical Long-Context Scaling (`16k`–`128k+`)
 Both independent research tracks converged on the **exact same prefill geometry** and **complementary decode evidence**:
-- **Krupp et al. (Nov 2026, [arXiv:2610.39621](https://arxiv.org/abs/2610.39621)):** Measured `10k–200k` tokens on H100/H200 (Mistral-Small-2603, 6B active, $R^2 = 0.990–0.997$): prefill per token doubles at **$L^* = \beta_1/\beta_2 \approx 34.8\text{k}$** (`4.7×` at 128k); decode per token doubles at **`~66k`** at batch 1. Also notes EcoLogits/ML.ENERGY calibration median input is **44 tokens**.
-- **vLLM, UChicago & MBZUAI — *The $1/\mathcal{W}$ Law* (2026, [arXiv:2603.17280](https://arxiv.org/abs/2603.17280)):** In batched dense serving across `2k–128k`, KV-cache HBM collapses max concurrency (`256 → 16` seqs from 4k to 64k on H100), making `tok/W` scale as $1/\mathcal{W}$ (up to **~40×** variation across `2k–128k`).
+- **Krupp et al. (Nov 2026)** measured Mistral-Small-2603 (6B active) at input lengths of `10k–200k` on H100 and H200. From the local H200 workload-equivalent coefficients in Table 2, we calculate a prefill crossover of $L^* = \beta_1/\beta_2 \approx 34.8\text{k}$ tokens. The fitted linear-plus-quadratic prefill term implies about `4.7×` energy per input token at 128k relative to its linear baseline. The fitted decode term implies a doubling at about `66k` input tokens at batch 1. [Krupp et al., arXiv:2610.39621v2](https://arxiv.org/html/2610.39621v2)
+- **Chen et al. (2026)** derive the $1/\mathcal{W}$ law analytically using published H100 power measurements and a throughput model. Their example projects a drop from 256 concurrent sequences at 4k context to 16 at 64k on H100. [The 1/W Law, arXiv:2603.17280](https://arxiv.org/abs/2603.17280)
 - **TokenPowerBench (AAAI 2026, [arXiv:2512.03024](https://arxiv.org/abs/2512.03024)):** Scaling dense Llama-3-70B from `2k → 10k` raises total `J/tok` **~3×**.
 - **InferenceX `8k/1k ÷ 1k/1k` check (same B200):** Measured `J/out-tok` jumps **1.8–2.7×** (`gpt-oss` 1.8×, `Kimi` 2.0×, `GLM-5` 2.7×), constraining batched `L_kv` empirically (below batch-1 `66k`, around `4k–15k` once prefill is subtracted).
 
 **Architecture-specific crossover $L^*$ (verified analytically for causal prefill):**
 - DeepSeek-R1/V3 (MoE + MLA): **$L^* \approx 29.6\text{k}$** (tiny FP8 KV `34 KB/tok` → **quadratic prefill dominates**)
-- Krupp et al. default / unknown dense: **$L^* \approx 35\text{k}$** (`25k–120k` band)
+- Repository default for unknown dense models, rounded from the Mistral-Small fit: **$L^* \approx 35\text{k}$** (`25k–120k` band)
 - Llama-3.1-8B (Dense GQA): **$L^* \approx 61.3\text{k}$** (`128 KB/tok` BF16 KV → **KV decode batch collapse dominates**)
 - `gpt-oss-120b` (1:1 SWA+GQA): **$L^* \approx 69.2\text{k}$** (`18 KB/tok` FP8 KV)
 - Llama-3.1/3.3-70B (Dense GQA): **$L^* \approx 107.7\text{k}$** (`320 KB/tok` BF16 KV → **KV decode batch collapse dominates**)

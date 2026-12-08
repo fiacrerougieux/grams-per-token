@@ -170,6 +170,17 @@
       "tps": 60
     },
     {
+      "name": "gemma_3_27b_decode_crosses_local_attention_window",
+      "model": "google/gemma-3-27b-it",
+      "provider_name": "DeepInfra",
+      "provider_tag": "deepinfra",
+      "hardware": "h100",
+      "uncached_in": 750,
+      "cached_in": 250,
+      "out_tokens": 500,
+      "tps": 50
+    },
+    {
       "name": "llama4_maverick_tier3_top1_routing",
       "model": "meta-llama/llama-4-maverick",
       "provider_name": "DeepInfra",

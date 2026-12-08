@@ -1,0 +1,1393 @@
+"""advisor: physical CO2e reduction advisor for OpenRouter LLM usage logs.
+
+Reads real OpenRouter generation logs (JSONL, JSON, or Activity CSV export) and
+ranks verifiable carbon savings across physical load-reduction levers, keeping
+directly verifiable physical savings separate from attributional provider/grid
+shifts:
+
+  1. Model right-sizing (physical): switch to a lower-carbon open-weight model
+     that clears a task quality floor (grounded in N=500 SWE-bench Verified
+     Pareto data or custom user evals).
+  2. Reasoning-token diet (physical): cap runaway reasoning traces (default
+     4,000-token accuracy/joule sweet spot per SIMPLE, arXiv:2611.03330).
+  3. Prompt caching & session stickiness (physical): eliminate uncached repeated
+     multi-turn prefixes and cache-busting mid-session provider switches.
+  4. Context compaction (physical): cap long attended context lengths where
+     additive KV reads (KV_BETA * K_KV * L_bar) and quadratic prefill dominate.
+  5. Agent workflow shape (physical): parallelise sequential single-stream loops
+     and trim excessive tool-loop turns via early stopping.
+  6. Batch / flex tiers (physical): shift non-interactive bulk workloads onto
+     async batch APIs (higher serving batch, lower idle overhead, ~50% cheaper).
+  7. Provider & grid routing (attributional): shown separately with explicit
+     capacity-backfill caveat (Scope 2 demand signal, not guaranteed abatement).
+
+Zero third-party dependencies (Python stdlib only).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import statistics
+import sys
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import grid
+import token_carbon as tc
+
+# Verified open-weight quality anchors (0.0-1.0 scale) by task domain.
+# Coding scores are exact N=500 SWE-bench Verified resolve rates from
+# reports/Performance vs CO2e Pareto.md (MIT-licensed mini-SWE-agent logs).
+# General/chat and reasoning scores are conservative capability tiers for
+# right-sizing guidance; users should pass --quality-map for domain evals.
+QUALITY_BENCHMARKS: dict[str, dict[str, Any]] = {
+    "minimax/minimax-m2.5": {
+        "coding": 0.758,
+        "reasoning": 0.74,
+        "chat": 0.80,
+        "swebench_g_per_solved_pjm": 13.05,
+        "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
+    },
+    "z-ai/glm-5": {
+        "coding": 0.728,
+        "reasoning": 0.73,
+        "chat": 0.80,
+        "swebench_g_per_solved_pjm": 35.58,
+        "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
+    },
+    "moonshotai/kimi-k2.5": {
+        "coding": 0.708,
+        "reasoning": 0.72,
+        "chat": 0.80,
+        "swebench_g_per_solved_pjm": 18.40,
+        "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
+    },
+    "deepseek/deepseek-r1": {
+        "coding": 0.700,
+        "reasoning": 0.74,
+        "chat": 0.78,
+        "swebench_g_per_solved_pjm": 118.58,
+        "source": "SWE-bench Verified N=500 (DeepSeek V3.2 high / R1 671B-A37B)",
+    },
+    "deepseek/deepseek-chat-v3-0324": {
+        "coding": 0.650,
+        "reasoning": 0.65,
+        "chat": 0.78,
+        "source": "Open-weight 671B/37B chat baseline",
+    },
+    "qwen/qwen3.5-397b-a17b": {
+        "coding": 0.710,
+        "reasoning": 0.72,
+        "chat": 0.80,
+        "source": "Sparse 17B-active frontier MoE",
+    },
+    "qwen/qwen3-235b-a22b": {
+        "coding": 0.660,
+        "reasoning": 0.70,
+        "chat": 0.78,
+        "source": "Sparse 22B-active MoE",
+    },
+    "openai/gpt-oss-120b": {
+        "coding": 0.640,
+        "reasoning": 0.68,
+        "chat": 0.76,
+        "source": "Ultra-sparse 5.1B-active MoE",
+    },
+    "z-ai/glm-4.5": {
+        "coding": 0.554,
+        "reasoning": 0.62,
+        "chat": 0.74,
+        "swebench_g_per_solved_pjm": 28.48,
+        "source": "SWE-bench Verified N=500 (GLM 4.6 355B/32B)",
+    },
+    "mistralai/mistral-small-3.1-24b-instruct": {
+        "coding": 0.564,
+        "reasoning": 0.56,
+        "chat": 0.72,
+        "swebench_g_per_solved_pjm": 5.84,
+        "source": "SWE-bench Verified N=500 (Devstral Small 2 24B, cached)",
+    },
+    "meta-llama/llama-3.3-70b-instruct": {
+        "coding": 0.520,
+        "reasoning": 0.55,
+        "chat": 0.74,
+        "source": "70B dense baseline",
+    },
+    "meta-llama/llama-3.1-405b-instruct": {
+        "coding": 0.540,
+        "reasoning": 0.58,
+        "chat": 0.76,
+        "source": "405B dense legacy flagship",
+    },
+    "qwen/qwen3-32b": {
+        "coding": 0.580,
+        "reasoning": 0.64,
+        "chat": 0.75,
+        "source": "32B dense reasoning/coding model",
+    },
+    "qwen/qwen-2.5-72b-instruct": {
+        "coding": 0.500,
+        "reasoning": 0.54,
+        "chat": 0.72,
+        "source": "72B dense general model",
+    },
+    "meta-llama/llama-3.1-8b-instruct": {
+        "coding": 0.300,
+        "reasoning": 0.35,
+        "chat": 0.62,
+        "source": "8B dense lightweight chat model",
+    },
+    "qwen/qwen3-8b": {
+        "coding": 0.380,
+        "reasoning": 0.48,
+        "chat": 0.66,
+        "source": "8B dense lightweight model",
+    },
+    "google/gemma-3-27b-it": {
+        "coding": 0.480,
+        "reasoning": 0.52,
+        "chat": 0.73,
+        "source": "27B dense general model",
+    },
+    "meta-llama/llama-4-maverick": {
+        "coding": 0.600,
+        "reasoning": 0.62,
+        "chat": 0.76,
+        "source": "400B/17B sparse MoE",
+    },
+}
+
+DEFAULT_MIN_QUALITY: dict[str, float] = {
+    "coding": 0.70,
+    "reasoning": 0.68,
+    "chat": 0.72,
+}
+
+# Cleanest reference grid zone for attributional provider-routing ceiling (FI annual lifecycle).
+CLEAN_REF_ZONE = "FI"
+CLEAN_REF_PUE = 1.14
+
+
+@dataclass
+class NormalizedCall:
+    idx: int
+    raw_model: str
+    model: str
+    provider: str | None
+    tokens_in: int
+    tokens_out: int
+    tokens_cached: int
+    tokens_reasoning: int
+    cost_usd: float | None = None
+    created_at: str | None = None
+    timestamp_s: float | None = None
+    session_id: str | None = None
+    quantization: str | None = None
+    hardware: str | None = None
+    latency_ms: float | None = None
+    generation_time_ms: float | None = None
+    streamed: bool = False
+    batch_eligible: bool = False
+
+
+@dataclass
+class ScoredCall:
+    call: NormalizedCall
+    energy_wh_mid: float
+    energy_wh_low: float
+    energy_wh_high: float
+    carbon_g_mid: float
+    carbon_g_low: float
+    carbon_g_high: float
+    embodied_g: float
+    intensity_mid: float
+    pue_mid: float
+    zones: list[str]
+    hardware_class: str
+    quant_bits: int
+    serving_regime: str
+    batch: int
+
+
+@dataclass
+class LeverFinding:
+    lever: str
+    title: str
+    kind: str  # "physical" or "attributional"
+    affected_calls: int
+    saved_g_mid: float
+    saved_g_low: float
+    saved_g_high: float
+    saved_pct: float
+    saved_energy_wh: float
+    saved_usd: float | None
+    summary: str
+    recommendation: str
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class AdvisorReport:
+    n_records: int
+    n_scored: int
+    n_excluded_closed: int
+    excluded_closed_models: dict[str, int]
+    task: str
+    min_quality: float
+    serving_regime: str
+    total_tokens_in: int
+    total_tokens_cached: int
+    total_tokens_out: int
+    total_tokens_reasoning: int
+    total_energy_wh: float
+    total_g_mid: float
+    total_g_low: float
+    total_g_high: float
+    total_g_lognormal_mean: float
+    total_embodied_g: float
+    total_cost_usd: float | None
+    combined_physical_saved_g: float
+    combined_physical_saved_pct: float
+    combined_physical_saved_wh: float
+    attributional_grid_saved_g: float
+    attributional_grid_saved_pct: float
+    levers: list[LeverFinding] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _to_int(val: Any, default: int = 0) -> int:
+    if val is None or val == "":
+        return default
+    try:
+        return max(0, int(round(float(val))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes", "y"}
+    return False
+
+
+def _parse_ts(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        v = float(val)
+        return v / 1000.0 if v > 1e12 else v
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def _first_present(d: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for k in keys:
+        if k in d and d[k] not in (None, ""):
+            return d[k]
+    return None
+
+
+def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
+    """Normalize an OpenRouter generation JSON/CSV dict into a NormalizedCall."""
+    raw_model = str(_first_present(rec, ("model", "model_permaslug", "model_id")) or "").strip()
+    model = tc.resolve_model_id(raw_model) if raw_model else ""
+    provider = _first_present(rec, ("provider_name", "provider", "upstream_provider"))
+    provider = str(provider).strip() if provider else None
+
+    usage = rec.get("usage") if isinstance(rec.get("usage"), dict) else {}
+    p_det = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    c_det = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+
+    t_in = _to_int(_first_present(rec, (
+        "native_tokens_prompt", "tokens_prompt", "prompt_tokens", "input_tokens",
+    )) or usage.get("prompt_tokens"))
+    t_out = _to_int(_first_present(rec, (
+        "native_tokens_completion", "tokens_completion", "completion_tokens", "output_tokens",
+    )) or usage.get("completion_tokens"))
+    t_cached = _to_int(_first_present(rec, (
+        "native_tokens_cached", "tokens_cached", "cached_tokens", "prompt_cache_hit_tokens",
+    )) or p_det.get("cached_tokens"))
+    t_cached = min(t_cached, t_in)
+    t_reas = _to_int(_first_present(rec, (
+        "native_tokens_reasoning", "tokens_reasoning", "reasoning_tokens",
+    )) or c_det.get("reasoning_tokens"))
+    t_reas = min(t_reas, t_out)
+
+    cost_raw = _first_present(rec, ("total_cost", "cost_total", "cost_usd", "usage_usd"))
+    if cost_raw is None and not isinstance(rec.get("usage"), dict):
+        cost_raw = rec.get("usage")
+    cost_usd = _to_float(cost_raw)
+
+    created = _first_present(rec, ("created_at", "timestamp", "time", "date"))
+    created_s = str(created).strip() if created is not None else None
+    ts_s = _parse_ts(created)
+
+    sess = _first_present(rec, ("session_id", "conversation_id", "trace_id", "thread_id"))
+    quant = _first_present(rec, ("quantization", "precision"))
+    hw = _first_present(rec, ("hardware", "gpu"))
+
+    return NormalizedCall(
+        idx=idx,
+        raw_model=raw_model,
+        model=model,
+        provider=provider,
+        tokens_in=t_in,
+        tokens_out=t_out,
+        tokens_cached=t_cached,
+        tokens_reasoning=t_reas,
+        cost_usd=cost_usd,
+        created_at=created_s,
+        timestamp_s=ts_s,
+        session_id=str(sess).strip() if sess else None,
+        quantization=str(quant).strip() if quant else None,
+        hardware=str(hw).strip() if hw else None,
+        latency_ms=_to_float(_first_present(rec, ("latency", "latency_ms"))),
+        generation_time_ms=_to_float(_first_present(rec, ("generation_time", "generation_time_ms"))),
+        streamed=_to_bool(_first_present(rec, ("streamed", "is_streamed"))),
+        batch_eligible=_to_bool(_first_present(rec, ("batch_eligible", "async", "non_interactive"))),
+    )
+
+
+def parse_logs_text(text: str, fmt: str = "auto") -> list[dict[str, Any]]:
+    """Parse OpenRouter JSON, JSONL, or CSV text into a list of raw record dicts."""
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if fmt == "auto":
+        if stripped.startswith("[") or stripped.startswith("{"):
+            # Try full JSON first, then fall back to JSONL.
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return [r for r in parsed if isinstance(r, dict)]
+                if isinstance(parsed, dict):
+                    for key in ("data", "generations", "records", "items"):
+                        if isinstance(parsed.get(key), list):
+                            return [r for r in parsed[key] if isinstance(r, dict)]
+                    return [parsed]
+            except json.JSONDecodeError:
+                fmt = "jsonl"
+        else:
+            fmt = "csv"
+
+    if fmt == "json":
+        parsed = json.loads(stripped)
+        if isinstance(parsed, list):
+            return [r for r in parsed if isinstance(r, dict)]
+        if isinstance(parsed, dict):
+            for key in ("data", "generations", "records", "items"):
+                if isinstance(parsed.get(key), list):
+                    return [r for r in parsed[key] if isinstance(r, dict)]
+            return [parsed]
+        return []
+
+    if fmt == "jsonl":
+        out: list[dict[str, Any]] = []
+        for line in stripped.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                out.append(obj)
+        return out
+
+    if fmt == "csv":
+        reader = csv.DictReader(stripped.splitlines())
+        return [dict(row) for row in reader if any(v and str(v).strip() for v in row.values())]
+
+    raise ValueError(f"Unsupported format {fmt!r}; expected auto, json, jsonl, or csv")
+
+
+def load_records(path: str | Path, fmt: str = "auto") -> list[dict[str, Any]]:
+    p = Path(path)
+    if fmt == "auto":
+        ext = p.suffix.lower()
+        if ext == ".csv":
+            fmt = "csv"
+        elif ext == ".jsonl":
+            fmt = "jsonl"
+        elif ext == ".json":
+            fmt = "json"
+    return parse_logs_text(p.read_text(encoding="utf-8"), fmt=fmt)
+
+
+def _offline_grid_intensity(zone: str) -> dict[str, Any]:
+    """Fast offline annual lifecycle intensity lookup (never touches network)."""
+    try:
+        resolved = grid.resolve_zone(zone)
+    except KeyError:
+        return {"zone": zone, "carbonIntensity": None, "basis": None, "source": "unresolved"}
+    ann = tc.ANNUAL_INTENSITY.get(resolved)
+    if ann:
+        return {
+            "zone": resolved,
+            "carbonIntensity": float(ann["intensity"]),
+            "basis": ann["basis"],
+            "source": f"fallback-{ann['source']}-{ann['year']}",
+        }
+    return {"zone": resolved, "carbonIntensity": None, "basis": None, "source": "fallback-missing"}
+
+
+def _resolve_provider_grid(provider: str | None, at_iso: str | None, *,
+                           live_grid: bool = False) -> tuple[float, float, float, tuple[float, float, float], list[str]]:
+    """Return (intensity_low, intensity_mid, intensity_high, pue_band, resolved_zones)."""
+    hit = tc.provider_zones(provider)
+    zones = hit[0] if hit else tc.DEFAULT_CANDIDATES
+    pue_band, _ = tc.provider_pue_band(provider, zones=zones)
+    btm_spec = tc.provider_btm_spec(provider)
+
+    grid_vals: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for z in zones:
+        g = tc.grid_intensity(z, at_iso) if live_grid else _offline_grid_intensity(z)
+        zk = g.get("zone") or z
+        if zk in seen or g.get("carbonIntensity") is None:
+            continue
+        seen.add(zk)
+        grid_vals.append(g)
+
+    if not grid_vals:
+        grid_vals = [_offline_grid_intensity(z) for z in tc.DEFAULT_CANDIDATES]
+        grid_vals = [g for g in grid_vals if g.get("carbonIntensity") is not None]
+
+    lows: list[float] = []
+    mids: list[float] = []
+    highs: list[float] = []
+    for g in grid_vals:
+        lo, mid, hi = tc.blend_zone_intensity(g, btm_spec)
+        lows.append(lo)
+        mids.append(mid)
+        highs.append(hi)
+    return (
+        min(lows),
+        statistics.median(mids),
+        max(highs),
+        pue_band,
+        [g["zone"] for g in grid_vals],
+    )
+
+
+def _score_call_variant(
+    call: NormalizedCall,
+    *,
+    model: str | None = None,
+    provider: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
+    tokens_cached: int | None = None,
+    serving_regime: str = "single_node",
+    batch: int | None = None,
+    idle_scale: float = 1.0,
+    live_grid: bool = False,
+    include_embodied: bool = False,
+    grid_cache: dict[tuple[str | None, str | None], tuple[float, float, float, tuple[float, float, float], list[str]]] | None = None,
+    override_grid: tuple[float, float, float, tuple[float, float, float], list[str]] | None = None,
+) -> ScoredCall:
+    """Compute carbon footprint for a call or counterfactual variant using token_carbon physics."""
+    mdl = model or call.model
+    prov = call.provider if provider is None else provider
+    total_b, active_b = tc.MODELS[mdl]
+    t_in = call.tokens_in if tokens_in is None else max(0, tokens_in)
+    t_out = call.tokens_out if tokens_out is None else max(0, tokens_out)
+    t_cached = call.tokens_cached if tokens_cached is None else max(0, min(tokens_cached, t_in))
+    t_uncached = max(0, t_in - t_cached)
+
+    nat_q = tc.MODEL_NATIVE_QUANT.get(mdl)
+    if call.quantization and call.quantization.lower() in tc.QUANT_TO_BITS:
+        q_str, q_src = call.quantization.lower(), "openrouter"
+    elif nat_q:
+        q_str, q_src = nat_q, "model_native"
+    else:
+        q_str, q_src = None, "default_16bit"
+    q_bits = tc.QUANT_TO_BITS.get(q_str or "", tc.QUANT_BITS)
+    widen_quant = q_src == "model_native" and q_bits < tc.QUANT_BITS
+
+    l_star, _ = tc.model_context_profile(mdl, total_b, active_b)
+    pred_s = tc._pred_duration_s(active_b, t_out, t_uncached, t_cached, q_bits, l_star)
+    gen_s = pred_s
+    if model is None and tokens_out is None and tokens_in is None:
+        lat_ms = call.latency_ms or 0.0
+        gen_ms = call.generation_time_ms or 0.0
+        obs_s = (lat_ms + gen_ms) / 1000.0 if (call.streamed and lat_ms and gen_ms) else max(gen_ms, lat_ms) / 1000.0
+        if obs_s > 0:
+            gen_s = min(obs_s, pred_s) if pred_s > 0 else obs_s
+
+    est = tc.estimate_it_energy(
+        mdl, prov, total_b, active_b, t_out, t_uncached, t_cached, gen_s,
+        q_bits, q_src, widen_quant, hardware=call.hardware,
+        serving_regime=serving_regime, batch=batch,
+    )
+
+    if override_grid is not None:
+        i_lo, i_mid, i_hi, pue_band, zones = override_grid
+    else:
+        cache_key = (prov, call.created_at if live_grid else None)
+        if grid_cache is not None and cache_key in grid_cache:
+            i_lo, i_mid, i_hi, pue_band, zones = grid_cache[cache_key]
+        else:
+            res = _resolve_provider_grid(prov, call.created_at, live_grid=live_grid)
+            if grid_cache is not None:
+                grid_cache[cache_key] = res
+            i_lo, i_mid, i_hi, pue_band, zones = res
+
+    pue_lo, pue_mid, pue_hi = pue_band
+    it_low = est["it_wh_low"] * idle_scale
+    it_mid = est["it_wh_mid"] * idle_scale
+    it_hi = est["it_wh_high"] * idle_scale
+
+    e_mid = pue_mid * it_mid
+    e_lo, e_hi = tc._combine_log_rss(e_mid, [
+        (it_low, it_mid, it_hi),
+        (pue_lo, pue_mid, pue_hi),
+    ])
+
+    g_mid = i_mid * e_mid / 1000.0
+    g_lo, g_hi = tc._combine_log_rss(g_mid, [
+        (e_lo, e_mid, e_hi),
+        (i_lo, i_mid, i_hi),
+    ])
+    emb_mid = est["embodied_g_mid"]
+    if include_embodied:
+        g_mid += emb_mid
+        g_lo += est["embodied_g_low"]
+        g_hi += est["embodied_g_high"]
+
+    return ScoredCall(
+        call=call,
+        energy_wh_mid=e_mid,
+        energy_wh_low=e_lo,
+        energy_wh_high=e_hi,
+        carbon_g_mid=g_mid,
+        carbon_g_low=g_lo,
+        carbon_g_high=g_hi,
+        embodied_g=emb_mid,
+        intensity_mid=i_mid,
+        pue_mid=pue_mid,
+        zones=zones,
+        hardware_class=est["hardware_class"],
+        quant_bits=q_bits,
+        serving_regime=est["serving_regime"],
+        batch=est["batch"],
+    )
+
+
+def _group_sessions(scored: list[ScoredCall], max_gap_s: float = 600.0) -> list[list[ScoredCall]]:
+    """Group calls into multi-turn sessions by explicit session_id or timestamp proximity."""
+    by_explicit: dict[str, list[ScoredCall]] = defaultdict(list)
+    untagged: list[ScoredCall] = []
+    for sc in scored:
+        if sc.call.session_id:
+            by_explicit[sc.call.session_id].append(sc)
+        else:
+            untagged.append(sc)
+
+    sessions: list[list[ScoredCall]] = []
+    for grp in by_explicit.values():
+        grp.sort(key=lambda s: (s.call.timestamp_s if s.call.timestamp_s is not None else float(s.call.idx), s.call.idx))
+        sessions.append(grp)
+
+    if untagged:
+        untagged.sort(key=lambda s: (s.call.timestamp_s if s.call.timestamp_s is not None else float(s.call.idx), s.call.idx))
+        cur: list[ScoredCall] = [untagged[0]]
+        for sc in untagged[1:]:
+            prev = cur[-1]
+            same_model = sc.call.model == prev.call.model
+            within_gap = (
+                sc.call.timestamp_s is not None
+                and prev.call.timestamp_s is not None
+                and 0.0 <= (sc.call.timestamp_s - prev.call.timestamp_s) <= max_gap_s
+            )
+            growing_prefix = sc.call.tokens_in >= prev.call.tokens_in and prev.call.tokens_in >= 500
+            if same_model and (within_gap or (sc.call.timestamp_s is None and growing_prefix)):
+                cur.append(sc)
+            else:
+                sessions.append(cur)
+                cur = [sc]
+        sessions.append(cur)
+    return sessions
+
+
+def _lognormal_mean_from_band(lo: float, mid: float, hi: float) -> float:
+    """Convert 90% lognormal band (lo, mid, hi) to expected mean = median * exp(sigma^2 / 2)."""
+    if mid <= 0:
+        return 0.0
+    if lo > 0 and hi > lo:
+        sigma = math.log(hi / lo) / (2.0 * 1.645)
+        return mid * math.exp(0.5 * sigma * sigma)
+    return mid
+
+
+def _choose_right_sized_model(
+    current_model: str,
+    task: str,
+    min_quality: float,
+    quality_map: dict[str, float],
+    sample_call: NormalizedCall,
+    serving_regime: str,
+    grid_tuple: tuple[float, float, float, tuple[float, float, float], list[str]],
+    include_embodied: bool,
+) -> tuple[str | None, float]:
+    """Find the lowest-carbon open-weight model clearing min_quality on the same workload."""
+    candidates: list[tuple[float, str, float]] = []
+    cur_sc = _score_call_variant(
+        sample_call,
+        model=current_model,
+        serving_regime=serving_regime,
+        override_grid=grid_tuple,
+        include_embodied=include_embodied,
+    )
+    cur_g = cur_sc.carbon_g_mid
+    for mdl, q in quality_map.items():
+        if mdl not in tc.MODELS or q < min_quality:
+            continue
+        alt_sc = _score_call_variant(
+            sample_call,
+            model=mdl,
+            serving_regime=serving_regime,
+            override_grid=grid_tuple,
+            include_embodied=include_embodied,
+        )
+        # Rank by gCO2e per quality-adjusted task (g / q) so high-resolve sparse models win cleanly.
+        candidates.append((alt_sc.carbon_g_mid / max(q, 0.05), mdl, alt_sc.carbon_g_mid))
+
+    if not candidates:
+        return None, 0.0
+    candidates.sort(key=lambda x: x[0])
+    _, best_mdl, best_g = candidates[0]
+    if best_mdl == current_model or best_g >= cur_g * 0.92:
+        return None, 0.0
+    return best_mdl, cur_g - best_g
+
+
+def analyze_logs(
+    records: list[dict[str, Any]],
+    *,
+    task: str = "coding",
+    min_quality: float | None = None,
+    reasoning_cap: int = 4000,
+    context_cap: int = 16000,
+    serving_regime: str = "single_node",
+    live_grid: bool = False,
+    include_embodied: bool = False,
+    quality_scores: dict[str, float] | None = None,
+) -> AdvisorReport:
+    """Analyze OpenRouter logs and rank verifiable physical CO2e reduction levers."""
+    if task not in DEFAULT_MIN_QUALITY:
+        raise ValueError(f"Unknown task {task!r}; expected one of {sorted(DEFAULT_MIN_QUALITY)}")
+    q_floor = DEFAULT_MIN_QUALITY[task] if min_quality is None else float(min_quality)
+
+    q_map: dict[str, float] = {
+        m: float(spec[task]) for m, spec in QUALITY_BENCHMARKS.items() if task in spec
+    }
+    if quality_scores:
+        for m, q in quality_scores.items():
+            q_map[tc.resolve_model_id(m)] = float(q)
+
+    norm_calls = [normalize_record(r, idx=i) for i, r in enumerate(records)]
+    grid_cache: dict[tuple[str | None, str | None], tuple[float, float, float, tuple[float, float, float], list[str]]] = {}
+
+    scored: list[ScoredCall] = []
+    excluded_closed: dict[str, int] = defaultdict(int)
+    for c in norm_calls:
+        if not c.model or c.model not in tc.MODELS:
+            key = c.raw_model or "<missing_model>"
+            excluded_closed[key] += 1
+            continue
+        scored.append(_score_call_variant(
+            c,
+            serving_regime=serving_regime,
+            live_grid=live_grid,
+            include_embodied=include_embodied,
+            grid_cache=grid_cache,
+        ))
+
+    if not scored:
+        return AdvisorReport(
+            n_records=len(records),
+            n_scored=0,
+            n_excluded_closed=sum(excluded_closed.values()),
+            excluded_closed_models=dict(excluded_closed),
+            task=task,
+            min_quality=q_floor,
+            serving_regime=serving_regime,
+            total_tokens_in=0,
+            total_tokens_cached=0,
+            total_tokens_out=0,
+            total_tokens_reasoning=0,
+            total_energy_wh=0.0,
+            total_g_mid=0.0,
+            total_g_low=0.0,
+            total_g_high=0.0,
+            total_g_lognormal_mean=0.0,
+            total_embodied_g=0.0,
+            total_cost_usd=None,
+            combined_physical_saved_g=0.0,
+            combined_physical_saved_pct=0.0,
+            combined_physical_saved_wh=0.0,
+            attributional_grid_saved_g=0.0,
+            attributional_grid_saved_pct=0.0,
+            levers=[],
+            notes=["No open-weight models from the catalog were found in the supplied logs."],
+        )
+
+    tot_in = sum(s.call.tokens_in for s in scored)
+    tot_cached = sum(s.call.tokens_cached for s in scored)
+    tot_out = sum(s.call.tokens_out for s in scored)
+    tot_reas = sum(s.call.tokens_reasoning for s in scored)
+    tot_wh = sum(s.energy_wh_mid for s in scored)
+    tot_g_mid = sum(s.carbon_g_mid for s in scored)
+    tot_g_lo = sum(s.carbon_g_low for s in scored)
+    tot_g_hi = sum(s.carbon_g_high for s in scored)
+    tot_g_mean = sum(_lognormal_mean_from_band(s.carbon_g_low, s.carbon_g_mid, s.carbon_g_high) for s in scored)
+    tot_emb = sum(s.embodied_g for s in scored)
+    costs = [s.call.cost_usd for s in scored if s.call.cost_usd is not None]
+    tot_cost = sum(costs) if costs else None
+
+    sessions = _group_sessions(scored)
+
+    # Track per-call counterfactual targets for the stacking-safe combined physical waterfall.
+    call_right_model: dict[int, str] = {}
+    call_target_out: dict[int, int] = {}
+    call_target_cached: dict[int, int] = {}
+    call_target_in: dict[int, int] = {}
+    call_batch_async: set[int] = set()
+
+    # ------------------------------------------------------------------
+    # Lever 1: Model right-sizing (physical)
+    # ------------------------------------------------------------------
+    rs_g_mid = rs_g_lo = rs_g_hi = rs_wh = 0.0
+    rs_affected = 0
+    rs_swaps: dict[str, int] = defaultdict(int)
+    model_choice_cache: dict[tuple[str, str | None], str | None] = {}
+    for sc in scored:
+        c = sc.call
+        g_tuple = (sc.intensity_mid, sc.intensity_mid, sc.intensity_mid, (sc.pue_mid, sc.pue_mid, sc.pue_mid), sc.zones)
+        ckey = (c.model, c.provider)
+        if ckey not in model_choice_cache:
+            # Use representative token profile of this model in the log for consistent swap choice.
+            best_m, _ = _choose_right_sized_model(
+                c.model, task, q_floor, q_map, c, serving_regime, g_tuple, include_embodied,
+            )
+            model_choice_cache[ckey] = best_m
+        target_m = model_choice_cache[ckey]
+        if target_m:
+            alt = _score_call_variant(
+                c,
+                model=target_m,
+                serving_regime=serving_regime,
+                override_grid=grid_cache.get((c.provider, c.created_at if live_grid else None)),
+                live_grid=live_grid,
+                include_embodied=include_embodied,
+                grid_cache=grid_cache,
+            )
+            dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
+            if dg > 0:
+                rs_affected += 1
+                rs_g_mid += dg
+                rs_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
+                rs_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
+                rs_wh += max(0.0, sc.energy_wh_mid - alt.energy_wh_mid)
+                rs_swaps[f"{c.model} -> {target_m}"] += 1
+                call_right_model[c.idx] = target_m
+
+    # ------------------------------------------------------------------
+    # Lever 2a: Reasoning-token diet (physical)
+    # ------------------------------------------------------------------
+    reas_g_mid = reas_g_lo = reas_g_hi = reas_wh = 0.0
+    reas_affected = 0
+    reas_trimmed_tokens = 0
+    for sc in scored:
+        c = sc.call
+        if c.tokens_reasoning <= 0:
+            continue
+        answer_tok = max(1, c.tokens_out - c.tokens_reasoning)
+        # Cap reasoning at reasoning_cap, or 3x answer tokens on short prompts (<2k in) when reasoning > 1.5k.
+        eff_cap = reasoning_cap
+        if c.tokens_in < 2000 and c.tokens_reasoning > max(1500, 3 * answer_tok):
+            eff_cap = min(eff_cap, max(1000, 2 * answer_tok))
+        if c.tokens_reasoning > eff_cap:
+            trim = c.tokens_reasoning - eff_cap
+            new_out = max(answer_tok, c.tokens_out - trim)
+            alt = _score_call_variant(
+                c,
+                tokens_out=new_out,
+                serving_regime=serving_regime,
+                live_grid=live_grid,
+                include_embodied=include_embodied,
+                grid_cache=grid_cache,
+            )
+            dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
+            if dg > 0:
+                reas_affected += 1
+                reas_trimmed_tokens += trim
+                reas_g_mid += dg
+                reas_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
+                reas_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
+                reas_wh += max(0.0, sc.energy_wh_mid - alt.energy_wh_mid)
+                call_target_out[c.idx] = new_out
+
+    # ------------------------------------------------------------------
+    # Lever 2b: Prompt caching & session stickiness (physical)
+    # ------------------------------------------------------------------
+    cache_g_mid = cache_g_lo = cache_g_hi = cache_wh = 0.0
+    cache_affected = 0
+    cache_misses_tokens = 0
+    provider_switch_misses = 0
+    provider_switch_g = 0.0
+    for sess in sessions:
+        if len(sess) < 2:
+            continue
+        for i in range(1, len(sess)):
+            prev = sess[i - 1]
+            cur = sess[i]
+            shared_prefix = min(prev.call.tokens_in, cur.call.tokens_in)
+            if shared_prefix < 1000:
+                continue
+            target_cached = int(round(0.90 * shared_prefix))
+            if cur.call.tokens_cached < int(round(0.80 * shared_prefix)):
+                alt = _score_call_variant(
+                    cur.call,
+                    tokens_cached=target_cached,
+                    serving_regime=serving_regime,
+                    live_grid=live_grid,
+                    include_embodied=include_embodied,
+                    grid_cache=grid_cache,
+                )
+                dg = max(0.0, cur.carbon_g_mid - alt.carbon_g_mid)
+                if dg > 0:
+                    cache_affected += 1
+                    cache_misses_tokens += max(0, target_cached - cur.call.tokens_cached)
+                    cache_g_mid += dg
+                    cache_g_lo += max(0.0, cur.carbon_g_low - alt.carbon_g_low)
+                    cache_g_hi += max(0.0, cur.carbon_g_high - alt.carbon_g_high)
+                    cache_wh += max(0.0, cur.energy_wh_mid - alt.energy_wh_mid)
+                    call_target_cached[cur.call.idx] = target_cached
+                    if (
+                        prev.call.provider
+                        and cur.call.provider
+                        and prev.call.provider != cur.call.provider
+                    ):
+                        provider_switch_misses += 1
+                        provider_switch_g += dg
+
+    # ------------------------------------------------------------------
+    # Lever 2c: Context compaction (physical, additive KV + quadratic prefill)
+    # ------------------------------------------------------------------
+    ctx_g_mid = ctx_g_lo = ctx_g_hi = ctx_wh = 0.0
+    ctx_affected = 0
+    ctx_trimmed_tokens = 0
+    for sc in scored:
+        c = sc.call
+        if c.tokens_in <= context_cap:
+            continue
+        # Keep the same cache fraction on the compacted prompt.
+        cache_frac = (c.tokens_cached / c.tokens_in) if c.tokens_in > 0 else 0.0
+        new_in = context_cap
+        new_cached = int(round(new_in * cache_frac))
+        alt = _score_call_variant(
+            c,
+            tokens_in=new_in,
+            tokens_cached=new_cached,
+            serving_regime=serving_regime,
+            live_grid=live_grid,
+            include_embodied=include_embodied,
+            grid_cache=grid_cache,
+        )
+        dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
+        if dg > 0:
+            ctx_affected += 1
+            ctx_trimmed_tokens += (c.tokens_in - new_in)
+            ctx_g_mid += dg
+            ctx_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
+            ctx_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
+            ctx_wh += max(0.0, sc.energy_wh_mid - alt.energy_wh_mid)
+            call_target_in[c.idx] = new_in
+
+    # ------------------------------------------------------------------
+    # Lever 3: Agent workflow shape (sequential loops & turn bloat)
+    # ------------------------------------------------------------------
+    ag_g_mid = ag_g_lo = ag_g_hi = ag_wh = 0.0
+    ag_affected = 0
+    ag_sessions = 0
+    ag_mode_note = ""
+    for sess in sessions:
+        is_agent_loop = (
+            len(sess) >= 5
+            and sess[-1].call.tokens_in >= sess[0].call.tokens_in * 1.5
+        )
+        if not is_agent_loop and serving_regime != "agentic_single_stream":
+            continue
+        ag_sessions += 1
+        if serving_regime == "agentic_single_stream":
+            # Quantify moving sequential single-stream agent turns to batched/parallel serving.
+            ag_mode_note = "single-stream -> batched parallel execution"
+            for sc in sess:
+                alt = _score_call_variant(
+                    sc.call,
+                    serving_regime="single_node",
+                    live_grid=live_grid,
+                    include_embodied=include_embodied,
+                    grid_cache=grid_cache,
+                )
+                dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
+                if dg > 0:
+                    ag_affected += 1
+                    ag_g_mid += dg
+                    ag_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
+                    ag_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
+                    ag_wh += max(0.0, sc.energy_wh_mid - alt.energy_wh_mid)
+        elif len(sess) > 10:
+            # Conservative 25% late-turn trim / early stopping on long tool loops (the tail turns are longest!).
+            ag_mode_note = "25% early-stop trim on long tool-loop tails"
+            n_trim = max(1, int(round(0.25 * len(sess))))
+            tail = sess[-n_trim:]
+            for sc in tail:
+                ag_affected += 1
+                ag_g_mid += sc.carbon_g_mid
+                ag_g_lo += sc.carbon_g_low
+                ag_g_hi += sc.carbon_g_high
+                ag_wh += sc.energy_wh_mid
+
+    # ------------------------------------------------------------------
+    # Lever 4: Async batch / flex tiers (physical: larger batch + zero idle)
+    # ------------------------------------------------------------------
+    batch_g_mid = batch_g_lo = batch_g_hi = batch_wh = 0.0
+    batch_affected = 0
+    batch_cost_saved = 0.0
+    has_batch_cost = False
+    # Identify independent bulk bursts (>=8 non-streamed calls within 300s NOT inside a single sequential session)
+    # or calls explicitly tagged batch_eligible=True. Sequential multi-turn sessions depend on prior turns.
+    seq_session_idxs: set[int] = set()
+    for sess in sessions:
+        if len(sess) >= 2:
+            for sc in sess:
+                seq_session_idxs.add(sc.call.idx)
+
+    burst_idxs: set[int] = set()
+    ts_calls = [s for s in scored if s.call.timestamp_s is not None and s.call.idx not in seq_session_idxs]
+    ts_calls.sort(key=lambda s: s.call.timestamp_s or 0.0)
+    left = 0
+    for right in range(len(ts_calls)):
+        while ts_calls[right].call.timestamp_s - ts_calls[left].call.timestamp_s > 300.0:
+            left += 1
+        if (right - left + 1) >= 8:
+            for k in range(left, right + 1):
+                burst_idxs.add(ts_calls[k].call.idx)
+
+    for sc in scored:
+        c = sc.call
+        eligible = c.batch_eligible or (not c.streamed and c.idx in burst_idxs)
+        if not eligible:
+            continue
+        # Async batch APIs saturate larger batches (B=256) and eliminate interactive idle headroom (1/1.11).
+        target_b = max(256, sc.batch * 2)
+        alt = _score_call_variant(
+            c,
+            serving_regime="single_node",
+            batch=target_b,
+            idle_scale=1.0 / tc.IDLE_OVERHEAD_MID,
+            live_grid=live_grid,
+            include_embodied=include_embodied,
+            grid_cache=grid_cache,
+        )
+        dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
+        if dg > 0:
+            batch_affected += 1
+            batch_g_mid += dg
+            batch_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
+            batch_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
+            batch_wh += max(0.0, sc.energy_wh_mid - alt.energy_wh_mid)
+            call_batch_async.add(c.idx)
+            if c.cost_usd is not None:
+                has_batch_cost = True
+                batch_cost_saved += 0.50 * c.cost_usd
+
+    # ------------------------------------------------------------------
+    # Lever 5: Provider & grid routing (attributional — shown separately)
+    # ------------------------------------------------------------------
+    clean_ann = _offline_grid_intensity(CLEAN_REF_ZONE)
+    clean_i = float(clean_ann["carbonIntensity"] or 57.5)
+    clean_grid_tuple = (clean_i, clean_i, clean_i, (CLEAN_REF_PUE, CLEAN_REF_PUE, CLEAN_REF_PUE), [CLEAN_REF_ZONE])
+    attr_g_mid = attr_g_lo = attr_g_hi = 0.0
+    attr_affected = 0
+    for sc in scored:
+        alt = _score_call_variant(
+            sc.call,
+            serving_regime=serving_regime,
+            override_grid=clean_grid_tuple,
+            include_embodied=include_embodied,
+        )
+        dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
+        if dg > 0:
+            attr_affected += 1
+            attr_g_mid += dg
+            attr_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
+            attr_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
+
+    # ------------------------------------------------------------------
+    # Stacking-safe combined physical waterfall (no double-counting)
+    # ------------------------------------------------------------------
+    comb_g_after = 0.0
+    comb_wh_after = 0.0
+    for sc in scored:
+        c = sc.call
+        new_m = call_right_model.get(c.idx, c.model)
+        new_in = call_target_in.get(c.idx, c.tokens_in)
+        new_out = call_target_out.get(c.idx, c.tokens_out)
+        new_cached = call_target_cached.get(c.idx, c.tokens_cached)
+        if new_in < c.tokens_in and c.tokens_in > 0:
+            # Preserve upgraded cache ratio on compacted context.
+            frac = max(c.tokens_cached, new_cached) / c.tokens_in
+            new_cached = min(new_in, int(round(new_in * frac)))
+        else:
+            new_cached = min(new_in, new_cached)
+        is_async = c.idx in call_batch_async
+        new_reg = "single_node" if (serving_regime == "agentic_single_stream" or is_async) else serving_regime
+        new_b = max(256, sc.batch * 2) if is_async else None
+        idle_s = (1.0 / tc.IDLE_OVERHEAD_MID) if is_async else 1.0
+        alt = _score_call_variant(
+            c,
+            model=new_m,
+            tokens_in=new_in,
+            tokens_out=new_out,
+            tokens_cached=new_cached,
+            serving_regime=new_reg,
+            batch=new_b,
+            idle_scale=idle_s,
+            live_grid=live_grid,
+            include_embodied=include_embodied,
+            grid_cache=grid_cache,
+        )
+        comb_g_after += min(sc.carbon_g_mid, alt.carbon_g_mid)
+        comb_wh_after += min(sc.energy_wh_mid, alt.energy_wh_mid)
+
+    comb_saved_g = max(0.0, tot_g_mid - comb_g_after)
+    comb_saved_wh = max(0.0, tot_wh - comb_wh_after)
+    comb_saved_pct = (comb_saved_g / tot_g_mid * 100.0) if tot_g_mid > 0 else 0.0
+
+    def _pct(v: float) -> float:
+        return round((v / tot_g_mid * 100.0), 1) if tot_g_mid > 0 else 0.0
+
+    levers: list[LeverFinding] = []
+    if rs_g_mid > 0:
+        top_swap = max(rs_swaps.items(), key=lambda x: x[1])[0]
+        levers.append(LeverFinding(
+            lever="model_right_sizing",
+            title="Model right-sizing (quality-floored)",
+            kind="physical",
+            affected_calls=rs_affected,
+            saved_g_mid=rs_g_mid,
+            saved_g_low=rs_g_lo,
+            saved_g_high=rs_g_hi,
+            saved_pct=_pct(rs_g_mid),
+            saved_energy_wh=rs_wh,
+            saved_usd=None,
+            summary=f"{rs_affected}/{len(scored)} calls could move to a lower-carbon model clearing {task} quality >= {q_floor:.2f} (top swap: {top_swap}).",
+            recommendation=f"Route {task} traffic via `router.py --models ... --task {task} --min-quality {q_floor:.2f}` to optimise gCO2e per resolved task.",
+            details={"swaps": dict(rs_swaps), "task": task, "min_quality": q_floor},
+        ))
+    if reas_g_mid > 0:
+        levers.append(LeverFinding(
+            lever="reasoning_budget",
+            title="Reasoning-token budget cap",
+            kind="physical",
+            affected_calls=reas_affected,
+            saved_g_mid=reas_g_mid,
+            saved_g_low=reas_g_lo,
+            saved_g_high=reas_g_hi,
+            saved_pct=_pct(reas_g_mid),
+            saved_energy_wh=reas_wh,
+            saved_usd=None,
+            summary=f"{reas_affected} calls spent {reas_trimmed_tokens:,} reasoning tokens above the {reasoning_cap:,}-token accuracy/J cap.",
+            recommendation=f"Set reasoning effort / `reasoning.max_tokens={reasoning_cap}` (SIMPLE accuracy/J peak ~3.5-4k) and disable reasoning on short non-reasoning turns.",
+            details={"trimmed_tokens": reas_trimmed_tokens, "reasoning_cap": reasoning_cap},
+        ))
+    if cache_g_mid > 0:
+        sw_note = (f" ({provider_switch_misses} caused by mid-session provider switches costing {provider_switch_g:.3f} g)"
+                   if provider_switch_misses else "")
+        levers.append(LeverFinding(
+            lever="prompt_caching",
+            title="Prompt caching & session stickiness",
+            kind="physical",
+            affected_calls=cache_affected,
+            saved_g_mid=cache_g_mid,
+            saved_g_low=cache_g_lo,
+            saved_g_high=cache_g_hi,
+            saved_pct=_pct(cache_g_mid),
+            saved_energy_wh=cache_wh,
+            saved_usd=None,
+            summary=f"{cache_affected} multi-turn calls missed {cache_misses_tokens:,} cacheable prefix tokens{sw_note}.",
+            recommendation="Enable explicit prompt caching and pin sessions with `--current-provider` + `allow_fallbacks: false` so follow-up turns stay warm.",
+            details={
+                "missed_tokens": cache_misses_tokens,
+                "provider_switch_misses": provider_switch_misses,
+                "provider_switch_g": round(provider_switch_g, 6),
+            },
+        ))
+    if ctx_g_mid > 0:
+        levers.append(LeverFinding(
+            lever="context_compaction",
+            title="Context compaction (KV-cache growth)",
+            kind="physical",
+            affected_calls=ctx_affected,
+            saved_g_mid=ctx_g_mid,
+            saved_g_low=ctx_g_lo,
+            saved_g_high=ctx_g_hi,
+            saved_pct=_pct(ctx_g_mid),
+            saved_energy_wh=ctx_wh,
+            saved_usd=None,
+            summary=f"{ctx_affected} calls exceeded {context_cap:,} input tokens ({ctx_trimmed_tokens:,} excess context tokens driving additive KV reads).",
+            recommendation=f"Compact older turns / tool outputs above {context_cap:,} tokens; KV-read energy scales linearly with attended history even when cached.",
+            details={"trimmed_tokens": ctx_trimmed_tokens, "context_cap": context_cap},
+        ))
+    if ag_g_mid > 0:
+        levers.append(LeverFinding(
+            lever="agent_workflow",
+            title="Agent workflow shape",
+            kind="physical",
+            affected_calls=ag_affected,
+            saved_g_mid=ag_g_mid,
+            saved_g_low=ag_g_lo,
+            saved_g_high=ag_g_hi,
+            saved_pct=_pct(ag_g_mid),
+            saved_energy_wh=ag_wh,
+            saved_usd=None,
+            summary=f"{ag_sessions} sequential agent loop(s) ({ag_affected} calls): {ag_mode_note}.",
+            recommendation="Parallelise independent sub-tasks into batched serving, tighten tool-loop turn caps, and add early-stop checks once tests pass.",
+            details={"agent_sessions": ag_sessions, "mode": ag_mode_note},
+        ))
+    if batch_g_mid > 0:
+        levers.append(LeverFinding(
+            lever="batch_flex_tier",
+            title="Async batch / flex tier",
+            kind="physical",
+            affected_calls=batch_affected,
+            saved_g_mid=batch_g_mid,
+            saved_g_low=batch_g_lo,
+            saved_g_high=batch_g_hi,
+            saved_pct=_pct(batch_g_mid),
+            saved_energy_wh=batch_wh,
+            saved_usd=round(batch_cost_saved, 6) if has_batch_cost else None,
+            summary=f"{batch_affected} non-interactive / burst calls can move to async Batch/Flex APIs (higher batching + lower idle + ~50% lower cost).",
+            recommendation="Queue non-urgent evals, summaries, and offline jobs to provider Batch/Flex endpoints and shift execution to cleaner grid hours.",
+            details={"eligible_calls": batch_affected},
+        ))
+
+    # Rank physical levers largest-first; always append attributional provider routing clearly separated at the end.
+    levers.sort(key=lambda x: x.saved_g_mid, reverse=True)
+    if attr_g_mid > 0:
+        levers.append(LeverFinding(
+            lever="provider_routing",
+            title="Provider & grid routing (attributional)",
+            kind="attributional",
+            affected_calls=attr_affected,
+            saved_g_mid=attr_g_mid,
+            saved_g_low=attr_g_lo,
+            saved_g_high=attr_g_hi,
+            saved_pct=_pct(attr_g_mid),
+            saved_energy_wh=0.0,
+            saved_usd=None,
+            summary=f"Upper-bound Scope 2 attribution shift if routed to clean {CLEAN_REF_ZONE} grid ({clean_i:.0f} g/kWh); does NOT cut physical joules.",
+            recommendation="Use `router.py` as a final step after applying physical levers above; treat grid-shift deltas as a demand signal, not guaranteed physical abatement (capacity backfill caveat).",
+            details={"reference_zone": CLEAN_REF_ZONE, "reference_intensity": clean_i},
+        ))
+
+    notes: list[str] = []
+    if excluded_closed:
+        n_ex = sum(excluded_closed.values())
+        names = ", ".join(f"{k} ({v})" for k, v in sorted(excluded_closed.items(), key=lambda x: -x[1])[:4])
+        notes.append(f"Excluded {n_ex} call(s) on closed/unlisted models (parameter counts undisclosed): {names}.")
+    if tot_g_mean > tot_g_mid * 1.02:
+        notes.append(
+            f"Sum of call medians = {tot_g_mid:.3f} g vs. lognormal expected mean = {tot_g_mean:.3f} g "
+            f"(mean = median * exp(sigma^2/2) for skewed multiplicative uncertainty)."
+        )
+    notes.append("Individual levers can overlap; use the stacking-safe combined physical total rather than summing levers directly.")
+
+    return AdvisorReport(
+        n_records=len(records),
+        n_scored=len(scored),
+        n_excluded_closed=sum(excluded_closed.values()),
+        excluded_closed_models=dict(excluded_closed),
+        task=task,
+        min_quality=q_floor,
+        serving_regime=serving_regime,
+        total_tokens_in=tot_in,
+        total_tokens_cached=tot_cached,
+        total_tokens_out=tot_out,
+        total_tokens_reasoning=tot_reas,
+        total_energy_wh=tot_wh,
+        total_g_mid=tot_g_mid,
+        total_g_low=tot_g_lo,
+        total_g_high=tot_g_hi,
+        total_g_lognormal_mean=tot_g_mean,
+        total_embodied_g=tot_emb,
+        total_cost_usd=tot_cost,
+        combined_physical_saved_g=comb_saved_g,
+        combined_physical_saved_pct=round(comb_saved_pct, 1),
+        combined_physical_saved_wh=comb_saved_wh,
+        attributional_grid_saved_g=attr_g_mid,
+        attributional_grid_saved_pct=_pct(attr_g_mid),
+        levers=levers,
+        notes=notes,
+    )
+
+
+def format_report(rep: AdvisorReport) -> str:
+    """Format an AdvisorReport for readable terminal output."""
+    if rep.n_scored == 0:
+        return "No open-weight catalog calls scored.\n" + "\n".join(f"  note: {n}" for n in rep.notes)
+    cache_pct = (rep.total_tokens_cached / rep.total_tokens_in * 100.0) if rep.total_tokens_in else 0.0
+    reas_pct = (rep.total_tokens_reasoning / rep.total_tokens_out * 100.0) if rep.total_tokens_out else 0.0
+    cost_s = f" | cost ${rep.total_cost_usd:.4f}" if rep.total_cost_usd is not None else ""
+    lines = [
+        f"Reduction Advisor ({rep.n_scored}/{rep.n_records} open-weight calls scored, task={rep.task}, min_quality={rep.min_quality:.2f}, regime={rep.serving_regime})",
+        f"  Observed footprint : {rep.total_g_mid:.3f} gCO2e (band {rep.total_g_low:.3f}-{rep.total_g_high:.3f} g; lognormal mean {rep.total_g_lognormal_mean:.3f} g) | {rep.total_energy_wh:.2f} Wh{cost_s}",
+        f"  Token profile      : {rep.total_tokens_in:,} in ({cache_pct:.1f}% cached) | {rep.total_tokens_out:,} out ({reas_pct:.1f}% reasoning)",
+        f"  Physical potential : -{rep.combined_physical_saved_g:.3f} gCO2e (-{rep.combined_physical_saved_pct:.1f}%, -{rep.combined_physical_saved_wh:.2f} Wh) [stacking-safe physical waterfall]",
+        f"  Grid/provider shift: -{rep.attributional_grid_saved_g:.3f} gCO2e (-{rep.attributional_grid_saved_pct:.1f}%) [attributional Scope 2 only; subject to backfill]",
+        "",
+        f"{'RANK':5s} {'KIND':14s} {'LEVER':42s} {'CALLS':6s} {'SAVED g':10s} {'SAVED %':8s}",
+        "-" * 90,
+    ]
+    for i, lv in enumerate(rep.levers, 1):
+        lines.append(
+            f"{i:<5d} {lv.kind:14s} {lv.title[:42]:42s} {lv.affected_calls:<6d} "
+            f"{lv.saved_g_mid:9.3f}g {lv.saved_pct:7.1f}%"
+        )
+        lines.append(f"      -> {lv.summary}")
+        lines.append(f"         Action: {lv.recommendation}")
+    if rep.notes:
+        lines.append("")
+        for n in rep.notes:
+            lines.append(f"  note: {n}")
+    return "\n".join(lines)
+
+
+def sample_agentic_logs() -> list[dict[str, Any]]:
+    """Built-in realistic 12-call coding-agent session fixture for --demo and browser preview."""
+    base_ts = 1765200000  # 2025-12-08 UTC
+    rows: list[dict[str, Any]] = []
+    prompt = 4000
+    for turn in range(12):
+        # Simulate a DeepSeek R1 coding session with long reasoning, growing context,
+        # 3 uncached misses (including 2 mid-session provider switches), and 12 turns.
+        ts = datetime.fromtimestamp(base_ts + turn * 25, tz=timezone.utc).isoformat()
+        prov = "DeepSeek" if turn not in (4, 8) else ("Together" if turn == 4 else "Novita")
+        # Cache works on turns 1..3,5..7,9..11 except turns 4,8 (provider switch) and turn 2 (miss).
+        if turn in (0, 2, 4, 8):
+            cached = 0
+        else:
+            cached = int(prompt * 0.85)
+        reas = 6800 if turn in (1, 3, 5, 7, 9) else 2400
+        out = reas + 450
+        rows.append({
+            "id": f"gen-demo-{turn:02d}",
+            "session_id": "agent-fix-pr-42",
+            "created_at": ts,
+            "model": "deepseek/deepseek-r1",
+            "provider_name": prov,
+            "native_tokens_prompt": prompt,
+            "native_tokens_cached": cached,
+            "native_tokens_completion": out,
+            "native_tokens_reasoning": reas,
+            "total_cost": round((prompt - cached) * 0.55e-6 + cached * 0.14e-6 + out * 2.19e-6, 6),
+            "streamed": False,
+            "batch_eligible": turn >= 8,
+        })
+        prompt += 2600
+    return rows
+
+
+def _parse_quality_map(spec: str | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    if not spec:
+        return out
+    for item in spec.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise ValueError(f"Expected model=score in --quality-map, got {item!r}")
+        m, v = item.split("=", 1)
+        out[m.strip()] = float(v.strip())
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        description="Rank physical CO2e reduction levers on real OpenRouter usage logs (JSONL, JSON, or CSV)."
+    )
+    p.add_argument("path", nargs="?", help="Path to OpenRouter JSONL, JSON, or Activity CSV export")
+    p.add_argument("--demo", action="store_true", help="Run on the built-in 12-turn coding-agent fixture")
+    p.add_argument("--format", choices=["auto", "json", "jsonl", "csv"], default="auto")
+    p.add_argument("--task", choices=sorted(DEFAULT_MIN_QUALITY), default="coding")
+    p.add_argument("--min-quality", type=float, default=None, help="Quality floor (0-1) for model right-sizing")
+    p.add_argument("--quality-map", default=None, help="Custom quality overrides: model=score,model2=score2")
+    p.add_argument("--reasoning-cap", type=int, default=4000, help="Target reasoning token budget cap (default 4000)")
+    p.add_argument("--context-cap", type=int, default=16000, help="Target prompt compaction ceiling (default 16000)")
+    p.add_argument("--regime", choices=sorted(tc.SERVING_REGIME_BATCH), default="single_node")
+    p.add_argument("--live-grid", action="store_true", help="Query live/historical grid APIs instead of annual fallback")
+    p.add_argument("--include-embodied", action="store_true", help="Include amortized server embodied CO2e")
+    p.add_argument("--json", action="store_true", help="Emit JSON report")
+    args = p.parse_args(argv)
+
+    if args.demo:
+        recs = sample_agentic_logs()
+    elif args.path:
+        recs = load_records(args.path, fmt=args.format)
+    elif not sys.stdin.isatty():
+        recs = parse_logs_text(sys.stdin.read(), fmt=args.format)
+    else:
+        p.error("Provide a log file path, pipe logs on stdin, or pass --demo.")
+
+    rep = analyze_logs(
+        recs,
+        task=args.task,
+        min_quality=args.min_quality,
+        reasoning_cap=args.reasoning_cap,
+        context_cap=args.context_cap,
+        serving_regime=args.regime,
+        live_grid=args.live_grid,
+        include_embodied=args.include_embodied,
+        quality_scores=_parse_quality_map(args.quality_map),
+    )
+    if args.json:
+        print(json.dumps(asdict(rep), indent=2))
+    else:
+        print(format_report(rep))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
