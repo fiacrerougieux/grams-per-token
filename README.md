@@ -62,7 +62,7 @@ security add-generic-password -s eia-api-key -a "$USER" -w
 | Item | Included | Notes |
 |---|---|---|
 | Operational electricity (GPU, host, idle, PUE) | Yes | Measured InferenceX sweeps where available; ML.ENERGY v3 two-term decode + routing-aware MoE coverage + FLOP prefill otherwise; independent factors combined via log-space RSS |
-| Hardware embodied emissions | Yes | Inference server and GPU manufacturing amortized over 3 years (`embodied_g`) |
+| Hardware embodied emissions | Yes | Hardware-specific GPU (NVIDIA ISO 14067 PCFs) + host chassis manufacturing amortized over 5 years (4-6 yr band) with fleet idle allocation (`embodied_g`) |
 | Reasoning / chain-of-thought tokens | Yes | Included in OpenRouter's `native_tokens_completion` count; noted when `native_tokens_reasoning` is reported |
 | Model training amortization | No | Not attributed per inference call |
 | Datacenter cooling water (WUE) | No | Rarely disclosed at site level |

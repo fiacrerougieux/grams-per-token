@@ -63,8 +63,8 @@ class RouterTests(unittest.TestCase):
             ranked = router.rank_endpoints(eps)
         by_tag = {s.tag: s for s in ranked}
         self.assertEqual(by_tag["google-vertex/europe"].pue, 1.09)
-        self.assertEqual(by_tag["google-vertex/europe"].pue_high, 1.09)
-        self.assertEqual(by_tag["google-vertex/europe"].pue_source, "published")
+        self.assertEqual(by_tag["google-vertex/europe"].pue_high, 1.11)
+        self.assertEqual(by_tag["google-vertex/europe"].pue_source, "published_region")
         self.assertEqual(by_tag["xai/us"].pue, 1.18)
         self.assertEqual(by_tag["xai/us"].pue_high, 1.30)
         self.assertEqual(by_tag["xai/us"].pue_source, "class:ai_factory")

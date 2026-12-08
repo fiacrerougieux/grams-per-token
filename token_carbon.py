@@ -80,9 +80,12 @@ IDLE_OVERHEAD_HIGH_B64 = 1.25    # conservative B=64 fleet headroom (never stack
 
 GPU_MEM_GB, QUANT_BITS, MEM_OVERHEAD = 80, 16, 1.2
 SERVER_NON_GPU_W = 1200          # per 8-GPU server
-SERVER_EMBODIED_KG = 5700        # server without GPUs
-GPU_EMBODIED_KG = 273            # per H100
-LIFETIME_S = 3 * 365 * 24 * 3600
+SERVER_EMBODIED_KG = 5700        # 8-GPU host chassis without GPUs (EcoLogits)
+GPU_EMBODIED_KG = 164            # per H100 baseboard share (NVIDIA ISO 14067 HGX H100 PCF: 1,312 kg / 8)
+LIFETIME_YEARS_BAND = (4.0, 5.0, 6.0)  # hyperscaler 5-6 yr depreciation / Google TPU LCA 6 yr; mid 5 yr
+LIFETIME_S = 5 * 365 * 24 * 3600
+LIFETIME_S_LOW = 6 * 365 * 24 * 3600   # 6 yr -> lower embodied/s
+LIFETIME_S_HIGH = 4 * 365 * 24 * 3600  # 4 yr -> higher embodied/s
 
 # Legacy constant retained for callers importing it directly (dense short-context approx)
 PREFILL_RATIO_BAND = (0.10, 0.12, 0.30)
@@ -337,21 +340,57 @@ def _interp_curve(curve: list[list[float]], target_tps: float) -> float:
     return float(curve[-1][1])
 
 
-def provider_pue_band(provider: str | None) -> tuple[tuple[float, float, float], str]:
-    """Return ((low, mid, high), source) PUE band for a provider."""
+def provider_pue_band(provider: str | None, zones: list[str] | None = None) -> tuple[tuple[float, float, float], str]:
+    """Return ((low, mid, high), source) PUE band for a provider, scoped to zones when available.
+
+    Published fleet PUEs carry a non-zero empirical band rather than zero-width points;
+    per-region/campus overrides (pue_by_zone) apply when matching candidate zones are supplied.
+    """
     e = PROVIDER_ZONES.get(provider or "")
-    if e and e.get("pue") is not None:
+    if not e:
+        return DEFAULT_PUE_BAND, "default_band"
+
+    # Determine provider fleet/class fallback band
+    if e.get("pue_band"):
+        b = e["pue_band"]
+        base_band = (float(b[0]), float(b[1]), float(b[2]))
+        base_src = "published"
+    elif e.get("pue") is not None:
         p = float(e["pue"])
-        return (p, p, p), "published"
-    if e and e.get("pue_class") in PUE_CLASS_BANDS:
+        base_band = (round(max(1.02, p - 0.03), 3), p, round(p + 0.03, 3))
+        base_src = "published"
+    elif e.get("pue_class") in PUE_CLASS_BANDS:
         cls = e["pue_class"]
-        return PUE_CLASS_BANDS[cls], f"class:{cls}"
-    return DEFAULT_PUE_BAND, "default_band"
+        base_band = PUE_CLASS_BANDS[cls]
+        base_src = f"class:{cls}"
+    else:
+        base_band = DEFAULT_PUE_BAND
+        base_src = "default_band"
+
+    by_zone = e.get("pue_by_zone")
+    if zones and by_zone:
+        matched_any = False
+        bands: list[tuple[float, float, float]] = []
+        for z in zones:
+            zb = by_zone.get(z)
+            if zb is not None:
+                matched_any = True
+                bands.append((float(zb[0]), float(zb[1]), float(zb[2])))
+            else:
+                bands.append(base_band)
+        if matched_any:
+            lo = min(b[0] for b in bands)
+            mid = round(statistics.median(b[1] for b in bands), 4)
+            hi = max(b[2] for b in bands)
+            src = "published_region" if base_src == "published" else "facility_scoped"
+            return (lo, mid, hi), src
+
+    return base_band, base_src
 
 
-def provider_pue(provider: str | None) -> float:
-    """Published or class-mid fleet PUE for a provider, else DEFAULT_PUE."""
-    return provider_pue_band(provider)[0][1]
+def provider_pue(provider: str | None, zones: list[str] | None = None) -> float:
+    """Published or class-mid PUE for a provider (optionally zone-scoped), else DEFAULT_PUE."""
+    return provider_pue_band(provider, zones=zones)[0][1]
 
 
 def provider_btm_spec(provider: str | None) -> dict | None:
@@ -705,6 +744,25 @@ def moe_decode_j_raw(total_b: float, active_b: float, routing: tuple[int, int, f
     return (DENSE_A_W_J_PER_GB * gb_step) / max(float(batch), 1.0) + DENSE_C_J_PER_B_TOK_H100 * active_b
 
 
+def hardware_embodied_profile(total_b: float, quant_bits: int,
+                              weights: dict[str, float] | None = None) -> tuple[float, float]:
+    """Return weighted (gpu_count, embodied_kg) sized for target hardware HBM and NVIDIA PCF footprints."""
+    hw_table = PROVIDER_HARDWARE.get("hardware", {})
+    w_map = weights or {"h100": 1.0}
+    mem_req = MEM_OVERHEAD * total_b * quant_bits / 8.0
+    avg_gpus = 0.0
+    emb_kg = 0.0
+    for g, wt in w_map.items():
+        spec = hw_table.get(g) or {}
+        mem_gb = float(spec.get("mem_gb", GPU_MEM_GB))
+        gpu_kg = float(spec.get("gpu_embodied_kg", GPU_EMBODIED_KG))
+        srv_kg = float(spec.get("server_embodied_kg", SERVER_EMBODIED_KG))
+        gpus_g = 2 ** math.ceil(math.log2(max(1, math.ceil(mem_req / mem_gb))))
+        avg_gpus += wt * gpus_g
+        emb_kg += wt * ((gpus_g / 8.0) * srv_kg + gpus_g * gpu_kg)
+    return avg_gpus, emb_kg
+
+
 def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
            quant_bits: int = QUANT_BITS, uncached_in_tokens: int = 0,
            cached_in_tokens: int = 0, batch: int = BATCH,
@@ -713,7 +771,11 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
            l_star: float = DEFAULT_L_STAR, l_kv: float = DEFAULT_L_KV,
            idle_overhead: float = 1.0, use_ecologits_decode: bool = False,
            routing: tuple[int, int, float, float] | None = None,
-           routing_mode: str = "skewed") -> Energy:
+           routing_mode: str = "skewed",
+           gpu_mem_gb: float = GPU_MEM_GB,
+           gpu_embodied_kg: float = GPU_EMBODIED_KG,
+           server_embodied_kg: float = SERVER_EMBODIED_KG,
+           lifetime_s: float = LIFETIME_S) -> Energy:
     """H100 baseline energy: two-term dense/MoE decode + FLOP prefill + host (EcoLogits as Tier-5 fallback)."""
     u = max(0, uncached_in_tokens)
     c = max(0, cached_in_tokens)
@@ -724,9 +786,9 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     ctx_pre_mult = (1.0 + (2.0 * c + u) / l_star) if (u > 0 and l_star > 0) else 1.0
     ctx_dec_raw = (1.0 + (c + u + 0.5 * o) / l_kv) if l_kv > 0 else 1.0
 
-    # GPU count from total weights (H100 80 GB baseline; drives host overhead & embodied carbon)
+    # GPU count from total weights (drives host fallback & embodied carbon)
     mem = MEM_OVERHEAD * total_b * quant_bits / 8
-    gpus = 2 ** math.ceil(math.log2(max(1, math.ceil(mem / GPU_MEM_GB))))
+    gpus = 2 ** math.ceil(math.log2(max(1, math.ceil(mem / gpu_mem_gb))))
 
     # Decode energy
     use_mlenergy_dense = is_dense and total_b >= DENSE_MIN_PARAMS_B and not use_ecologits_decode
@@ -768,8 +830,8 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     else:
         e_rest = (gen_time_s / 3600) * SERVER_NON_GPU_W * (gpus / 8) / batch
         e_server = (e_rest + e_gpu_total) * idle_overhead
-    embodied_kg = (gpus / 8) * SERVER_EMBODIED_KG + gpus * GPU_EMBODIED_KG
-    emb_g = gen_time_s / (batch * LIFETIME_S) * embodied_kg * 1000
+    embodied_kg = (gpus / 8) * server_embodied_kg + gpus * gpu_embodied_kg
+    emb_g = gen_time_s / (batch * lifetime_s) * embodied_kg * 1000 * idle_overhead
     return Energy(
         gpus, active_b, gen_time_s, e_gpu_total, e_server, emb_g, quant_bits,
         prefill_wh=e_prefill_total, decode_wh=e_decode_total, batch=batch,
@@ -878,9 +940,19 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                use_ecologits_decode=use_eco, routing=routing, routing_mode="skewed")
         if widen_quant else None
     )
-    emb_lo = e_lo_h100.embodied_g
-    emb_mid = e_mid_h100.embodied_g
-    emb_hi = max(e_hi_b8_h100.embodied_g, e_hi_16b_h100.embodied_g if e_hi_16b_h100 else 0.0)
+    # Hardware-specific embodied carbon: sized to target GPU HBM + NVIDIA ISO 14067 PCF footprints,
+    # amortized over 5 yr (4-6 yr band), and scaled by fleet idle/utilisation overhead (without double-stacking on low batch).
+    hw_gpus, hw_emb_kg = hardware_embodied_profile(total_b, q_bits, weights)
+    _, hw_emb_kg_16 = hardware_embodied_profile(total_b, QUANT_BITS, weights) if widen_quant else (hw_gpus, hw_emb_kg)
+    idle_lo_f = IDLE_OVERHEAD_LOW if apply_idle else 1.0
+    idle_mid_f = IDLE_OVERHEAD_MID if apply_idle else 1.0
+    idle_hi_f = IDLE_OVERHEAD_HIGH_B64 if apply_idle else 1.0
+    emb_lo = (gen_s / (b_lo_energy * LIFETIME_S_LOW)) * hw_emb_kg * 1000.0 * idle_lo_f
+    emb_mid = (gen_s / (b_mid * LIFETIME_S)) * hw_emb_kg * 1000.0 * idle_mid_f
+    emb_hi_batch = (gen_s / (b_hi_energy * LIFETIME_S_HIGH)) * hw_emb_kg * 1000.0
+    emb_hi_idle = (gen_s / (b_mid * LIFETIME_S_HIGH)) * hw_emb_kg * 1000.0 * idle_hi_f
+    emb_hi_16 = ((gen_s / (b_mid * LIFETIME_S_HIGH)) * hw_emb_kg_16 * 1000.0 * idle_mid_f) if widen_quant else 0.0
+    emb_hi = max(emb_hi_batch, emb_hi_idle, emb_hi_16)
 
     target_scenario = "1k/1k" if (t_in_uncached + t_cached) < 4000 else "8k/1k"
     strict_prec = quant_source in {"user", "openrouter", "endpoint_tag"}
@@ -1056,6 +1128,8 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "embodied_g_low": emb_lo,
         "embodied_g_mid": emb_mid,
         "embodied_g_high": emb_hi,
+        "hw_gpus": round(hw_gpus, 2),
+        "embodied_kg": round(hw_emb_kg, 1),
         "energy_tier": tier,
         "energy_source": energy_source,
         "energy_basis": energy_basis,
@@ -1218,10 +1292,18 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     if gen.get("native_tokens_reasoning"):
         notes.append(f"{gen['native_tokens_reasoning']} reasoning tokens reported (verified included in native_tokens_completion)")
 
+    if zones:
+        conf = "user-specified"
+    elif (hit := provider_zones(provider, endpoint_tag, gen.get("data_region"))):
+        zones, conf = hit
+        conf = f"provider table: {conf}"
+    else:
+        zones, conf = DEFAULT_CANDIDATES, "unknown – range over default candidates"
+
     if pue is not None:
         pue_band, pue_source = (float(pue), float(pue), float(pue)), "user"
     else:
-        pue_band, pue_source = provider_pue_band(provider)
+        pue_band, pue_source = provider_pue_band(provider, zones=zones)
     pue_lo, used_pue, pue_hi = pue_band
 
     est = estimate_it_energy(
@@ -1238,13 +1320,6 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         (pue_lo, used_pue, pue_hi),
     ])
 
-    if zones:
-        conf = "user-specified"
-    elif (hit := provider_zones(provider, endpoint_tag, gen.get("data_region"))):
-        zones, conf = hit
-        conf = f"provider table: {conf}"
-    else:
-        zones, conf = DEFAULT_CANDIDATES, "unknown – range over default candidates"
     at = gen.get("created_at")
     raw_grid_vals = [grid_intensity(z, at) for z in zones]
     # Deduplicate resolved grid zones (e.g. azure:eastus and azure:eastus2 both resolve to US-MIDA-PJM)
@@ -1357,6 +1432,8 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "hardware_class": est["hardware_class"],
         "hardware_source": est["hardware_source"],
         "hardware_multiplier": est["hardware_multiplier"],
+        "hw_gpus": est["hw_gpus"],
+        "embodied_kg": est["embodied_kg"],
         "inferencex_run_id": est["inferencex_run_id"],
         "inferencex_scenario": est["inferencex_scenario"],
         "operating_tps": est["operating_tps"],

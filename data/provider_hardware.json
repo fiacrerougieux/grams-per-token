@@ -5,6 +5,7 @@
     "license": "Sources are public vendor specs, SemiAnalysis InferenceX (Apache-2.0), ML.ENERGY Benchmark v3 (Apache-2.0), Tenstorrent tt-metal (Apache-2.0), and public arXiv papers.",
     "fp4_emulation_penalty": [1.00, 1.00, 1.00],
     "fp4_penalty_note": "Removed unmeasured 1.60x Hopper FP4 cliff (QUANT_TO_BYTES already models 4-bit HBM weight reads; ML.ENERGY H100 vs B200 MXFP4 sweeps show no 1.6x Hopper penalty).",
+    "embodied_note": "Per-GPU baseboard footprints anchored to NVIDIA ISO 14067 PCF summaries (HGX H100 1,312 kg = 164 kg/GPU; HGX B200 2,274 kg = 284 kg/GPU) plus 5,700 kg per 8-GPU host chassis (EcoLogits), amortized over 5 yr (4-6 yr band) with fleet idle overhead.",
     "caveat": "Provider fleet compositions evolve rapidly; multipliers represent typical inference deployment efficiency relative to an H100 SXM baseline. Pass hardware= or --hardware to override."
   },
   "hardware": {
@@ -16,8 +17,11 @@
       "mult_moe": [1.00, 1.00, 1.00],
       "mult_dense": [1.00, 1.00, 1.00],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 164,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.nvidia.com/en-us/data-center/h100/",
+        "https://images.nvidia.com/aem-dam/Solutions/documents/HGX-H100-PCF-Summary.pdf",
         "https://ecologits.ai/latest/methodology/llm_inference/",
         "https://huggingface.co/datasets/ml-energy/benchmark-v3"
       ]
@@ -30,6 +34,8 @@
       "mult_moe": [0.95, 1.00, 1.15],
       "mult_dense": [0.95, 1.00, 1.10],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 164,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://arxiv.org/abs/2412.19437",
         "https://www.nvidia.com/en-us/data-center/h100/"
@@ -43,6 +49,8 @@
       "mult_moe": [0.65, 0.67, 0.90],
       "mult_dense": [0.80, 0.85, 0.95],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 185,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.nvidia.com/en-us/data-center/h200/",
         "https://inferencex.semianalysis.com/api/v1/views/inference?model=DeepSeek-R1-0528&metric=itModeledJPerOutputToken&scenario=8k-1k"
@@ -56,8 +64,11 @@
       "mult_moe": [0.30, 0.45, 0.65],
       "mult_dense": [0.45, 0.62, 0.75],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 284,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.nvidia.com/en-us/data-center/technologies/blackwell-architecture/",
+        "https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf",
         "https://inferencex.semianalysis.com/",
         "https://huggingface.co/datasets/ml-energy/benchmark-v3"
       ]
@@ -70,6 +81,8 @@
       "mult_moe": [0.24, 0.43, 0.60],
       "mult_dense": [0.40, 0.56, 0.70],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 310,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://inferencex.semianalysis.com/"
       ]
@@ -82,6 +95,8 @@
       "mult_moe": [0.20, 0.45, 0.65],
       "mult_dense": [0.35, 0.55, 0.70],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 320,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.nvidia.com/en-us/data-center/gb200-nvl72/",
         "https://inferencex.semianalysis.com/"
@@ -95,6 +110,8 @@
       "mult_moe": [0.18, 0.40, 0.60],
       "mult_dense": [0.32, 0.52, 0.68],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 350,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://inferencex.semianalysis.com/"
       ]
@@ -107,6 +124,8 @@
       "mult_moe": [0.45, 0.60, 0.85],
       "mult_dense": [0.55, 0.72, 0.90],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 290,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html",
         "https://inferencex.semianalysis.com/"
@@ -120,6 +139,8 @@
       "mult_moe": [0.90, 1.20, 1.50],
       "mult_dense": [0.90, 1.15, 1.40],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 220,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html",
         "https://inferencex.semianalysis.com/"
@@ -133,6 +154,8 @@
       "mult_moe": [0.90, 1.20, 1.50],
       "mult_dense": [0.90, 1.15, 1.40],
       "it_to_gpu_ratio": 1.40,
+      "gpu_embodied_kg": 240,
+      "server_embodied_kg": 5700,
       "sources": [
         "https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html",
         "https://inferencex.semianalysis.com/"

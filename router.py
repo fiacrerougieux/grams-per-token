@@ -191,7 +191,7 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     prompt_price = _parse_price(pricing.get("prompt"))
     completion_price = _parse_price(pricing.get("completion"))
     cache_read_price = _parse_price(pricing.get("input_cache_read"))
-    (pue_lo, pue_mid, pue_hi), pue_src = tc.provider_pue_band(provider)
+    (pue_lo, pue_mid, pue_hi), pue_src = tc.provider_pue_band(provider, zones=cand_zones)
 
     i_lo = min(blended_lows)
     i_mid = statistics.median(blended_mids)

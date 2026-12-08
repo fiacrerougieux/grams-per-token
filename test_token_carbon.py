@@ -70,17 +70,19 @@ class TokenCarbonTests(unittest.TestCase):
             "data_region": "europe",
         }
         fp = tc.footprint(gen, endpoint_tag="amazon-bedrock/eu-west-1")
-        ls, lk = tc.model_context_profile("openai/gpt-oss-120b", 117, 5.1)
-        e_expected = tc.energy(117, 5.1, 136, 1.772, quant_bits=4, uncached_in_tokens=82,
-                               l_star=ls, l_kv=lk, idle_overhead=tc.IDLE_OVERHEAD_MID)
-        self.assertAlmostEqual(fp.embodied_g, e_expected.embodied_g, places=9)
-        # Published AWS 2025 PUE 1.14 applied automatically as a tight band.
-        self.assertEqual(fp.pue, 1.14)
-        self.assertEqual(fp.pue_band, (1.14, 1.14, 1.14))
+        # Hardware-specific embodied carbon: Amazon Bedrock gpt-oss-120b runs mix:b200+h200,
+        # amortized over 5 yr with 1.11x fleet idle overhead (differs from legacy 3 yr H100).
+        hw_res = tc.resolve_hardware("Amazon Bedrock", "openai/gpt-oss-120b", 117, 5.1, quant_bits=4)
+        _, hw_emb_kg = tc.hardware_embodied_profile(117, 4, hw_res["weights"])
+        exp_emb = (1.772 / (tc.BATCH * tc.LIFETIME_S)) * hw_emb_kg * 1000.0 * tc.IDLE_OVERHEAD_MID
+        self.assertAlmostEqual(fp.embodied_g, exp_emb, places=9)
+        # Published AWS Ireland regional PUE (1.11, non-zero band 1.09-1.14) applied automatically.
+        self.assertEqual(fp.pue, 1.11)
+        self.assertEqual(fp.pue_band, (1.09, 1.11, 1.14))
         self.assertLess(fp.energy_wh_low, fp.energy_wh)
         self.assertGreater(fp.energy_wh_high, fp.energy_wh)
         self.assertIsNotNone(fp.inferencex_benchmark)
-        self.assertEqual(fp.provenance["pue_source"], "published")
+        self.assertEqual(fp.provenance["pue_source"], "published_region")
         self.assertEqual(fp.provenance["quant_source"], "model_native")
         self.assertTrue(fp.provenance["quant_widened_to_16bit"])
         self.assertEqual(fp.provenance["energy_tier"], 1)
@@ -184,6 +186,36 @@ class TokenCarbonTests(unittest.TestCase):
         fp_chutes = tc.footprint({**gen, "provider_name": "Chutes"}, zones=["FR"])
         self.assertEqual(fp_chutes.pue_band, tc.DEFAULT_PUE_BAND)
         self.assertEqual(fp_chutes.provenance["pue_source"], "default_band")
+        # Published fleet PUEs carry non-zero bands; regional overrides narrow/shift by campus.
+        g_fleet, g_src = tc.provider_pue_band("Google")
+        self.assertEqual(g_src, "published")
+        self.assertLess(g_fleet[0], g_fleet[1])
+        self.assertLess(g_fleet[1], g_fleet[2])
+        g_iowa, g_iowa_src = tc.provider_pue_band("Google", zones=["gcp:us-central1"])
+        self.assertEqual(g_iowa_src, "published_region")
+        self.assertEqual(g_iowa[1], 1.11)  # Council Bluffs published TTM PUE
+        neb_fi, neb_fi_src = tc.provider_pue_band("Nebius", zones=["FI"])
+        self.assertEqual(neb_fi_src, "published_region")
+        self.assertEqual(neb_fi[1], 1.20)  # Mantsala published PUE
+        # Facility-scoped OpenAI PUE: Azure US uses Azure hyperscaler band; Abilene uses AI factory band.
+        oai_az, oai_az_src = tc.provider_pue_band("OpenAI", zones=["azure:eastus"])
+        oai_tx, oai_tx_src = tc.provider_pue_band("OpenAI", zones=["US-TEX-ERCO"])
+        self.assertEqual(oai_az_src, "facility_scoped")
+        self.assertEqual(oai_tx_src, "facility_scoped")
+        self.assertEqual(oai_az, (1.14, 1.17, 1.23))
+        self.assertEqual(oai_tx, (1.10, 1.18, 1.30))
+        # Hardware-specific embodied carbon: 671B FP8 fits on 8 B200s vs 16 H100s -> distinct embodied footprints.
+        fp_r1_h100 = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 1000, "native_tokens_completion": 500, "generation_time": 10000,
+        }, zones=["FR"], hardware="h100")
+        fp_r1_b200 = tc.footprint({
+            "model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
+            "native_tokens_prompt": 1000, "native_tokens_completion": 500, "generation_time": 10000,
+        }, zones=["FR"], hardware="b200")
+        self.assertEqual(fp_r1_h100.provenance["hw_gpus"], 16.0)
+        self.assertEqual(fp_r1_b200.provenance["hw_gpus"], 8.0)
+        self.assertLess(fp_r1_b200.embodied_g, fp_r1_h100.embodied_g)
         # High must NOT stack 1.25x idle on top of B=8.
         ls, lk = tc.model_context_profile("meta-llama/llama-3.3-70b-instruct", 70, 70)
         e_b8_stacked = tc.energy(70, 70, 200, 4.0, quant_bits=16, uncached_in_tokens=1000,
@@ -299,7 +331,8 @@ class TokenCarbonTests(unittest.TestCase):
         fp_s = tc.footprint(streamed, zones=["FR"])
         ls8, lk8 = tc.model_context_profile("meta-llama/llama-3.1-8b-instruct", 8, 8)
         e_expected = tc.energy(8, 8, 60, 0.076, quant_bits=16, uncached_in_tokens=46,
-                               l_star=ls8, l_kv=lk8, idle_overhead=tc.IDLE_OVERHEAD_MID)
+                               l_star=ls8, l_kv=lk8, idle_overhead=tc.IDLE_OVERHEAD_MID,
+                               gpu_mem_gb=141, gpu_embodied_kg=185)
         self.assertAlmostEqual(fp_s.embodied_g, e_expected.embodied_g, places=9)
 
         # Runaway queue stall (60 s TTFT on a short 60-token call) is capped at the EcoLogits bound.
@@ -322,7 +355,8 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertFalse(any("capped at EcoLogits bound" in n for n in fp_lp.notes))
         ls70, lk70 = tc.model_context_profile("meta-llama/llama-3.3-70b-instruct", 70, 70)
         e_lp = tc.energy(70, 70, 10, 2.2, quant_bits=16, uncached_in_tokens=16000,
-                         l_star=ls70, l_kv=lk70, idle_overhead=tc.IDLE_OVERHEAD_MID)
+                         l_star=ls70, l_kv=lk70, idle_overhead=tc.IDLE_OVERHEAD_MID,
+                         gpu_mem_gb=141, gpu_embodied_kg=185)
         self.assertAlmostEqual(fp_lp.embodied_g, e_lp.embodied_g, places=9)
 
     @mock.patch("grid.intensity", return_value=None)

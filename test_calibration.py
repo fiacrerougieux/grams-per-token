@@ -4,8 +4,8 @@ Run: python3 -m unittest test_calibration -v
 """
 import datetime as dt
 import json
+import os
 import unittest
-import warnings
 from pathlib import Path
 
 import token_carbon as tc
@@ -385,9 +385,47 @@ class CalibrationTests(unittest.TestCase):
         wh_r1 = e_r1.server_wh * tc.DEFAULT_PUE
         self.assertGreater(wh_r1, 3.0)
 
+    def test_held_out_lomo_and_unseen_moe_validation(self):
+        """Genuinely out-of-sample LOMO cross-validation (dense + MoE) and unseen Tier-3 MoE gate.
+
+        Imports scripts/validate_model.py directly so CI enforces held-out accuracy rather than
+        only in-sample regression checks.
+        """
+        from scripts import validate_model as vm
+
+        ml_rows = json.loads((DATA / "mlenergy_v3.json").read_text())["rows"]
+        ix_models = json.loads((DATA / "inferencex_power.json").read_text())["models"]
+        hw_db = json.loads((DATA / "provider_hardware.json").read_text())["hardware"]
+
+        # 1. Dense H100 Leave-One-Model-Out refit
+        d_lomo = vm.run_dense_lomo(ml_rows)
+        self.assertGreaterEqual(len(d_lomo["per_model"]), 9)
+        self.assertGreaterEqual(d_lomo["all_gmean"], 0.85)
+        self.assertLessEqual(d_lomo["all_gmean"], 1.15)
+        self.assertLessEqual(d_lomo["all_log_sd"], 0.25)
+        self.assertGreaterEqual(d_lomo["bs64_min"], 0.65)
+        self.assertLessEqual(d_lomo["bs64_max"], 1.40)
+
+        # 2. MoE Leave-One-Family-Out refit across all 6 InferenceX MoE families
+        m_lomo = vm.run_moe_lomo(ix_models, hw_db)
+        self.assertGreaterEqual(len(m_lomo["per_family"]), 6)
+        self.assertGreaterEqual(m_lomo["oos_p50_gmean"], 0.80)
+        self.assertLessEqual(m_lomo["oos_p50_gmean"], 1.25)
+        self.assertLessEqual(m_lomo["oos_p50_log_sd"], 0.45)
+
+        # 3. True unseen Tier-3 MoE check on 5 ML.ENERGY MoEs absent from InferenceX
+        unseen = vm.run_unseen_tier3_moe(ml_rows)
+        self.assertGreaterEqual(len(unseen["rows"]), 10)
+        self.assertGreaterEqual(unseen["gmean_ratio"], 0.75)
+        self.assertLessEqual(unseen["gmean_ratio"], 1.50)
+        self.assertLessEqual(unseen["log_sd"], 0.45)
+        hits = sum(1 for r in unseen["rows"] if r["in_band"])
+        self.assertGreaterEqual(hits / len(unseen["rows"]), 0.80, f"Unseen MoE coverage dropped: {unseen['coverage']}")
+
     def test_data_freshness_dates_present(self):
-        """Every reference JSON file must carry a valid ISO check date; warn when older than 180 days."""
+        """Every reference JSON file must carry a valid ISO check date <= 180 days old (set ALLOW_STALE_DATA=1 to bypass)."""
         today = dt.date.today()
+        allow_stale = os.environ.get("ALLOW_STALE_DATA") == "1"
         files = [
             ("inferencex_power.json", "_meta", "checked"),
             ("mlenergy_v3.json", "_meta", "checked"),
@@ -403,10 +441,10 @@ class CalibrationTests(unittest.TestCase):
                 self.assertTrue(date_str, f"{fname} missing {section}.{key}")
                 checked = dt.date.fromisoformat(date_str)
                 age_days = (today - checked).days
-                if age_days > MAX_DATA_AGE_DAYS:
-                    warnings.warn(
-                        f"{fname} was last checked {age_days} days ago ({date_str}); refresh quarterly",
-                        UserWarning,
+                if not allow_stale:
+                    self.assertLessEqual(
+                        age_days, MAX_DATA_AGE_DAYS,
+                        f"{fname} was last checked {age_days} days ago ({date_str} > {MAX_DATA_AGE_DAYS}d); refresh quarterly",
                     )
 
     def test_annual_intensity_sources_complete(self):
@@ -427,6 +465,8 @@ class CalibrationTests(unittest.TestCase):
         for g, spec in hw_db["hardware"].items():
             with self.subTest(gpu=g):
                 self.assertTrue(spec.get("sources"), f"{g} missing sources")
+                self.assertGreater(spec.get("gpu_embodied_kg", 0), 0, f"{g} missing gpu_embodied_kg")
+                self.assertGreater(spec.get("server_embodied_kg", 0), 0, f"{g} missing server_embodied_kg")
                 for k in ("mult_moe", "mult_dense"):
                     lo, mid, hi = spec[k]
                     self.assertGreater(lo, 0)
@@ -459,6 +499,14 @@ class CalibrationTests(unittest.TestCase):
                         self.assertLessEqual(btm[ek][1], btm[ek][2])
                 if entry.get("pue") is not None:
                     self.assertTrue(entry.get("pue_source"), f"{name} with pue missing pue_source")
+                if entry.get("pue_band") is not None:
+                    lo, mid, hi = entry["pue_band"]
+                    self.assertLess(lo, mid, f"{name} pue_band must have non-zero lower spread")
+                    self.assertLess(mid, hi, f"{name} pue_band must have non-zero upper spread")
+                for zk, zb in (entry.get("pue_by_zone") or {}).items():
+                    lo, mid, hi = zb
+                    self.assertLessEqual(lo, mid, f"{name} pue_by_zone[{zk}] invalid")
+                    self.assertLessEqual(mid, hi, f"{name} pue_by_zone[{zk}] invalid")
                 if entry.get("pue_class") is not None:
                     self.assertIn(entry["pue_class"], tc.PUE_CLASS_BANDS)
 

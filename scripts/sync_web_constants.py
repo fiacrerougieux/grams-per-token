@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Generate and verify the inline JS calculator constants in docs/index.html from Python/JSON sources.
+
+Eliminates manual constant drift between token_carbon.py / data/*.json and docs/index.html.
+Standard library only.
+
+Usage:
+    python3 scripts/sync_web_constants.py          # update docs/index.html in place
+    python3 scripts/sync_web_constants.py --check  # exit non-zero if docs/index.html is out of sync
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import token_carbon as tc  # noqa: E402
+
+HTML_PATH = ROOT / "docs" / "index.html"
+BEGIN_MARKER = "// >>> BEGIN GENERATED CONSTANTS (scripts/sync_web_constants.py) >>>"
+END_MARKER = "// <<< END GENERATED CONSTANTS <<<"
+
+# Web calculator model catalogue: (display_name, openrouter_id)
+WEB_MODELS: list[tuple[str, str]] = [
+    ("Llama 3.1 8B", "meta-llama/llama-3.1-8b-instruct"),
+    ("Qwen3 14B", "qwen/qwen3-14b"),
+    ("Mistral Small 3.1", "mistralai/mistral-small-3.1-24b-instruct"),
+    ("Gemma 3 27B", "google/gemma-3-27b-it"),
+    ("Qwen3 32B", "qwen/qwen3-32b"),
+    ("Llama 3.3 70B", "meta-llama/llama-3.3-70b-instruct"),
+    ("Llama 3.1 405B", "meta-llama/llama-3.1-405b-instruct"),
+    ("Llama 4 Maverick", "meta-llama/llama-4-maverick"),
+    ("Qwen3 235B A22B", "qwen/qwen3-235b-a22b"),
+    ("Qwen3.5 397B A17B", "qwen/qwen3.5-397b-a17b"),
+    ("DeepSeek V3 / R1", "deepseek/deepseek-r1"),
+    ("Kimi K2.5", "moonshotai/kimi-k2.5"),
+    ("GLM-5", "z-ai/glm-5"),
+    ("MiniMax M2.5", "minimax/minimax-m2.5"),
+    ("gpt-oss-120b", "openai/gpt-oss-120b"),
+]
+
+# Indicative OpenRouter USD per 1M tokens (prompt, completion) for side-by-side comparison card.
+INDICATIVE_PRICES_PER_M: dict[str, tuple[float, float]] = {
+    "meta-llama/llama-3.1-8b-instruct": (0.04, 0.05),
+    "qwen/qwen3-14b": (0.06, 0.24),
+    "mistralai/mistral-small-3.1-24b-instruct": (0.10, 0.30),
+    "google/gemma-3-27b-it": (0.10, 0.20),
+    "qwen/qwen3-32b": (0.10, 0.30),
+    "meta-llama/llama-3.3-70b-instruct": (0.20, 0.40),
+    "meta-llama/llama-3.1-405b-instruct": (0.80, 1.00),
+    "meta-llama/llama-4-maverick": (0.20, 0.60),
+    "qwen/qwen3-235b-a22b": (0.20, 0.60),
+    "qwen/qwen3.5-397b-a17b": (0.30, 0.90),
+    "deepseek/deepseek-r1": (0.50, 2.00),
+    "moonshotai/kimi-k2.5": (0.45, 2.20),
+    "z-ai/glm-5": (0.80, 2.50),
+    "minimax/minimax-m2.5": (0.30, 1.10),
+    "openai/gpt-oss-120b": (0.15, 0.60),
+}
+
+# Web calculator provider presets: (display_name, provider_name, tag)
+WEB_PROVIDERS: list[tuple[str, str, str]] = [
+    ("Azure · Sweden Central", "Azure", "azure/swedencentral"),
+    ("Google Vertex · eu", "Google", "google-vertex/europe"),
+    ("Mistral · eu (FR)", "Mistral", "mistral/eu"),
+    ("Nebius · Finland", "Nebius", "nebius/eu-north1"),
+    ("Amazon Bedrock · eu-west-1", "Amazon Bedrock", "amazon-bedrock/eu-west-1"),
+    ("Google Vertex · us", "Google", "google-vertex/us"),
+    ("Amazon Bedrock · us", "Amazon Bedrock", "amazon-bedrock/us"),
+    ("Crusoe", "Crusoe", "crusoe"),
+    ("CoreWeave", "CoreWeave", "coreweave"),
+    ("DeepInfra", "DeepInfra", "deepinfra"),
+    ("Fireworks · us", "Fireworks", "fireworks/us"),
+    ("Together · us", "Together", "together/us"),
+    ("OpenAI (US + ERCOT BTM)", "OpenAI", "openai"),
+    ("Groq", "Groq", "groq"),
+    ("Cerebras", "Cerebras", "cerebras"),
+    ("SambaNova", "SambaNova", "sambanova"),
+    ("Tenstorrent", "Tenstorrent", "tenstorrent"),
+    ("xAI (TVA + BTM gas)", "xAI", "xai"),
+    ("Alibaba (SG)", "Alibaba", "alibaba"),
+    ("DeepSeek (H800)", "DeepSeek", "deepseek"),
+    ("Chutes", "Chutes", "chutes"),
+]
+
+# Static cloud-region -> Electricity Maps zone map matching grid.py / test_calculator_parity.py
+CLOUD_MAP: dict[str, str] = {
+    "aws:us-east-1": "US-MIDA-PJM",
+    "aws:us-east-2": "US-MIDA-PJM",
+    "aws:us-west-2": "US-NW-PACW",
+    "aws:eu-west-1": "IE",
+    "gcp:us-central1": "US-MIDW-MISO",
+    "gcp:us-east5": "US-MIDA-PJM",
+    "gcp:europe-west1": "BE",
+    "azure:swedencentral": "SE-SE3",
+    "azure:eastus": "US-MIDA-PJM",
+    "azure:eastus2": "US-MIDA-PJM",
+}
+
+HW_SHORT_LABELS: dict[str, str] = {
+    "h100": "NVIDIA H100",
+    "h800": "NVIDIA H800",
+    "h200": "NVIDIA H200",
+    "b200": "NVIDIA B200",
+    "b300": "NVIDIA B300",
+    "gb200": "NVIDIA GB200",
+    "gb300": "NVIDIA GB300",
+    "mi355x": "AMD MI355X",
+    "mi300x": "AMD MI300X",
+    "mi325x": "AMD MI325X",
+}
+
+
+def _js(obj) -> str:
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
+def _weights_dict(spec) -> dict[str, float]:
+    if isinstance(spec, str):
+        return {spec.lower(): 1.0}
+    tot = sum(spec.values()) or 1.0
+    return {k.lower(): round(float(v) / tot, 4) for k, v in spec.items()}
+
+
+def build_generated_block() -> str:
+    lines: list[str] = [BEGIN_MARKER]
+
+    # 1. Core physics & embodied constants
+    lines.append(
+        f"const A={tc.ALPHA},BE={tc.BETA},G={tc.GAMMA},"
+        f"LIFE={tc.LIFETIME_S},LIFE_LO={tc.LIFETIME_S_LOW},LIFE_HI={tc.LIFETIME_S_HIGH},"
+        f"SRV_EMB_KG={tc.SERVER_EMBODIED_KG},GPU_EMB_KG={tc.GPU_EMBODIED_KG};"
+    )
+    lines.append(
+        f"const D_AW={tc.DENSE_A_W_J_PER_GB},D_C={tc.DENSE_C_J_PER_B_TOK_H100},"
+        f"D_MIN_B={tc.DENSE_MIN_PARAMS_B},ML_REF_CTX={tc.MLENERGY_REF_CONTEXT},"
+        f"ML_FOLD_IN={tc.MLENERGY_FOLDED_IN_PER_OUT},KAPPA_MOE={tc.KAPPA_MOE_GPU};"
+    )
+    lines.append(
+        f"const D_B_BAND={_js(list(tc.DENSE_BATCH_BAND))},"
+        f"D_FIT={_js(list(tc.DENSE_FIT_RESIDUAL_BAND))},"
+        f"KAPPA_BAND={_js(list(tc.KAPPA_MOE_BAND))},"
+        f"FP4_PEN={_js(list(tc.FP4_EMULATION_PENALTY_BAND))};"
+    )
+    lines.append(f"const QBYTES={_js(tc.QUANT_TO_BYTES)};")
+    lines.append(
+        f"const PRE_WH_B={tc.PREFILL_WH_PER_B_ACTIVE_BF16},"
+        f"MFU={_js(list(tc.PREFILL_MFU_BAND))},"
+        f"CREAD={_js(list(tc.CACHE_READ_FRACTION_BAND))};"
+    )
+    lines.append(
+        f"const IDLE={_js([tc.IDLE_OVERHEAD_LOW, tc.IDLE_OVERHEAD_MID, tc.IDLE_OVERHEAD_HIGH_B64])},"
+        f"IT_RATIO={_js(list(tc.IT_TO_GPU_RATIO_BAND))};"
+    )
+    pue_cls = {k: list(v) for k, v in tc.PUE_CLASS_BANDS.items()}
+    lines.append(f"const PUE_CLS={_js(pue_cls)};")
+    lines.append(f"const PUE_DEF={_js(list(tc.DEFAULT_PUE_BAND))};")
+
+    # 2. Annual zone intensities & cloud mapping
+    zi = {z: e["intensity"] for z, e in tc.ANNUAL_INTENSITY.items()}
+    direct_z = [
+        z for z, e in tc.ANNUAL_INTENSITY.items()
+        if "direct" in (e.get("basis") or "") and "lifecycle" not in (e.get("basis") or "")
+    ]
+    lines.append(f"const ZI={_js(zi)};")
+    lines.append(f"const DIRECT_Z=new Set({_js(direct_z)});")
+    lines.append(f"const CLOUD={_js(CLOUD_MAP)};")
+    gr = {k: tc._DB["groups"][k] for k in ("US", "GLOBAL")}
+    lines.append(f"const GR={_js(gr)};")
+
+    # 3. Hardware table & non-GPU bands
+    hw_specs = tc.PROVIDER_HARDWARE["hardware"]
+    hw_lines = ["const HW={"]
+    hw_items = list(hw_specs.items())
+    for idx, (k, sp) in enumerate(hw_items):
+        entry = {
+            "lbl": HW_SHORT_LABELS.get(k, sp["label"]),
+            "memGb": sp["mem_gb"],
+            "gpuEmbKg": sp["gpu_embodied_kg"],
+            "srvEmbKg": sp["server_embodied_kg"],
+            "fp4": bool(sp["fp4_native"]),
+            "moe": sp["mult_moe"],
+            "dense": sp["mult_dense"],
+        }
+        comma = "," if idx < len(hw_items) - 1 else ""
+        hw_lines.append(f" {k}:{_js(entry)}{comma}")
+    hw_lines.append("};")
+    lines.extend(hw_lines)
+
+    ng_profs = tc.PROVIDER_HARDWARE.get("non_gpu_profiles", {})
+    non_gpu_bands = {k.lower(): v["mult_band"] for k, v in ng_profs.items()}
+    lines.append(f"const NON_GPU_BANDS={_js(non_gpu_bands)};")
+
+    # 4. Models: [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv, routing]
+    lines.append("// [name, id, totalB, activeB, nativeBits, arch, Lstar, Lkv, routing]")
+    m_lines = ["const MODELS=["]
+    for idx, (lbl, mid) in enumerate(WEB_MODELS):
+        tot_b, act_b = tc.MODELS[mid]
+        nat_q = tc.MODEL_NATIVE_QUANT.get(mid)
+        nat_bits = tc.QUANT_TO_BITS.get(nat_q, tc.QUANT_BITS) if nat_q else tc.QUANT_BITS
+        arch = tc.model_arch(mid, tot_b, act_b)
+        l_star, l_kv = tc.model_context_profile(mid, tot_b, act_b)
+        rt = list(tc.MOE_ROUTING[mid]) if mid in tc.MOE_ROUTING else None
+        row = [lbl, mid, tot_b, act_b, nat_bits, arch, int(l_star), int(l_kv), rt]
+        comma = "," if idx < len(WEB_MODELS) - 1 else ""
+        m_lines.append(f" {_js(row)}{comma}")
+    m_lines.append("];")
+    lines.extend(m_lines)
+    lines.append(f"const MODEL_PRICES={_js(INDICATIVE_PRICES_PER_M)};")
+
+    # 5. Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p25, p50, p75, nPoints]
+    lines.append("// Single-GPU InferenceX rows [gpu, precBits, scenario, basis, p25, p50, p75, nPoints]")
+    ix_out: dict[str, list] = {}
+    for _, mid in WEB_MODELS:
+        if mid not in tc.INFERENCEX_POWER:
+            continue
+        rows = []
+        for r in tc.INFERENCEX_POWER[mid].get("rows", []):
+            if r.get("basis") == "gpu_tdp_provisioned":
+                continue
+            use_it = r["basis"] in {"both", "it_modeled"} and r.get("it_j_p50") is not None
+            pref = "it_j_" if use_it else "gpu_j_"
+            rows.append([
+                r["gpu_family"],
+                tc.QUANT_TO_BITS.get(r["precision"], 16),
+                r["scenario"],
+                "it" if use_it else "gpu",
+                round(float(r.get(f"{pref}p25", r[f"{pref}p10"])), 4),
+                round(float(r[f"{pref}p50"]), 4),
+                round(float(r.get(f"{pref}p75", r[f"{pref}p90"])), 4),
+                int(r["n_points"]),
+            ])
+        ix_out[mid] = rows
+    lines.append(f"const IX_ROWS={_js(ix_out)};")
+    lines.append(
+        'const IX_SHOW=['
+        '["openai/gpt-oss-120b","b200",4],["openai/gpt-oss-120b","h200",4],'
+        '["deepseek/deepseek-r1","b200",4],["deepseek/deepseek-r1","h200",8],'
+        '["moonshotai/kimi-k2.5","b200",4],["z-ai/glm-5","b200",8],'
+        '["qwen/qwen3.5-397b-a17b","b200",8],["minimax/minimax-m2.5","h100",8]'
+        '];'
+    )
+
+    # 6. BTM specs & providers (exact pueBand & pueSrc computed by token_carbon.provider_pue_band)
+    lines.append('const P=d=>d.flatMap(z=>z[0]=="@"?GR[z.slice(1)]:[z]);')
+
+    def _btm_obj(prov_name: str) -> dict | None:
+        b = tc.provider_btm_spec(prov_name)
+        if not b:
+            return None
+        return {
+            "zones": list(b["zones"]),
+            "f": b["f_btm"],
+            "efDir": b["ef_direct"],
+            "efLife": b["ef_lifecycle"],
+        }
+
+    xai_btm = _btm_obj("xAI")
+    oai_btm = _btm_obj("OpenAI")
+    lines.append(
+        f'const BTM_XAI={{zones:new Set({_js(xai_btm["zones"])}),f:{_js(xai_btm["f"])},'
+        f'efDir:{_js(xai_btm["efDir"])},efLife:{_js(xai_btm["efLife"])}}};'
+    )
+    lines.append(
+        f'const BTM_OAI={{zones:new Set({_js(oai_btm["zones"])}),f:{_js(oai_btm["f"])},'
+        f'efDir:{_js(oai_btm["efDir"])},efLife:{_js(oai_btm["efLife"])}}};'
+    )
+
+    pdefs = tc.PROVIDER_HARDWARE.get("provider_defaults", {})
+    gf = tc.PROVIDER_HARDWARE.get("global_fallback", {})
+    lines.append("// [name, tag, conf, pueBand, pueSrc, zones, hwLargeMoe, hwDense, chip, btm]")
+    p_lines = ["const PROV=["]
+    for idx, (disp, pname, tag) in enumerate(WEB_PROVIDERS):
+        pe = tc.PROVIDER_ZONES[pname]
+        tag_arg = tag if "/" in tag else None
+        raw_zones, conf_full = tc.provider_zones(pname, tag_arg)
+        conf_base = conf_full.split()[0]
+        pue_band, pue_src = tc.provider_pue_band(pname, zones=raw_zones)
+        if pname in tc.NON_GPU_PROVIDERS:
+            hw_moe = {"h100": 1.0}
+            hw_den = {"h100": 1.0}
+            chip = ng_profs.get(pname, {}).get("label", tc.NON_GPU_PROVIDERS[pname])
+        else:
+            pd = pdefs.get(pname)
+            hw_moe = _weights_dict(pd["large_moe"] if pd else gf["large_moe"])
+            hw_den = _weights_dict(pd["dense_or_small"] if pd else gf["dense_or_small"])
+            chip = None
+        btm_ref = "BTM_XAI" if pname == "xAI" else ("BTM_OAI" if pname == "OpenAI" else "null")
+        # Keep original raw tag/zone list (compact @US / @GLOBAL when matching)
+        z_src = raw_zones
+        if raw_zones == tc._DB["groups"]["US"]:
+            z_src = ["@US"]
+        elif raw_zones == tc._DB["groups"]["GLOBAL"]:
+            z_src = ["@GLOBAL"]
+        row_prefix = (
+            f"[{_js(disp)},{_js(tag)},{_js(conf_base)},{_js(list(pue_band))},{_js(pue_src)},"
+            f"{_js(z_src)},{_js(hw_moe)},{_js(hw_den)},{_js(chip)},{btm_ref}]"
+        )
+        comma = "," if idx < len(WEB_PROVIDERS) - 1 else ""
+        p_lines.append(f" {row_prefix}{comma}")
+    p_lines.append("].map(([name,tag,conf,pueBand,pueSrc,z,hwMoe,hwDen,chip,btm],idx)=>{")
+    p_lines.append(" const raw=P(z);const zones=[...new Set(raw.map(x=>CLOUD[x]||x))];")
+    p_lines.append(' const puePub=pueSrc.startsWith("published");')
+    p_lines.append(" return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub,zones,hwMoe,hwDen,chip,btm,src:raw};")
+    p_lines.append("});")
+    lines.extend(p_lines)
+
+    # 7. Provider confidence summary counts (derived directly from provider_zones.json)
+    conf_counts = {"official": 0, "declared": 0, "reported": 0, "inferred": 0, "unknown": 0}
+    for e in tc.PROVIDER_ZONES.values():
+        c = e.get("confidence", "unknown")
+        if c in conf_counts:
+            conf_counts[c] += 1
+    conf_js = [
+        ["official", conf_counts["official"], "var(--teal)"],
+        ["declared", conf_counts["declared"], "color-mix(in srgb,var(--teal) 55%,var(--bg))"],
+        ["reported", conf_counts["reported"], "color-mix(in srgb,var(--teal) 25%,var(--bg))"],
+        ["inferred", conf_counts["inferred"], "color-mix(in srgb,var(--claret) 35%,var(--bg))"],
+        ["unknown", conf_counts["unknown"], "var(--claret)"],
+    ]
+    lines.append(f"const CONF={_js(conf_js)};")
+    lines.append(END_MARKER)
+    return "\n".join(lines)
+
+
+def sync_html(check_only: bool = False) -> bool:
+    html = HTML_PATH.read_text()
+    if BEGIN_MARKER not in html or END_MARKER not in html:
+        raise RuntimeError(f"Missing sync markers in {HTML_PATH}")
+    start = html.index(BEGIN_MARKER)
+    end = html.index(END_MARKER) + len(END_MARKER)
+    current = html[start:end]
+    generated = build_generated_block()
+    if current == generated:
+        return True
+    if check_only:
+        return False
+    updated = html[:start] + generated + html[end:]
+    HTML_PATH.write_text(updated)
+    return True
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Sync docs/index.html constants from Python/JSON sources.")
+    ap.add_argument("--check", action="store_true", help="Exit 1 if docs/index.html is out of sync.")
+    args = ap.parse_args()
+    ok = sync_html(check_only=args.check)
+    if args.check:
+        if ok:
+            print("OK: docs/index.html constants are in sync with Python/JSON sources.")
+            return 0
+        print("FAIL: docs/index.html constants are out of sync. Run: python3 scripts/sync_web_constants.py", file=sys.stderr)
+        return 1
+    print(f"Updated {HTML_PATH} constants from Python/JSON sources.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

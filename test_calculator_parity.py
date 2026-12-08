@@ -40,6 +40,13 @@ def _extract_js() -> str:
 
 
 class CalculatorParityTests(unittest.TestCase):
+    def test_web_constants_in_sync_with_python(self):
+        from scripts import sync_web_constants as swc
+        self.assertTrue(
+            swc.sync_html(check_only=True),
+            "docs/index.html constants are out of sync with Python/JSON; run: python3 scripts/sync_web_constants.py",
+        )
+
     @unittest.skipUnless(shutil.which("node"), "node binary not available")
     def test_js_syntax_valid(self):
         js = _extract_js()
@@ -83,6 +90,7 @@ const out = CASES.map(c => {
     name: c.name, tier: e.tier,
     e_lo: meterLo, e_mid: meter, e_hi: meterHi,
     g_lo: useLo, g_mid: useMid, g_hi: useHi,
+    emb_mid: e.emb / 1000,
   };
 });
 console.log(JSON.stringify(out));
@@ -115,6 +123,7 @@ console.log(JSON.stringify(out));
                         ("g_lo", fp.usage_g_low),
                         ("g_mid", fp.usage_g_mid),
                         ("g_hi", fp.usage_g_high),
+                        ("emb_mid", fp.embodied_g),
                     ]:
                         rel = abs(jr[key] - py_val) / max(py_val, 1e-12)
                         self.assertLessEqual(
