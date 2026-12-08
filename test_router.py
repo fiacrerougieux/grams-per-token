@@ -246,6 +246,140 @@ class RouterTests(unittest.TestCase):
         self.assertLess(mm_glm["g_per_solved"], by_key["glm-5"]["std_pjm_g_per_solved"])
         self.assertLess(mm_glm["noisy_resolved_pct"], mm_glm["resolved_pct"])
 
+    @mock.patch("grid.intensity", return_value=None)
+    def test_same_hardware_retains_unshared_serving_load_uncertainty(self, *_):
+        # Two pinned endpoints on identical HW (h200 fp8) with a modest ~1.4x grid gap (BE vs IE? Use CISO ~255 vs MIDA-PJM ~355)
+        eps_modest = [
+            {"provider_name": "DeepInfra", "tag": "deepinfra/fp8", "quantization": "fp8", "status": 0},
+            {"provider_name": "Together", "tag": "together/fp8", "quantization": "fp8", "status": 0},
+        ]
+        # Pin both to single zones with ~1.4x intensity ratio and identical H200 hardware
+        zone_modest = {"DeepInfra": (["US-CAL-CISO"], "official"), "Together": (["US-MIDA-PJM"], "official")}
+        with mock.patch("token_carbon.provider_zones", side_effect=lambda p, *_: zone_modest[p]), \
+             mock.patch("token_carbon.resolve_hardware", return_value={
+                 "hardware_class": "h200", "weights": {"h200": 1.0}, "mult_band": (0.8, 0.9, 1.0),
+                 "hardware_source": "test", "is_non_gpu": False,
+             }):
+            ranked_m = router.rank_endpoints(eps_modest, model="qwen/qwen3-32b", strategy="mid", rank_by="carbon")
+            tie_m = router.confidence_tie_set(ranked_m)
+            # Modest grid gap on same hardware must abstain because provider serving load is unobserved.
+            self.assertTrue(tie_m["abstain"])
+            self.assertLess(tie_m["min_prob_lower"], 0.85)
+
+            # Matching throughput telemetry narrows unshared load sigma vs diverging throughput telemetry.
+            eps_matched = [
+                {**eps_modest[0], "throughput_last_30m": {"p50": 80.0}},
+                {**eps_modest[1], "throughput_last_30m": {"p50": 85.0}},
+            ]
+            eps_div = [
+                {**eps_modest[0], "throughput_last_30m": {"p50": 30.0}},
+                {**eps_modest[1], "throughput_last_30m": {"p50": 120.0}},
+            ]
+            r_match = router.rank_endpoints(eps_matched, model="qwen/qwen3-32b", strategy="mid", rank_by="carbon")
+            r_div = router.rank_endpoints(eps_div, model="qwen/qwen3-32b", strategy="mid", rank_by="carbon")
+            self.assertGreater(router.paired_prob_lower(r_match[0], r_match[1]),
+                               router.paired_prob_lower(r_div[0], r_div[1]))
+
+        # Large ~7x grid gap (SE-SE3 vs IE) on same hardware still yields a confident winner.
+        zone_wide = {"DeepInfra": (["SE-SE3"], "official"), "Together": (["IE"], "official")}
+        with mock.patch("token_carbon.provider_zones", side_effect=lambda p, *_: zone_wide[p]), \
+             mock.patch("token_carbon.resolve_hardware", return_value={
+                 "hardware_class": "h200", "weights": {"h200": 1.0}, "mult_band": (0.8, 0.9, 1.0),
+                 "hardware_source": "test", "is_non_gpu": False,
+             }):
+            ranked_w = router.rank_endpoints(eps_modest, model="qwen/qwen3-32b", strategy="mid", rank_by="carbon")
+            tie_w = router.confidence_tie_set(ranked_w)
+            self.assertFalse(tie_w["abstain"])
+            self.assertGreaterEqual(tie_w["min_prob_lower"], 0.85)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_cache_aware_session_stickiness_penalizes_switching(self, *_):
+        # Incumbent DeepInfra on dirtier grid (US-MIDA-PJM) vs challenger Together on cleaner grid (US-CAL-CISO),
+        # identical hardware, 16k prompt with 15k cached tokens and 200 output tokens.
+        eps = [
+            {
+                "provider_name": "DeepInfra", "tag": "deepinfra/fp8", "quantization": "fp8", "status": 0,
+                "pricing": {"prompt": "0.000001", "completion": "0.000002", "input_cache_read": "0.0000001"},
+            },
+            {
+                "provider_name": "Together", "tag": "together/fp8", "quantization": "fp8", "status": 0,
+                "pricing": {"prompt": "0.000001", "completion": "0.000002", "input_cache_read": "0.0000001"},
+            },
+        ]
+        zmap = {"DeepInfra": (["US-MIDA-PJM"], "official"), "Together": (["US-CAL-CISO"], "official")}
+        with mock.patch("token_carbon.provider_zones", side_effect=lambda p, *_: zmap[p]), \
+             mock.patch("token_carbon.resolve_hardware", return_value={
+                 "hardware_class": "h200", "weights": {"h200": 1.0}, "mult_band": (0.8, 0.9, 1.0),
+                 "hardware_source": "test", "is_non_gpu": False,
+             }):
+            # Without session stickiness, cleaner-grid Together wins.
+            stateless = router.rank_endpoints(
+                eps, model="meta-llama/llama-3.3-70b-instruct", strategy="mid", rank_by="carbon",
+                prompt_tokens=16000, cached_tokens=15000, output_tokens=200,
+            )
+            self.assertEqual(stateless[0].tag, "together/fp8")
+
+            # With warm cache on DeepInfra, switching to Together incurs cold prefill -> DeepInfra stays #1!
+            sticky = router.rank_endpoints(
+                eps, model="meta-llama/llama-3.3-70b-instruct", strategy="mid", rank_by="carbon",
+                prompt_tokens=16000, cached_tokens=15000, output_tokens=200,
+                current_provider="DeepInfra",
+            )
+            self.assertEqual(sticky[0].tag, "deepinfra/fp8")
+            self.assertTrue(sticky[0].cache_warm)
+            self.assertIsNotNone(sticky[0].cache_breakeven_grid_ratio)
+            self.assertLess(sticky[0].cache_breakeven_grid_ratio, 0.9)
+            self.assertFalse(sticky[1].cache_warm)
+            self.assertGreater(sticky[1].cache_switch_penalty_g, 0.0)
+            self.assertGreater(sticky[1].cache_switch_penalty_usd, 0.0)
+            tbl = router.format_table(sticky, strategy="mid")
+            self.assertIn("Cache stickiness:", tbl)
+            self.assertIn("[cold-cache]", tbl)
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_feasibility_gates_filter_and_min_violation_fallback(self, *_):
+        eps = [
+            {
+                "provider_name": "Azure", "tag": "azure/swedencentral", "quantization": "bf16", "status": 0,
+                "latency_last_30m": {"p50": 6000.0}, "throughput_last_30m": {"p50": 15.0}, "uptime_last_30m": 92.0,
+            },
+            {
+                "provider_name": "Amazon Bedrock", "tag": "amazon-bedrock/eu-west-1", "quantization": "bf16", "status": 0,
+                "latency_last_30m": {"p50": 900.0}, "throughput_last_30m": {"p50": 65.0}, "uptime_last_30m": 99.8,
+            },
+            {
+                "provider_name": "Google", "tag": "google-vertex/europe", "quantization": "bf16", "status": 0,
+                "latency_last_30m": {"p50": 1200.0}, "throughput_last_30m": {"p50": 55.0}, "uptime_last_30m": 99.5,
+            },
+        ]
+        with mock.patch("grid.data_centers", return_value=FAKE_DCS):
+            # Strict gate excludes slow/flaky azure/swedencentral even though Sweden has the cleanest grid.
+            gated = router.rank_endpoints(eps, max_latency_ms=2000.0, min_tps=40.0, min_uptime=0.99)
+            self.assertEqual([s.tag for s in gated], ["google-vertex/europe", "amazon-bedrock/eu-west-1"])
+            self.assertTrue(all(s.feasible for s in gated))
+
+            # Impossible gate triggers GAR-style minimum-violation fallback rather than returning empty.
+            fallback = router.rank_endpoints(eps, max_latency_ms=500.0)
+            self.assertEqual(len(fallback), 3)
+            self.assertFalse(fallback[0].feasible)
+            # 900ms has smallest violation vs 1200ms and 6000ms.
+            self.assertEqual(fallback[0].tag, "amazon-bedrock/eu-west-1")
+            self.assertIn("Feasibility fallback:", router.format_table(fallback))
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_compare_policies_includes_carbon_blind_default_and_audit_static(self, *_):
+        from scripts import audit_router_baselines as arb
+        with mock.patch("grid.data_centers", return_value=FAKE_DCS):
+            ranked = router.rank_endpoints(SAMPLE_ENDPOINTS[:4], model="meta-llama/llama-3.3-70b-instruct", rank_by="carbon")
+        cmp = router.compare_policies(ranked, strategy="high")
+        self.assertIsNotNone(cmp["carbon_blind_mean"])
+        self.assertIsNotNone(cmp["median_endpoint"])
+        self.assertGreater(cmp["carbon_blind_mean"]["attributed_carbon_high_diff_pct"], 0.0)
+
+        audit = arb.run_audit({"meta-llama/llama-3.3-70b-instruct": SAMPLE_ENDPOINTS[:4]}, offline_grid=True)
+        self.assertIn("static_annual", audit["summary_high"])
+        self.assertIn("carbon_blind_mean", audit["summary_high"])
+
 
 if __name__ == "__main__":
     unittest.main()

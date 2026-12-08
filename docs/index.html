@@ -215,6 +215,7 @@ footer{font-size:13px;color:var(--mute)}
     <div class="ctl"><label for="model">Model</label><select id="model"></select><span class="hint">Open-weight models only; closed models (<a href="#limits">GPT, Claude, Gemini, Grok</a>) do not publish sizes.</span></div>
     <div class="ctl"><label for="prov">Provider endpoint</label><select id="prov"></select></div>
     <div class="ctl"><label for="hw">Accelerator fleet</label><select id="hw"></select></div>
+    <div class="ctl"><label for="reg">Serving concurrency</label><select id="reg"><option value="single_node">Standard shared API (B=64)</option><option value="interactive">Interactive / light load (B=8)</option><option value="single_stream">Single-stream agent (B=1)</option></select></div>
     <div class="ctl"><label for="out">Output tokens</label><output id="outv"></output><input type="range" id="out" min="50" max="4000" step="50" value="500"></div>
     <div class="ctl"><label for="inp">Uncached input / cache write</label><output id="inpv"></output><input type="range" id="inp" min="0" max="32000" step="250" value="1500"></div>
     <div class="ctl"><label for="cac">Cached input (cache read)</label><output id="cacv"></output><input type="range" id="cac" min="0" max="64000" step="500" value="0"></div>
@@ -233,9 +234,10 @@ footer{font-size:13px;color:var(--mute)}
    <div class="cmp-head">
     <div>
      <h2>Compare Option A vs. Option B</h2>
-     <p class="small mute">Compares two model/provider choices on the same workload above using paired uncertainty probability <code>P(A &lt; B)</code>. Cancels shared model energy when model &amp; hardware match and abstains when bands overlap (<code>15% &lt; P &lt; 85%</code>).</p>
+     <p class="small mute">Compares two model/provider choices on the same workload above using paired uncertainty probability <code>P(A &lt; B)</code>. Cancels shared model/hardware error when identical while retaining unshared provider serving-load uncertainty, and abstains when bands overlap (<code>15% &lt; P &lt; 85%</code>).</p>
     </div>
     <div class="cmp-actions">
+     <label class="cmp-btn" style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="cmpStickA"> Warm cache on A (switching to B pays cold prefill)</label>
      <button type="button" class="cmp-btn" id="cmpSyncA">Sync A from calculator ↑</button>
      <button type="button" class="cmp-btn" id="cmpSwap">Swap A ⇄ B</button>
     </div>
@@ -471,6 +473,7 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"
 const A=1.17e-06,BE=-0.0112,G=4.05e-05,LIFE=157680000,LIFE_LO=189216000,LIFE_HI=126144000,SRV_EMB_KG=5700,GPU_EMB_KG=164;
 const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,ML_FOLD_IN=0.75,KAPPA_MOE=3.0;
 const D_B_BAND=[16,256],D_FIT=[0.75,1.0,1.35],KAPPA_BAND=[0.7,1.0,1.45],FP4_PEN=[1.0,1.0,1.0];
+const REGIMES={"single_node":[64,[16,256]],"interactive":[8,[2,32]],"single_stream":[1,[1,4]]},UNSHARED_LOAD=[0.65,1.0,1.6];
 const QBYTES={"4":0.53,"6":0.75,"8":1.0,"16":2.0,"32":4.0};
 const PRE_WH_B=7.9e-07,MFU=[0.65,0.5,0.35],CREAD=[0.02,0.05,0.1];
 const IDLE=[1.0,1.11,1.25],IT_RATIO=[1.3,1.4,1.5];
@@ -673,24 +676,27 @@ function multBand(hw,isMoe,qb=16){
  for(const[g,wt]of Object.entries(hw.w)){const a=hwMult(g,isMoe,qb);lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
 }
-function estimateIT(m,p,out,u,c,gen,hwSel){
+function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
  const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe,m[4]);
  const useTwoDen=(!isMoe)&&m[2]>=D_MIN_B,useRtMoe=isMoe&&!!m[8];
  const useEco=(!isMoe)&&m[2]<D_MIN_B;
- const bLo=(useTwoDen||useRtMoe)?D_B_BAND[1]:64,bHi=(useTwoDen||useRtMoe)?D_B_BAND[0]:8;
+ const rg=REGIMES[reg]||REGIMES.single_node;
+ const bMid=(useTwoDen||useRtMoe||reg!=="single_node")?rg[0]:64;
+ const bLo=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][1]:64;
+ const bHi=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][0]:8;
  const pLo=physH100(m,out,u,c,gen,bLo,MFU[0],CREAD[0],m[4],useEco,"skewed");
- const pMid=physH100(m,out,u,c,gen,64,MFU[1],CREAD[1],m[4],useEco,"skewed");
+ const pMid=physH100(m,out,u,c,gen,bMid,MFU[1],CREAD[1],m[4],useEco,"skewed");
  const pB8=physH100(m,out,u,c,gen,bHi,MFU[2],CREAD[2],m[4],useEco,"skewed");
- const pUni=useRtMoe?physH100(m,out,u,c,gen,64,MFU[1],CREAD[1],m[4],false,"uniform"):null;
- const p16=m[4]<16?physH100(m,out,u,c,gen,64,MFU[2],CREAD[2],16,useEco,"skewed"):null;
+ const pUni=useRtMoe?physH100(m,out,u,c,gen,bMid,MFU[1],CREAD[1],m[4],false,"uniform"):null;
+ const p16=m[4]<16?physH100(m,out,u,c,gen,bMid,MFU[2],CREAD[2],16,useEco,"skewed"):null;
  const[hwGpus,hwEmbKg]=hwEmbProfile(m[2],m[4],hw.w);
  const[,hwEmbKg16]=m[4]<16?hwEmbProfile(m[2],16,hw.w):[hwGpus,hwEmbKg];
  const embLo=(gen/(bLo*LIFE_LO))*hwEmbKg*1e6*IDLE[0];
- const embMid=(gen/(64*LIFE))*hwEmbKg*1e6*IDLE[1];
+ const embMid=(gen/(bMid*LIFE))*hwEmbKg*1e6*IDLE[1];
  const embHi=Math.max(
   (gen/(bHi*LIFE_HI))*hwEmbKg*1e6,
-  (gen/(64*LIFE_HI))*hwEmbKg*1e6*IDLE[2],
-  m[4]<16?(gen/(64*LIFE_HI))*hwEmbKg16*1e6*IDLE[1]:0
+  (gen/(bMid*LIFE_HI))*hwEmbKg*1e6*IDLE[2],
+  m[4]<16?(gen/(bMid*LIFE_HI))*hwEmbKg16*1e6*IDLE[1]:0
  );
  const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
@@ -706,7 +712,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
    for(const[g,wt]of Object.entries(hw.w)){
     const r=hits[g],uR=r[2]==="1k/1k"?1000:8000,oR=1000;
     const gR=predDur(m[3],oR,uR,0,r[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,r[1]);
+    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,r[1]);
     const tr=eR.server>0?eA.server/eR.server:out/oR;
     const[j25,j50,j75,bl]=rowItJ(r);
     if(bl.includes("gpu"))hasGpu=true;
@@ -722,7 +728,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
     const sm=hwMult(sr[0],isMoe,sr[1]);
     const rM=mb[1]/sm[1];
     const uR=sr[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,sr[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,sr[1]);
+    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,sr[1]);
     const tr=eR.server>0?eA.server/eR.server:out/oR;
     const[j25,j50,j75,bl]=rowItJ(sr);
     lo=(j25*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j75*oR/3600)*tr*rM;
@@ -752,7 +758,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
     const sm=hwMult(ar[0],true,ar[1]);
     const sM=pScale*(mb[1]/sm[1]);
     const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,64,0.50,0.05,ar[1]);
+    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,ar[1]);
     const tr=eR.server>0?eA.server/eR.server:out/oR;
     const[j25,j50,j75,bl]=rowItJ(ar);
     lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
@@ -780,15 +786,15 @@ function estimateIT(m,p,out,u,c,gen,hwSel){
  }
  itLo=Math.min(itLo,itMid);itHi=Math.max(itHi,itMid);
  const activeMid=itMid/IDLE[1];
- return{tier,hw,mb,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,emb:embMid,embLo,embHi,ixHit};
+ return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,emb:embMid,embLo,embHi,ixHit};
 }
-const S={m:10,p:9,hw:"auto",out:500,inp:1500,cac:0,tps:40};
+const S={m:10,p:9,hw:"auto",reg:"single_node",out:500,inp:1500,cac:0,tps:40};
 $("model").innerHTML=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
 $("prov").innerHTML=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join("");
 $("hw").innerHTML=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
 function calc(){
  const m=MODELS[S.m],p=PROV[S.p],gen=S.out/S.tps;
- const e=estimateIT(m,p,S.out,S.inp,S.cac,gen,S.hw);
+ const e=estimateIT(m,p,S.out,S.inp,S.cac,gen,S.hw,S.reg);
  const meter=p.pueBand[1]*e.itMid;
  const[meterLo,meterHi]=combineLogRss(meter,[[e.itLo,e.itMid,e.itHi],p.pueBand]);
  const zs=p.zones.map(z=>{const[lo,md,hi]=blendZone(z,p.btm);return{z,raw:ZI[z],lo,md,hi,blended:!!(p.btm&&p.btm.zones.has(z))}});
@@ -801,8 +807,8 @@ function render(){
  const r=calc(),{m,p,e}=r;
  const lo=r.useLo+e.embLo,mid=r.useMid+e.emb,hi=r.useHi+e.embHi;
  $("outv").textContent=S.out.toLocaleString("en");$("inpv").textContent=S.inp.toLocaleString("en");$("cacv").textContent=S.cac.toLocaleString("en");$("tpsv").textContent=S.tps+" tok/s · "+sig(r.gen,2)+" s";
- $("model").value=S.m;$("prov").value=S.p;$("hw").value=S.hw;
- $("cli").textContent=`python3 token_carbon.py "…" --model ${m[1]} --provider ${p.tag}${S.hw!=="auto"?" --hardware "+S.hw:""}`;
+ $("model").value=S.m;$("prov").value=S.p;$("hw").value=S.hw;$("reg").value=S.reg;
+ $("cli").textContent=`python3 token_carbon.py "…" --model ${m[1]} --provider ${p.tag}${S.hw!=="auto"?" --hardware "+S.hw:""}${S.reg!=="single_node"?" --regime "+S.reg:""}`;
  const ratio=lo>0?hi/lo:1;
  $("headline").textContent=`${m[0]} on ${p.name}: ${sig(lo)}–${sig(hi)} mg CO2e (mid ${sig(mid)}, ${sig(ratio,2)}× range).`;
  const tot=r.meter;
@@ -837,7 +843,7 @@ function render(){
  $("models").innerHTML=rows.map(x=>`<div class="row pick${x.i==S.m?" sel":""}" data-m="${x.i}"><span class="n">${esc(x.mm[0])}<small>${x.mm[2]}B / ${x.mm[3]}B active · ${x.mm[4]}b</small></span><span><div class="gpus">${"<i></i>".repeat(x.g)}${"<i class=q></i>".repeat(Math.max(0,x.g16-x.g))}</div><div class="hb" style="width:${(x.wh/wmax*100).toFixed(1)}%"></div></span><span class="val">${sig(x.wh,2)}</span></div>`).join("");
  const bars=[["Low (busy, 1.00× idle)",e.itLo,r.meterLo,p.pueBand[0],lo,0],["Mid (typical, 1.11× idle)",e.itMid,r.meter,p.pueBand[1],mid,e.idleAdd],["High (upper bound)",e.itHi,r.meterHi,p.pueBand[2],hi,e.itHi-e.itHi/IDLE[1]]];const smax=r.meterHi;
  $("stacks").innerHTML=bars.map(([l,it,mt,pu,co2,idl])=>{const rawSum=pu*it||1,sc=mt/rawSum,act=(it-idl)*sc,pre=act*(e.activeMid>0?e.preMid/e.activeMid:0),dec=act-pre,idlS=idl*sc,pueS=(pu-1)*it*sc;const parts=[[dec,"var(--teal)"],[pre,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],[idlS,"color-mix(in srgb,var(--claret) 45%,var(--bg))"],[pueS,"var(--rule)"]];return`<div style="margin:10px 0 4px;font-size:13.5px;display:flex;justify-content:space-between;gap:12px"><span>${l}</span><b style="white-space:nowrap">${sig(mt*1000)} mWh · ${sig(co2)} mg</b></div><div class="stack" style="width:${(mt/smax*100).toFixed(1)}%">${parts.map(([v,c])=>`<span style="width:${(v/mt*100).toFixed(2)}%;background:${c}"></span>`).join("")}</div>`}).join("");
- $("emb").textContent=`Embodied (${sig(e.hwGpus,2)} × ${e.hw.cls} GPUs + host chassis, 5 yr life, 1.11× idle): ${sig(e.emb,2)} mg at B=64 (band ${sig(e.embLo,2)}–${sig(e.embHi,2)} mg over 4–6 yr).`;
+ $("emb").textContent=`Embodied (${sig(e.hwGpus,2)} × ${e.hw.cls} GPUs + host chassis, 5 yr life, 1.11× idle): ${sig(e.emb,2)} mg at B=${e.bMid} (band ${sig(e.embLo,2)}–${sig(e.embHi,2)} mg over 4–6 yr).`;
  $("zonecap").textContent=`Claret = ${p.name} candidates.`;
  for(const el of $("rank").children)el.classList.toggle("sel",+el.dataset.p===S.p);
 }
@@ -864,7 +870,7 @@ function zones(){const cand=new Set(PROV[S.p].zones),X=v=>Math.min(100,v/720*100
  const X=v=>Math.min(100,v/720*100).toFixed(1);
  $("rank").innerHTML=rk.map(x=>`<div class="row pick" data-p="${x.p.idx}"><span class="n">${esc(x.p.tag)}${x.p.btm?'<span class="badge">BTM!</span>':""}<small>${x.p.conf} · PUE ${x.p.pueBand[0]===x.p.pueBand[2]?x.p.pue.toFixed(2):`${x.p.pueBand[0].toFixed(2)}–${x.p.pueBand[2].toFixed(2)}`}</small></span><span class="track"><span class="ln" style="left:${X(x.lo)}%;width:${Math.max(.6,X(x.hi)-X(x.lo))}%"></span><span class="m" style="left:${X(x.md)}%"></span></span><span class="val">${x.eff}</span></div>`).join("");}
 // --- Side-by-side Option A vs Option B comparison card ---
-const CS={ma:13,pa:3,ha:"auto",mb:10,pb:19,hb:"auto"};
+const CS={ma:13,pa:3,ha:"auto",mb:10,pb:19,hb:"auto",stickA:false};
 const mOpts=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
 const pOpts=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join("");
 const hOpts=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
@@ -876,9 +882,10 @@ function erfApprox(x){
  const y=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-0.284496736)*t+0.254829592)*t*Math.exp(-ax*ax);
  return s*y;
 }
-function evalOption(mIdx,pIdx,hwSel){
+function evalOption(mIdx,pIdx,hwSel,cacheWarm=true){
  const m=MODELS[mIdx],p=PROV[pIdx],gen=S.out/S.tps;
- const e=estimateIT(m,p,S.out,S.inp,S.cac,gen,hwSel);
+ const uTok=cacheWarm?S.inp:(S.inp+S.cac),cTok=cacheWarm?S.cac:0;
+ const e=estimateIT(m,p,S.out,uTok,cTok,gen,hwSel,S.reg);
  const meter=p.pueBand[1]*e.itMid;
  const[meterLo,meterHi]=combineLogRss(meter,[[e.itLo,e.itMid,e.itHi],p.pueBand]);
  const zs=p.zones.map(z=>blendZone(z,p.btm));
@@ -886,12 +893,17 @@ function evalOption(mIdx,pIdx,hwSel){
  const useMid=mdI*meter;
  const[useLo,useHi]=combineLogRss(useMid,[[meterLo,meter,meterHi],[loI,mdI,hiI]]);
  const[pIn,pOut]=MODEL_PRICES[m[1]]||[0.2,0.6];
- const cost=(S.inp*pIn+S.cac*pIn*0.10+S.out*pOut)/1e6;
- return{m,p,e,meterLo,meter,meterHi,loI,mdI,hiI,useLo,useMid,useHi,totLo:useLo+e.embLo,totMid:useMid+e.emb,totHi:useHi+e.embHi,cost};
+ const cost=(uTok*pIn+cTok*pIn*0.10+S.out*pOut)/1e6;
+ let coldPenaltyMg=0;
+ if(!cacheWarm&&S.cac>0){
+  const eW=estimateIT(m,p,S.out,S.inp,S.cac,gen,hwSel,S.reg);
+  coldPenaltyMg=Math.max(0,useMid-mdI*(p.pueBand[1]*eW.itMid));
+ }
+ return{m,p,e,cacheWarm,coldPenaltyMg,meterLo,meter,meterHi,loI,mdI,hiI,useLo,useMid,useHi,totLo:useLo+e.embLo,totMid:useMid+e.emb,totHi:useHi+e.embHi,cost};
 }
 function pairedProbLower(a,b){
  const z90=1.64485;
- const sameIt=a.m[1]===b.m[1]&&a.e.hw.cls===b.e.hw.cls&&a.m[4]===b.m[4];
+ const sameIt=a.m[1]===b.m[1]&&a.e.hw.cls===b.e.hw.cls&&a.m[4]===b.m[4]&&a.cacheWarm===b.cacheWarm;
  const sigOf=r=>{
   if(sameIt){
    const lo=r.loI*r.p.pueBand[0],hi=r.hiI*r.p.pueBand[2];
@@ -900,40 +912,46 @@ function pairedProbLower(a,b){
   return(r.useLo>0&&r.useHi>r.useLo)?Math.log(r.useHi/r.useLo)/(2*z90):0;
  };
  const ma=sameIt?a.mdI*a.p.pueBand[1]:a.useMid,mb=sameIt?b.mdI*b.p.pueBand[1]:b.useMid;
- const s=Math.hypot(sigOf(a),sigOf(b));
+ // Retain unshared provider serving-load uncertainty when comparing two different endpoints on identical HW
+ const sigLoadOne=(sameIt&&a.p.tag!==b.p.tag)?Math.log(UNSHARED_LOAD[2]/UNSHARED_LOAD[0])/(2*z90):0;
+ const s=Math.sqrt(sigOf(a)**2+sigOf(b)**2+2*sigLoadOne**2);
  if(s<=1e-9)return ma<mb?1:(ma>mb?0:0.5);
  return 0.5*(1+erfApprox((Math.log(mb/ma)/s)/Math.SQRT2));
 }
 function renderCompare(){
  $("cmpMa").value=CS.ma;$("cmpPa").value=CS.pa;$("cmpHa").value=CS.ha;
  $("cmpMb").value=CS.mb;$("cmpPb").value=CS.pb;$("cmpHb").value=CS.hb;
- const a=evalOption(CS.ma,CS.pa,CS.ha),b=evalOption(CS.mb,CS.pb,CS.hb);
+ $("cmpStickA").checked=CS.stickA;
+ const coldB=CS.stickA&&S.cac>0&&(CS.pa!==CS.pb||CS.ma!==CS.mb);
+ const a=evalOption(CS.ma,CS.pa,CS.ha,true),b=evalOption(CS.mb,CS.pb,CS.hb,!coldB);
  const pAltB=pairedProbLower(a,b);
  const winA=pAltB>=0.85,winB=(1-pAltB)>=0.85;
  $("cmpCardA").classList.toggle("win",winA);
  $("cmpCardB").classList.toggle("win",winB);
  const fillCard=(sfx,r,isWin)=>{
-  $(`cmpTag${sfx}`).textContent=isWin?"Confident lower-carbon":`Tier ${r.e.tier} · ${r.e.hw.cls}`;
+  $(`cmpTag${sfx}`).textContent=isWin?"Confident lower-carbon":`Tier ${r.e.tier} · ${r.e.hw.cls}${!r.cacheWarm?" · cold cache":""}`;
   $(`cmpKpi${sfx}`).innerHTML=
    `<div class="cmp-kpi"><div class="k">Meter energy</div><div class="v">${sig(r.meter*1000,2)} mWh</div><div class="s">${sig(r.meterLo*1000,2)}–${sig(r.meterHi*1000,2)} mWh</div></div>`
    +`<div class="cmp-kpi"><div class="k">Attributed CO2e</div><div class="v">${sig(r.totMid,2)} mg</div><div class="s">${sig(r.totLo,2)}–${sig(r.totHi,2)} mg</div></div>`
    +`<div class="cmp-kpi"><div class="k">Est. API cost</div><div class="v">$${(r.cost*1000)<0.01?(r.cost*1000).toFixed(4):(r.cost*1000).toFixed(3)}</div><div class="s">per 1k calls (list)</div></div>`;
-  $(`cmpMeta${sfx}`).textContent=`Grid ${Math.round(r.loI)}${r.hiI>r.loI?"–"+Math.round(r.hiI):""} g/kWh · PUE ${r.p.pueBand[0].toFixed(2)}–${r.p.pueBand[2].toFixed(2)} · Embodied ${sig(r.e.emb,2)} mg`;
+  const coldTxt=(!r.cacheWarm&&r.coldPenaltyMg>0)?` · +${sig(r.coldPenaltyMg,2)} mg cache miss`:"";
+  $(`cmpMeta${sfx}`).textContent=`Grid ${Math.round(r.loI)}${r.hiI>r.loI?"–"+Math.round(r.hiI):""} g/kWh · PUE ${r.p.pueBand[0].toFixed(2)}–${r.p.pueBand[2].toFixed(2)} · Embodied ${sig(r.e.emb,2)} mg (B=${r.e.bMid})${coldTxt}`;
  };
  fillCard("A",a,winA);
  fillCard("B",b,winB);
  const v=$("cmpVerdict");
+ const stickNote=coldB?` · switching from A forfeits ${S.cac.toLocaleString("en")} cached tok (+${sig(b.coldPenaltyMg,2)} mg)`:"";
  if(winA||winB){
   const w=winA?a:b,l=winA?b:a,wLbl=winA?"Option A":"Option B",prob=winA?pAltB:(1-pAltB);
   const diffPct=l.totMid>0?((l.totMid-w.totMid)/l.totMid*100):0;
   const costDelta=l.cost>0?((w.cost-l.cost)/l.cost*100):0;
   const costTxt=Math.abs(costDelta)<1?"similar list cost":`${costDelta>0?"+":""}${Math.round(costDelta)}% est. cost`;
   v.className="cmp-verdict ok";
-  v.innerHTML=`<div><span class="ptag" style="margin:0 8px 0 0">Confident winner</span><b>${wLbl} (${esc(w.m[0])} on ${esc(w.p.name)})</b> has <b>${Math.round(diffPct)}% lower</b> attributed CO2e midpoint (<code>P = ${(prob*100).toFixed(0)}%</code>).</div><div class="small mute">Trade-off: ${costTxt} · Scope 2 attribution (not guaranteed abatement)</div>`;
+  v.innerHTML=`<div><span class="ptag" style="margin:0 8px 0 0">Confident winner</span><b>${wLbl} (${esc(w.m[0])} on ${esc(w.p.name)})</b> has <b>${Math.round(diffPct)}% lower</b> attributed CO2e midpoint (<code>P = ${(prob*100).toFixed(0)}%</code>).</div><div class="small mute">Trade-off: ${costTxt}${stickNote} · Scope 2 attribution (not guaranteed abatement)</div>`;
  }else{
   const costDelta=b.cost>0?((a.cost-b.cost)/b.cost*100):0;
   v.className="cmp-verdict tie";
-  v.innerHTML=`<div><span class="ptag casc" style="margin:0 8px 0 0">Abstention · Tie</span><b>No confident carbon winner</b> (<code>P(A &lt; B) = ${(pAltB*100).toFixed(0)}%</code>): uncertainty bands overlap. Choose on quality, cost, or latency.</div><div class="small mute">Midpoints: A ${sig(a.totMid,2)} mg vs B ${sig(b.totMid,2)} mg · A vs B cost ${costDelta>0?"+":""}${Math.round(costDelta)}%</div>`;
+  v.innerHTML=`<div><span class="ptag casc" style="margin:0 8px 0 0">Abstention · Tie</span><b>No confident carbon winner</b> (<code>P(A &lt; B) = ${(pAltB*100).toFixed(0)}%</code>): uncertainty bands overlap (incl. unshared serving load). Choose on quality, cost, or latency.</div><div class="small mute">Midpoints: A ${sig(a.totMid,2)} mg vs B ${sig(b.totMid,2)} mg · A vs B cost ${costDelta>0?"+":""}${Math.round(costDelta)}%${stickNote}</div>`;
  }
 }
 for(const[id,key]of[["cmpMa","ma"],["cmpPa","pa"],["cmpMb","mb"],["cmpPb","pb"]]){
@@ -942,12 +960,14 @@ for(const[id,key]of[["cmpMa","ma"],["cmpPa","pa"],["cmpMb","mb"],["cmpPb","pb"]]
 for(const[id,key]of[["cmpHa","ha"],["cmpHb","hb"]]){
  $(id).addEventListener("input",e=>{CS[key]=e.target.value;renderCompare()});
 }
+$("cmpStickA").addEventListener("change",e=>{CS.stickA=e.target.checked;renderCompare()});
 $("cmpSyncA").addEventListener("click",()=>{CS.ma=S.m;CS.pa=S.p;CS.ha=S.hw;renderCompare()});
 $("cmpSwap").addEventListener("click",()=>{[CS.ma,CS.mb]=[CS.mb,CS.ma];[CS.pa,CS.pb]=[CS.pb,CS.pa];[CS.ha,CS.hb]=[CS.hb,CS.ha];renderCompare()});
 const sync=()=>{render();zones();renderCompare()};
 $("model").addEventListener("input",e=>{S.m=+e.target.value;sync()});
 $("prov").addEventListener("input",e=>{S.p=+e.target.value;sync()});
 $("hw").addEventListener("input",e=>{S.hw=e.target.value;render()});
+$("reg").addEventListener("input",e=>{S.reg=e.target.value;render();renderCompare()});
 $("models").addEventListener("click",e=>{const r=e.target.closest("[data-m]");if(r){S.m=+r.dataset.m;sync()}});
 $("rank").addEventListener("click",e=>{const r=e.target.closest("[data-p]");if(r){S.p=+r.dataset.p;sync()}});
 for(const k of["out","inp","cac","tps"])$(k).addEventListener("input",e=>{S[k]=+e.target.value;render();renderCompare()});

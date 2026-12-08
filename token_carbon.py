@@ -47,6 +47,15 @@ DENSE_DEFAULT_BATCH = 64
 DENSE_BATCH_BAND = (16, 256)        # (high-energy low batch, low-energy high batch)
 LARGE_EP_DEFAULT_BATCH = 4096       # disaggregated large-EP production MoE fleet (e.g. DeepSeek EP144)
 LARGE_EP_BATCH_BAND = (1024, 16384)
+SERVING_REGIME_BATCH: dict[str, tuple[int, tuple[int, int]]] = {
+    "single_node": (DENSE_DEFAULT_BATCH, DENSE_BATCH_BAND),      # B=64 (16-256), shared production API
+    "interactive": (8, (2, 32)),                                 # B=8 (2-32), low-latency / lightly loaded
+    "single_stream": (1, (1, 4)),                                # B=1 (1-4), dedicated single-user / agentic
+    "large_ep": (LARGE_EP_DEFAULT_BATCH, LARGE_EP_BATCH_BAND),   # B=4096 (1024-16384), disaggregated EP fleet
+}
+OPENROUTER_MODEL_SUFFIXES: frozenset[str] = frozenset({
+    ":free", ":nitro", ":floor", ":exacto", ":extended", ":thinking", ":online",
+})
 DENSE_FIT_RESIDUAL_BAND = (0.75, 1.00, 1.35)
 DENSE_MIN_PARAMS_B = 7.0            # below 7B, fixed GPU static power dominates -> EcoLogits fallback
 MLENERGY_REF_CONTEXT = 500.0        # mid-decode chat context (~300 prompt + 0.5*400 output = 500; 700 total seq)
@@ -290,6 +299,29 @@ PUE_CLASS_BANDS: dict[str, tuple[float, float, float]] = {
 }
 DEFAULT_PUE_BAND = (1.10, 1.25, 1.56)  # (low, mid, high) for unknown / decentralized providers
 DEFAULT_PUE = DEFAULT_PUE_BAND[1]
+
+
+def resolve_model_id(model: str) -> str:
+    """Deterministically normalize an OpenRouter model slug without fuzzy matching.
+
+    Strips known routing/variant suffixes (:free, :nitro, :floor, :exacto, :extended,
+    :thinking, :online). Never performs fuzzy or substring matching so unknown models
+    (e.g. closed models or new parameter sizes) fail explicitly instead of silently
+    aliasing another model.
+    """
+    cleaned = (model or "").strip()
+    if cleaned in MODELS:
+        return cleaned
+    low = cleaned.lower()
+    if low in MODELS:
+        return low
+    for suffix in OPENROUTER_MODEL_SUFFIXES:
+        if low.endswith(suffix):
+            base = low[:-len(suffix)]
+            if base in MODELS:
+                return base
+            return base
+    return low
 
 
 def model_arch(model: str, total_b: float, active_b: float) -> str:
@@ -845,8 +877,9 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                             l_star: float, l_kv: float,
                             t_out: int, t_in_uncached: int, t_cached: int, gen_s: float,
                             scale_mid: float,
-                            routing: tuple[int, int, float, float] | None = None) -> tuple[float, float, float, float, str, float | None]:
-    """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O) request.
+                            routing: tuple[int, int, float, float] | None = None,
+                            batch: int = BATCH) -> tuple[float, float, float, float, str, float | None]:
+    """Transfer an empirical InferenceX single-GPU row to an arbitrary (U, C, O, batch) request.
 
     Returns (act_lo, act_mid, act_hi, prefill_act_mid, basis_label, median_tps) in Wh (no idle/PUE).
     """
@@ -858,7 +891,7 @@ def _transfer_empirical_row(row: dict, ref_tot_b: float, ref_act_b: float,
                    uncached_in_tokens=u_ref, cached_in_tokens=0, batch=BATCH,
                    l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing)
     e_act = energy(req_tot_b, req_act_b, t_out, gen_s, quant_bits=row_q_bits,
-                   uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached, batch=BATCH,
+                   uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached, batch=batch,
                    l_star=l_star, l_kv=l_kv, idle_overhead=1.0, routing=routing)
     transfer = (e_act.server_wh / e_ref.server_wh) if e_ref.server_wh > 0 else (max(t_out, 1) / o_ref)
 
@@ -876,16 +909,25 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                        *, user_sized: bool = False, hardware: str | None = None,
                        apply_idle: bool = True, streamed_tps: float | None = None,
                        is_unlisted_model: bool = False,
-                       serving_regime: str = "single_node") -> dict:
+                       serving_regime: str = "single_node",
+                       batch: int | None = None) -> dict:
     """5-tier empirical-to-parametric IT energy estimator (Wh, excl. PUE) with log-RSS uncertainty.
 
     serving_regime:
       - 'single_node' (default): InferenceX / vLLM single-node serving (B=64, band 16-256).
+      - 'interactive': low-latency / lightly loaded serving (B=8, band 2-32).
+      - 'single_stream': dedicated single-user / unbatched agentic serving (B=1, band 1-4).
       - 'large_ep': disaggregated large Expert-Parallel fleet (B=4096, band 1024-16384),
         calibrated to match DeepSeek Day-6 EP144 fleet disclosure order of magnitude.
+
+    batch: optional explicit integer concurrency override (overrides serving_regime's default B).
     """
-    if serving_regime not in {"single_node", "large_ep"}:
-        raise ValueError(f"Unknown serving_regime {serving_regime!r}; expected 'single_node' or 'large_ep'")
+    if serving_regime not in SERVING_REGIME_BATCH:
+        raise ValueError(
+            f"Unknown serving_regime {serving_regime!r}; expected one of {sorted(SERVING_REGIME_BATCH)}"
+        )
+    if batch is not None and batch < 1:
+        raise ValueError(f"batch must be >= 1, got {batch!r}")
     l_star, l_kv = model_context_profile(model, total_b, active_b)
     hw = resolve_hardware(provider, model, total_b, active_b, hardware=hardware, quant_bits=q_bits)
     is_moe = active_b < 0.99 * total_b
@@ -897,13 +939,18 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     use_two_term_dense = (not is_moe) and (total_b >= DENSE_MIN_PARAMS_B)
     use_routing_moe = is_moe and (routing is not None)
     use_eco = (not is_moe) and (total_b < DENSE_MIN_PARAMS_B)
-    if serving_regime == "large_ep" and (use_two_term_dense or use_routing_moe):
-        b_mid = LARGE_EP_DEFAULT_BATCH
-        b_lo_energy, b_hi_energy = LARGE_EP_BATCH_BAND[1], LARGE_EP_BATCH_BAND[0]
+    reg_b_mid, (reg_b_hi_e, reg_b_lo_e) = SERVING_REGIME_BATCH[serving_regime]
+    if batch is not None:
+        b_mid = int(batch)
+        b_hi_energy = max(1, b_mid // 2)
+        b_lo_energy = min(max(b_mid * 2, b_mid), 256 if b_mid <= 256 else b_mid * 2)
+    elif use_two_term_dense or use_routing_moe:
+        b_mid = reg_b_mid
+        b_lo_energy, b_hi_energy = reg_b_lo_e, reg_b_hi_e
     else:
-        b_mid = BATCH
-        b_lo_energy = DENSE_BATCH_BAND[1] if (use_two_term_dense or use_routing_moe) else BATCH
-        b_hi_energy = DENSE_BATCH_BAND[0] if (use_two_term_dense or use_routing_moe) else BATCH_LOW_CONCURRENCY
+        b_mid = reg_b_mid if serving_regime in {"interactive", "single_stream"} else BATCH
+        b_lo_energy = reg_b_lo_e if serving_regime in {"interactive", "single_stream"} else BATCH
+        b_hi_energy = reg_b_hi_e if serving_regime in {"interactive", "single_stream"} else BATCH_LOW_CONCURRENCY
     e_lo_h100 = energy(total_b, active_b, t_out, gen_s, quant_bits=q_bits,
                        uncached_in_tokens=t_in_uncached, cached_in_tokens=t_cached,
                        batch=b_lo_energy, prefill_mfu=PREFILL_MFU_BAND[0],
@@ -970,7 +1017,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     canon = _canonical_ix_model(model)
     hw_table = PROVIDER_HARDWARE.get("hardware", {})
     target_fp4 = all(bool((hw_table.get(g) or {}).get("fp4_native")) for g in weights) if weights else None
-    if canon and not hw["is_non_gpu"] and serving_regime == "single_node":
+    if canon and not hw["is_non_gpu"] and serving_regime != "large_ep":
         ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
         ix_entry = INFERENCEX_POWER[canon]
         rows = ix_entry.get("rows", [])
@@ -988,7 +1035,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 r = exact_hits[g]
                 lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
                     r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing,
+                    t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
                 )
                 act_lo += w * lo_g
                 act_mid += w * mid_g
@@ -1023,7 +1070,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 r_mid = hw_mid / src_m_mid
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing,
+                    t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing, batch=b_mid,
                 )
                 matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -1043,7 +1090,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 "tier3_moe_routing_large_ep" if serving_regime == "large_ep" else "tier3_moe_routing_physics"
             )
             energy_basis = "parametric_it"
-        elif serving_regime == "single_node":
+        elif serving_regime != "large_ep":
             arch = model_arch(model, total_b, active_b)
             arch_anchors = []
             for anc_m, anc_entry in INFERENCEX_POWER.items():
@@ -1072,7 +1119,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
                 scale_mid = param_scale * (hw_mid / src_m_mid)
                 act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
                     anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing,
+                    t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing, batch=b_mid,
                 )
                 matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
                 rss_factors.append((act_lo, act_mid, act_hi))
@@ -1145,6 +1192,7 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "context_prefill_mult": round(e_mid_h100.context_prefill_mult, 3),
         "context_decode_mult": round(e_mid_h100.context_decode_mult, 3),
         "serving_regime": serving_regime,
+        "batch": b_mid,
     }
 
 
@@ -1220,17 +1268,21 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
               zones: list[str] | None = None, pue: float | None = None,
               endpoint_tag: str | None = None, quantization: str | None = None,
               usage: dict | None = None, hardware: str | None = None,
-              serving_regime: str = "single_node") -> Footprint:
+              serving_regime: str = "single_node",
+              batch: int | None = None) -> Footprint:
     """Build a footprint from an OpenRouter /generation record."""
-    model = gen["model"]
+    raw_model = gen["model"]
+    model = resolve_model_id(raw_model)
     provider = gen.get("provider_name")
     notes = []
+    if raw_model != model:
+        notes.append(f"normalized OpenRouter model slug {raw_model!r} -> {model!r}")
     is_unlisted_model = model not in MODELS
     user_sized = (total_b is not None) or (active_b is not None)
     model_size_source = "user_estimated" if is_unlisted_model else ("user_override" if user_sized else "published")
     if total_b is None:
         if is_unlisted_model:
-            raise ValueError(f"No parameter count for {model!r}; pass total_b= and active_b=.")
+            raise ValueError(f"No parameter count for {raw_model!r}; pass total_b= and active_b=.")
         total_b, default_active = MODELS[model]
         active_b = active_b or default_active
     active_b = active_b or total_b
@@ -1310,7 +1362,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         model, provider, total_b, active_b, t_out, t_in_uncached, t_cached, gen_s,
         q_bits, quant_source, widen_quant, user_sized=user_sized, hardware=hardware,
         streamed_tps=streamed_tps, is_unlisted_model=is_unlisted_model,
-        serving_regime=serving_regime,
+        serving_regime=serving_regime, batch=batch,
     )
 
     # Combine IT energy band and PUE band in log space via root-sum-square (prevents worst-corner stacking)
@@ -1429,6 +1481,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "energy_source": est["energy_source"],
         "energy_basis": est["energy_basis"],
         "serving_regime": est["serving_regime"],
+        "batch": est["batch"],
         "hardware_class": est["hardware_class"],
         "hardware_source": est["hardware_source"],
         "hardware_multiplier": est["hardware_multiplier"],
@@ -1506,14 +1559,14 @@ class CarbonOpenRouter:
     def chat(self, model: str, messages: list[dict], zones: list[str] | None = None,
              total_b: float | None = None, active_b: float | None = None,
              quantization: str | None = None, hardware: str | None = None,
-             serving_regime: str = "single_node", **kw):
+             serving_regime: str = "single_node", batch: int | None = None, **kw):
         resp = _http(f"{OPENROUTER}/chat/completions", self._h(), {"model": model, "messages": messages, **kw})
         gen = self.generation(resp["id"])
         tag = _pinned_tag(kw.get("provider"))
         return resp, footprint(gen, total_b, active_b, zones, self.pue,
                                endpoint_tag=tag, quantization=quantization,
                                usage=resp.get("usage"), hardware=hardware,
-                               serving_regime=serving_regime)
+                               serving_regime=serving_regime, batch=batch)
 
 
 if __name__ == "__main__":
@@ -1525,8 +1578,9 @@ if __name__ == "__main__":
     p.add_argument("--max-tokens", type=int, default=200)
     p.add_argument("--quantization", help="override weight precision, e.g. fp8, fp4, bf16")
     p.add_argument("--hardware", help="override GPU hardware family, e.g. h100, h200, b200, gb200, mi355x")
-    p.add_argument("--regime", choices=["single_node", "large_ep"], default="single_node",
-                   help="MoE serving concurrency regime: single_node (default, B=64) or large_ep (B=4096)")
+    p.add_argument("--regime", choices=sorted(SERVING_REGIME_BATCH), default="single_node",
+                   help="Serving concurrency regime: single_node (B=64), interactive (B=8), single_stream (B=1), or large_ep (B=4096)")
+    p.add_argument("--batch", type=int, default=None, help="Explicit serving concurrency batch size override (e.g. 1, 8, 64)")
     p.add_argument("--provider", help="pin a single OpenRouter provider/region tag, e.g. amazon-bedrock/eu-west-1")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
@@ -1536,7 +1590,7 @@ if __name__ == "__main__":
     resp, fp = CarbonOpenRouter().chat(a.model, [{"role": "user", "content": a.prompt}],
                                        zones=a.zones.split(",") if a.zones else None,
                                        quantization=a.quantization, hardware=a.hardware,
-                                       serving_regime=a.regime, **kw)
+                                       serving_regime=a.regime, batch=a.batch, **kw)
     if a.json:
         print(json.dumps(asdict(fp), indent=2))
     else:

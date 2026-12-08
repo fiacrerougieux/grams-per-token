@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import router  # noqa: E402
 import token_carbon as tc  # noqa: E402
 
 HTML_PATH = ROOT / "docs" / "index.html"
@@ -145,6 +146,15 @@ def build_generated_block() -> str:
         f"D_FIT={_js(list(tc.DENSE_FIT_RESIDUAL_BAND))},"
         f"KAPPA_BAND={_js(list(tc.KAPPA_MOE_BAND))},"
         f"FP4_PEN={_js(list(tc.FP4_EMULATION_PENALTY_BAND))};"
+    )
+    regimes_js = {
+        k: [b_mid, [b_hi, b_lo]]
+        for k, (b_mid, (b_hi, b_lo)) in tc.SERVING_REGIME_BATCH.items()
+        if k != "large_ep"
+    }
+    lines.append(
+        f"const REGIMES={_js(regimes_js)},"
+        f"UNSHARED_LOAD={_js(list(router.UNSHARED_LOAD_BAND_DEFAULT))};"
     )
     lines.append(f"const QBYTES={_js(tc.QUANT_TO_BYTES)};")
     lines.append(

@@ -40,6 +40,13 @@ DEFAULT_PROMPT_TOKENS = 1500
 DEFAULT_OUTPUT_TOKENS = 500
 VALID_RANK_BY = {"auto", "carbon", "grid", "price", "throughput", "latency"}
 
+# Unshared provider serving-load uncertainty bands (90% CI per endpoint) retained even when
+# two independent providers run the exact same model, GPU class, and quantization.
+# Grounded in 2026 concurrency sweeps (arXiv:2608.06188: 32x B=1->saturated; ML.ENERGY v3: 3-5x).
+UNSHARED_LOAD_BAND_DEFAULT = (0.65, 1.00, 1.60)       # unobserved throughput (~2.46x per-provider span)
+UNSHARED_LOAD_BAND_MATCHED_TPS = (0.75, 1.00, 1.35)   # both report comparable tok/s (ratio <= 1.5x)
+UNSHARED_LOAD_BAND_DIVERGENT_TPS = (0.60, 1.00, 1.80) # diverging tok/s (ratio > 2.0x) signals different load
+
 
 @dataclass
 class EndpointScore:
@@ -87,6 +94,15 @@ class EndpointScore:
     latency_p50_ms: float | None = None
     throughput_p50_tps: float | None = None
     uptime_30m: float | None = None
+    # Phase 4: session cache stickiness, workload concurrency & feasibility gates
+    serving_regime: str = "single_node"
+    batch: int = tc.BATCH
+    cache_warm: bool = True
+    cache_switch_penalty_g: float | None = None
+    cache_switch_penalty_usd: float | None = None
+    cache_breakeven_grid_ratio: float | None = None
+    feasible: bool = True
+    feasibility_violations: list[str] = field(default_factory=list)
 
     def provider_preference(self, allow_fallbacks: bool = False) -> dict:
         """OpenRouter `provider` request dict pinning this endpoint."""
@@ -96,7 +112,8 @@ class EndpointScore:
 def fetch_endpoints(model: str, host: str = "https://openrouter.ai", timeout: int = 30) -> list[dict]:
     """Fetch public endpoint list for a model from OpenRouter."""
     host = host.rstrip("/")
-    url = f"{host}/api/v1/models/{model}/endpoints"
+    base_model = tc.resolve_model_id(model)
+    url = f"{host}/api/v1/models/{base_model}/endpoints"
     req = urllib.request.Request(url, headers={"User-Agent": "grams-per-token/0.3"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read())
@@ -134,6 +151,55 @@ def _parse_stat_p50(val) -> float | None:
         return None
 
 
+def _matches_incumbent(ep: dict, current_provider: str | None) -> bool:
+    """Return True if an OpenRouter endpoint matches the user's current warm-cache provider/tag."""
+    if not current_provider:
+        return False
+    needle = current_provider.strip().lower()
+    if not needle:
+        return False
+    prov = (ep.get("provider_name") or "").strip().lower()
+    tag = (ep.get("tag") or prov.replace(" ", "-")).strip().lower()
+    if "/" in needle:
+        return tag == needle or tag.startswith(needle + "/")
+    return prov == needle or tag == needle or tag.startswith(needle + "/")
+
+
+def _evaluate_feasibility(s: EndpointScore, *,
+                          max_latency_ms: float | None = None,
+                          min_tps: float | None = None,
+                          min_uptime: float | None = None) -> tuple[bool, list[str], float]:
+    """Check latency, throughput, and uptime SLO gates; return (feasible, violations, penalty_score)."""
+    violations: list[str] = []
+    penalty = 0.0
+    if max_latency_ms is not None:
+        if s.latency_p50_ms is None:
+            violations.append("latency_unreported")
+            penalty += 100.0
+        elif s.latency_p50_ms > max_latency_ms:
+            violations.append(f"latency {s.latency_p50_ms:.0f}ms > {max_latency_ms:.0f}ms")
+            penalty += (s.latency_p50_ms - max_latency_ms) / max(float(max_latency_ms), 1.0)
+    if min_tps is not None:
+        if s.throughput_p50_tps is None:
+            violations.append("throughput_unreported")
+            penalty += 100.0
+        elif s.throughput_p50_tps < min_tps:
+            violations.append(f"throughput {s.throughput_p50_tps:.1f} < {min_tps:.1f} tok/s")
+            penalty += (min_tps - s.throughput_p50_tps) / max(float(min_tps), 1e-6)
+    if min_uptime is not None:
+        # OpenRouter reports uptime_last_30m on 0-100 scale; accept fractional 0-1 inputs too.
+        req_up = min_uptime * 100.0 if (0.0 < min_uptime <= 1.0) else float(min_uptime)
+        if s.uptime_30m is None:
+            violations.append("uptime_unreported")
+            penalty += 100.0
+        else:
+            obs_up = s.uptime_30m * 100.0 if (0.0 < s.uptime_30m <= 1.0) else float(s.uptime_30m)
+            if obs_up < req_up:
+                violations.append(f"uptime {obs_up:.1f}% < {req_up:.1f}%")
+                penalty += (req_up - obs_up) / max(req_up, 1.0)
+    return (len(violations) == 0, violations, penalty)
+
+
 def score_endpoint(ep: dict, at_iso: str | None = None,
                    data_region: str | None = None, *,
                    model: str | None = None,
@@ -142,7 +208,10 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
                    cached_tokens: int = 0,
                    total_b: float | None = None,
                    active_b: float | None = None,
-                   include_embodied: bool = False) -> EndpointScore | None:
+                   include_embodied: bool = False,
+                   serving_regime: str = "single_node",
+                   batch: int | None = None,
+                   cache_warm: bool = True) -> EndpointScore | None:
     """Resolve an OpenRouter endpoint object into a scored carbon candidate."""
     provider = ep.get("provider_name") or ""
     tag = ep.get("tag") or provider.lower().replace(" ", "-")
@@ -151,7 +220,8 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     tag_q = tc._quant_from_tag(tag)
     quant = ep_q or tag_q
 
-    resolved_model = model or ep.get("model_id")
+    raw_model = model or ep.get("model_id")
+    resolved_model = tc.resolve_model_id(raw_model) if raw_model else None
 
     hit = tc.provider_zones(provider, tag, data_region)
     if hit:
@@ -197,14 +267,20 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     i_mid = statistics.median(blended_mids)
     i_hi = max(blended_highs)
 
-    u_tok = max(0, int(prompt_tokens) - max(0, int(cached_tokens)))
-    c_tok = max(0, int(cached_tokens))
+    req_cached = max(0, min(int(cached_tokens), int(prompt_tokens)))
+    c_tok = req_cached if cache_warm else 0
+    u_tok = max(0, int(prompt_tokens) - c_tok)
     o_tok = max(0, int(output_tokens))
 
     task_cost_usd: float | None = None
+    cache_switch_penalty_usd: float | None = None
     if prompt_price is not None and completion_price is not None:
         eff_cache_price = cache_read_price if cache_read_price is not None else prompt_price
         task_cost_usd = u_tok * prompt_price + c_tok * eff_cache_price + o_tok * completion_price
+        if req_cached > 0 and not cache_warm:
+            warm_u = max(0, int(prompt_tokens) - req_cached)
+            warm_cost = warm_u * prompt_price + req_cached * eff_cache_price + o_tok * completion_price
+            cache_switch_penalty_usd = max(0.0, task_cost_usd - warm_cost)
 
     # Full task IT energy & carbon when model parameters are known
     m_tot = total_b
@@ -223,6 +299,9 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     en_lo = en_mid = en_hi = None
     cg_lo = cg_mid = cg_hi = None
     emb_mid = None
+    used_batch = batch if batch is not None else tc.SERVING_REGIME_BATCH.get(serving_regime, (tc.BATCH, (16, 256)))[0]
+    cache_switch_penalty_g: float | None = None
+    cache_breakeven_grid_ratio: float | None = None
 
     if m_tot is not None and (u_tok > 0 or c_tok > 0 or o_tok > 0):
         nat_q = tc.MODEL_NATIVE_QUANT.get(resolved_model or "")
@@ -242,12 +321,13 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         est = tc.estimate_it_energy(
             resolved_model or "", provider, m_tot, m_act, o_tok, u_tok, c_tok, gen_s,
             q_bits, quant_source, widen_quant, user_sized=user_sized,
-            is_unlisted_model=is_unlisted,
+            is_unlisted_model=is_unlisted, serving_regime=serving_regime, batch=batch,
         )
         hw_class = est["hardware_class"]
         hw_src = est["hardware_source"]
         e_tier = est["energy_tier"]
         e_src = est["energy_source"]
+        used_batch = est["batch"]
         it_lo, it_mid, it_hi = est["it_wh_low"], est["it_wh_mid"], est["it_wh_high"]
 
         en_mid = pue_mid * it_mid
@@ -265,6 +345,30 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
             cg_lo += est["embodied_g_low"]
             cg_mid += est["embodied_g_mid"]
             cg_hi += est["embodied_g_high"]
+
+        # Cache-recomputation penalty & CarbonRouter break-even grid ratio (E_hit / E_miss)
+        if req_cached > 0:
+            if not cache_warm:
+                warm_u = max(0, int(prompt_tokens) - req_cached)
+                warm_gen_s = tc._pred_duration_s(m_act, o_tok, warm_u, req_cached, q_bits, l_star)
+                est_warm = tc.estimate_it_energy(
+                    resolved_model or "", provider, m_tot, m_act, o_tok, warm_u, req_cached, warm_gen_s,
+                    q_bits, quant_source, widen_quant, user_sized=user_sized,
+                    is_unlisted_model=is_unlisted, serving_regime=serving_regime, batch=batch,
+                )
+                warm_cg_mid = i_mid * (pue_mid * est_warm["it_wh_mid"]) / 1000.0
+                cache_switch_penalty_g = max(0.0, (i_mid * en_mid / 1000.0) - warm_cg_mid)
+                if it_mid > 0:
+                    cache_breakeven_grid_ratio = round(est_warm["it_wh_mid"] / it_mid, 4)
+            else:
+                cold_gen_s = tc._pred_duration_s(m_act, o_tok, int(prompt_tokens), 0, q_bits, l_star)
+                est_cold = tc.estimate_it_energy(
+                    resolved_model or "", provider, m_tot, m_act, o_tok, int(prompt_tokens), 0, cold_gen_s,
+                    q_bits, quant_source, widen_quant, user_sized=user_sized,
+                    is_unlisted_model=is_unlisted, serving_regime=serving_regime, batch=batch,
+                )
+                if est_cold["it_wh_mid"] > 0:
+                    cache_breakeven_grid_ratio = round(it_mid / est_cold["it_wh_mid"], 4)
 
     return EndpointScore(
         provider_name=provider,
@@ -309,6 +413,12 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         latency_p50_ms=_parse_stat_p50(ep.get("latency_last_30m")),
         throughput_p50_tps=_parse_stat_p50(ep.get("throughput_last_30m")),
         uptime_30m=_parse_price(ep.get("uptime_last_30m")),
+        serving_regime=serving_regime,
+        batch=used_batch,
+        cache_warm=cache_warm,
+        cache_switch_penalty_g=cache_switch_penalty_g,
+        cache_switch_penalty_usd=cache_switch_penalty_usd,
+        cache_breakeven_grid_ratio=cache_breakeven_grid_ratio,
     )
 
 
@@ -391,7 +501,13 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
                    total_b: float | None = None,
                    active_b: float | None = None,
                    include_embodied: bool = False,
-                   rank_by: str = "auto") -> list[EndpointScore]:
+                   rank_by: str = "auto",
+                   serving_regime: str = "single_node",
+                   batch: int | None = None,
+                   current_provider: str | None = None,
+                   max_latency_ms: float | None = None,
+                   min_tps: float | None = None,
+                   min_uptime: float | None = None) -> list[EndpointScore]:
     """Score and rank endpoints by full task carbon (default when model known) or another policy.
 
     strategy (applies to 'carbon' and 'grid'):
@@ -406,23 +522,35 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
       - 'price': task USD cost (OpenRouter :floor baseline).
       - 'throughput': highest 30m median tok/s (OpenRouter :nitro baseline).
       - 'latency': lowest 30m median latency ms.
+
+    Session cache stickiness: when current_provider is given and cached_tokens > 0, only matching
+    incumbent endpoint(s) receive warm cache hits; all other candidates are charged cold prefill
+    recomputation (CarbonRouter mechanism, arXiv:2610.35230).
+
+    Feasibility gates: max_latency_ms, min_tps, min_uptime filter candidates before ranking, with a
+    GAR-style minimum-violation fallback if no candidate satisfies every constraint.
     """
     if strategy not in {"high", "mid", "low"}:
         raise ValueError(f"Unknown strategy {strategy!r}; expected 'high', 'mid', or 'low'")
     if rank_by not in VALID_RANK_BY:
         raise ValueError(f"Unknown rank_by {rank_by!r}; expected one of {sorted(VALID_RANK_BY)}")
     min_rank = CONFIDENCE_RANK.get(min_confidence or "", -1)
+    has_gates = (max_latency_ms is not None) or (min_tps is not None) or (min_uptime is not None)
+    stickiness_active = bool(current_provider and cached_tokens > 0)
 
     scored: list[EndpointScore] = []
+    penalties: dict[int, float] = {}
     for ep in endpoints:
         # Skip explicitly offline/error endpoints when OpenRouter reports status != 0.
         if ep.get("status") not in (None, 0):
             continue
+        is_warm = _matches_incumbent(ep, current_provider) if stickiness_active else True
         s = score_endpoint(
             ep, at_iso=at_iso, data_region=data_region, model=model,
             prompt_tokens=prompt_tokens, output_tokens=output_tokens,
             cached_tokens=cached_tokens, total_b=total_b, active_b=active_b,
-            include_embodied=include_embodied,
+            include_embodied=include_embodied, serving_regime=serving_regime,
+            batch=batch, cache_warm=is_warm,
         )
         if s is None:
             continue
@@ -430,6 +558,13 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
             continue
         if CONFIDENCE_RANK[s.confidence_base] < min_rank:
             continue
+        if has_gates:
+            ok, viols, pen = _evaluate_feasibility(
+                s, max_latency_ms=max_latency_ms, min_tps=min_tps, min_uptime=min_uptime,
+            )
+            s.feasible = ok
+            s.feasibility_violations = viols
+            penalties[id(s)] = pen
         scored.append(s)
 
     if not scored:
@@ -438,30 +573,68 @@ def rank_endpoints(endpoints: list[dict], *, at_iso: str | None = None,
     eff_mode = rank_by
     if eff_mode == "auto":
         eff_mode = "carbon" if all(s.carbon_g_mid is not None for s in scored) else "grid"
-    scored.sort(key=_sort_key_for(eff_mode, strategy))
+    base_key = _sort_key_for(eff_mode, strategy)
+
+    if has_gates:
+        feasible_only = [s for s in scored if s.feasible]
+        if feasible_only:
+            feasible_only.sort(key=base_key)
+            return feasible_only
+        # Minimum-violation fallback (GAR-style): sort by smallest relative violation, then ranking policy.
+        scored.sort(key=lambda s: (round(penalties.get(id(s), 0.0), 6), base_key(s)))
+        return scored
+
+    scored.sort(key=base_key)
     return scored
 
 
+def _unshared_load_sigma_pair(a: EndpointScore, b: EndpointScore) -> float:
+    """Combined log-sigma for unobserved provider serving-load divergence between two endpoints.
+
+    Even when two providers run the same model, GPU class, and quantization, their serving batch
+    and utilisation are independent and unobserved (arXiv:2608.06188). Cancelling shared model/HW
+    uncertainty must retain this unshared load term so abstention remains honest.
+    """
+    if a.tag == b.tag:
+        return 0.0
+    if a.throughput_p50_tps and b.throughput_p50_tps and a.throughput_p50_tps > 0 and b.throughput_p50_tps > 0:
+        ratio = max(a.throughput_p50_tps, b.throughput_p50_tps) / min(a.throughput_p50_tps, b.throughput_p50_tps)
+        if ratio <= 1.5:
+            lo, _, hi = UNSHARED_LOAD_BAND_MATCHED_TPS
+        elif ratio > 2.0:
+            lo, _, hi = UNSHARED_LOAD_BAND_DIVERGENT_TPS
+        else:
+            lo, _, hi = UNSHARED_LOAD_BAND_DEFAULT
+    else:
+        lo, _, hi = UNSHARED_LOAD_BAND_DEFAULT
+    sig_one = math.log(hi / lo) / (2.0 * 1.645)
+    return math.hypot(sig_one, sig_one)
+
+
 def _paired_log_sigma(a: EndpointScore, b: EndpointScore, use_carbon: bool) -> tuple[float, float, float]:
-    """Return (mid_a, mid_b, combined_log_sigma) cancelling shared model-energy terms when identical."""
+    """Return (mid_a, mid_b, combined_log_sigma), cancelling shared model/HW terms but keeping unshared load."""
     same_it = (
         use_carbon
         and a.model == b.model
         and a.hardware_class == b.hardware_class
         and a.energy_tier == b.energy_tier
         and a.quantization == b.quantization
+        and a.cache_warm == b.cache_warm
         and a.it_wh_mid == b.it_wh_mid
     )
     if use_carbon and not same_it:
         lo_a, mid_a, hi_a = a.carbon_g_low, a.carbon_g_mid, a.carbon_g_high
         lo_b, mid_b, hi_b = b.carbon_g_low, b.carbon_g_mid, b.carbon_g_high
+        sig_load = 0.0  # full IT energy bands already carry each provider's batch/load spread
     else:
-        # Either grid-only mode or identical IT energy path: compare PUE x grid intensity directly.
+        # Grid-only mode or identical IT energy path: compare PUE x grid intensity directly.
         lo_a, mid_a, hi_a = a.intensity_low * a.pue_low, a.intensity_mid * a.pue, a.intensity_high * a.pue_high
         lo_b, mid_b, hi_b = b.intensity_low * b.pue_low, b.intensity_mid * b.pue, b.intensity_high * b.pue_high
+        # In carbon mode, cancelling shared model/HW error must still retain unshared serving-load uncertainty.
+        sig_load = _unshared_load_sigma_pair(a, b) if (use_carbon and same_it) else 0.0
     sig_a = math.log(hi_a / lo_a) / (2.0 * 1.645) if (lo_a and hi_a and hi_a > lo_a > 0) else 0.0
     sig_b = math.log(hi_b / lo_b) / (2.0 * 1.645) if (lo_b and hi_b and hi_b > lo_b > 0) else 0.0
-    return float(mid_a or 0.0), float(mid_b or 0.0), math.hypot(sig_a, sig_b)
+    return float(mid_a or 0.0), float(mid_b or 0.0), math.sqrt(sig_a * sig_a + sig_b * sig_b + sig_load * sig_load)
 
 
 def paired_prob_lower(a: EndpointScore, b: EndpointScore) -> float:
@@ -570,6 +743,33 @@ def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> 
             out["cost_delta_pct"] = round((ref.task_cost_usd - ep.task_cost_usd) / ep.task_cost_usd * 100.0, 2)
         return out
 
+    # Carbon-blind default baseline: equal-weight average and median across all active endpoints
+    # (approximates OpenRouter default load balancing when no carbon preference is supplied).
+    blind_entry: dict | None = None
+    median_ep: EndpointScore | None = None
+    if has_carbon:
+        mids = [s.carbon_g_mid for s in scores if s.carbon_g_mid is not None]
+        highs = [s.carbon_g_high for s in scores if s.carbon_g_high is not None]
+        costs = [s.task_cost_usd for s in scores if s.task_cost_usd is not None]
+        if mids and highs and fc_win.carbon_g_mid and fc_win.carbon_g_high:
+            mean_mid = statistics.mean(mids)
+            mean_hi = statistics.mean(highs)
+            mean_cost = statistics.mean(costs) if costs else None
+            blind_entry = {
+                "tag": "carbon_blind_equal_weight",
+                "n_endpoints": len(scores),
+                "disagrees_with_carbon": len(scores) > 1,
+                "carbon_g_mid": mean_mid,
+                "carbon_g_high": mean_hi,
+                "task_cost_usd": mean_cost,
+                "attributed_carbon_mid_diff_pct": round((mean_mid - fc_win.carbon_g_mid) / mean_mid * 100.0, 2),
+                "attributed_carbon_high_diff_pct": round((mean_hi - fc_win.carbon_g_high) / mean_hi * 100.0, 2),
+            }
+            if mean_cost is not None and fc_win.task_cost_usd is not None and mean_cost > 0:
+                blind_entry["cost_delta_pct"] = round((fc_win.task_cost_usd - mean_cost) / mean_cost * 100.0, 2)
+        by_mid = sorted(scores, key=lambda s: (s.carbon_g_mid is None, s.carbon_g_mid or float("inf"), s.tag))
+        median_ep = by_mid[len(by_mid) // 2]
+
     return {
         "strategy": strategy,
         "n_endpoints": len(scores),
@@ -578,6 +778,8 @@ def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> 
         "full_carbon": _entry(fc_win, fc_win),
         "full_carbon_mid": _entry(fc_mid_win, fc_win),
         "grid_only": _entry(grid_win, fc_win),
+        "carbon_blind_mean": blind_entry,
+        "median_endpoint": _entry(median_ep, fc_win),
         "cheapest": _entry(cheap_win, fc_win),
         "fastest": _entry(fast_win, fc_win),
         "lowest_latency": _entry(lat_win, fc_win),
@@ -593,7 +795,13 @@ def rank_model(model: str, *, host: str = "https://openrouter.ai", at_iso: str |
                total_b: float | None = None,
                active_b: float | None = None,
                include_embodied: bool = False,
-               rank_by: str = "auto") -> list[EndpointScore]:
+               rank_by: str = "auto",
+               serving_regime: str = "single_node",
+               batch: int | None = None,
+               current_provider: str | None = None,
+               max_latency_ms: float | None = None,
+               min_tps: float | None = None,
+               min_uptime: float | None = None) -> list[EndpointScore]:
     """Fetch a model's live endpoints from OpenRouter and rank them."""
     hostname = urllib.parse.urlparse(host).hostname or ""
     data_region = HOST_DATA_REGION.get(hostname)
@@ -604,6 +812,9 @@ def rank_model(model: str, *, host: str = "https://openrouter.ai", at_iso: str |
         prompt_tokens=prompt_tokens, output_tokens=output_tokens,
         cached_tokens=cached_tokens, total_b=total_b, active_b=active_b,
         include_embodied=include_embodied, rank_by=rank_by,
+        serving_regime=serving_regime, batch=batch,
+        current_provider=current_provider, max_latency_ms=max_latency_ms,
+        min_tps=min_tps, min_uptime=min_uptime,
     )
 
 
@@ -626,9 +837,11 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
             cost_s = f"${s.task_cost_usd*1000:.3f}" if s.task_cost_usd is not None else "-"
             btm = " [BTM!]" if s.btm_blended else (" [BTM-site]" if s.btm_power else "")
             gap = f" [{s.missing_zones} gap]" if s.missing_zones else ""
+            c_tag = " [cold-cache]" if (not s.cache_warm and s.cache_switch_penalty_g is not None) else ""
+            f_tag = " [SLO-fallback]" if not s.feasible else ""
             lines.append(
                 f"{s.tag:28s} {c_rng:24s} {s.it_wh_mid*1000:7.1f}  {g_s:12s} {pue_s:9s} {hw_s:16s} "
-                f"{cost_s:8s} {'yes' if s.pinned else 'no':3s} {s.quantization or '-'}{btm}{gap}"
+                f"{cost_s:8s} {'yes' if s.pinned else 'no':3s} {s.quantization or '-'}{btm}{gap}{c_tag}{f_tag}"
             )
     else:
         lines = [
@@ -655,8 +868,24 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
     lines.append("")
     lines.append(
         f"Provenance: {live_z}/{tot_z} candidate zone lookups live ({pct}%); "
-        f"{pub_pue}/{len(scores)} published PUE, {cls_pue}/{len(scores)} facility-class PUE band."
+        f"{pub_pue}/{len(scores)} published PUE, {cls_pue}/{len(scores)} facility-class PUE band; "
+        f"regime {best.serving_regime} (B={best.batch})."
     )
+    if any(not s.feasible for s in scores):
+        v0 = ", ".join(best.feasibility_violations)
+        lines.append(
+            f"Feasibility fallback: no endpoint met all requested SLO gates; showing minimum-violation ranking (top: {v0})."
+        )
+    warm_inc = [s for s in scores if s.cache_warm and s.cache_breakeven_grid_ratio is not None]
+    cold_alts = [s for s in scores if (not s.cache_warm) and s.cache_switch_penalty_g is not None]
+    if warm_inc and cold_alts:
+        inc = warm_inc[0]
+        med_pen_mg = statistics.median([s.cache_switch_penalty_g * 1000.0 for s in cold_alts])
+        lines.append(
+            f"Cache stickiness: incumbent {inc.tag} holds warm prompt cache "
+            f"(switching forfeits cache: median +{med_pen_mg:.1f} mgCO2e cold prefill; "
+            f"break-even grid ratio {inc.cache_breakeven_grid_ratio:.2f}x)."
+        )
     if show_baselines and has_carbon and len(scores) > 1:
         cmp = compare_policies(scores, strategy=strategy)
         b_parts: list[str] = []
@@ -687,10 +916,10 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
             f"({len(tie['tie_tags'])}/{len(scores)} endpoints overlap at P>=85%; min P={tie['min_prob_lower']:.2f}; tie-set: {shown})."
         )
         tie_pref = {"order": tie["tie_tags"], "allow_fallbacks": True}
-        lines.append(f"Tie-set OpenRouter provider filter (or pick cheapest in tie-set): {json.dumps(tie_pref)}")
-        lines.append(f"Conservative upper-bound pick only (allow_fallbacks=False disables failover): {json.dumps(best.provider_preference())}")
+        lines.append(f"Tie-set OpenRouter provider filter (note: allow_fallbacks=True may route outside tie-set on error): {json.dumps(tie_pref)}")
+        lines.append(f"Conservative upper-bound pick only (allow_fallbacks=False preserves strict attribution): {json.dumps(best.provider_preference())}")
     else:
-        lines.append(f"Recommended OpenRouter provider filter (P>=85% lower attributed CO2e): {json.dumps(best.provider_preference())}")
+        lines.append(f"Recommended OpenRouter provider filter (P>=85% lower attributed CO2e; allow_fallbacks=False): {json.dumps(best.provider_preference())}")
     return "\n".join(lines)
 
 
@@ -707,6 +936,14 @@ if __name__ == "__main__":
     p.add_argument("--in-tokens", type=int, default=DEFAULT_PROMPT_TOKENS, help="Representative prompt tokens (default 1500)")
     p.add_argument("--out-tokens", type=int, default=DEFAULT_OUTPUT_TOKENS, help="Representative output tokens (default 500)")
     p.add_argument("--cached-tokens", type=int, default=0, help="Representative cached prompt tokens (default 0)")
+    p.add_argument("--current-provider", default=None,
+                   help="Incumbent provider or tag holding warm prompt cache; non-matching endpoints pay cold prefill")
+    p.add_argument("--regime", choices=sorted(tc.SERVING_REGIME_BATCH), default="single_node",
+                   help="Serving concurrency regime: single_node (B=64), interactive (B=8), single_stream (B=1), large_ep (B=4096)")
+    p.add_argument("--batch", type=int, default=None, help="Explicit serving concurrency batch size override")
+    p.add_argument("--max-latency-ms", type=float, default=None, help="Feasibility gate: max 30m median latency (ms)")
+    p.add_argument("--min-tps", type=float, default=None, help="Feasibility gate: min 30m median throughput (tok/s)")
+    p.add_argument("--min-uptime", type=float, default=None, help="Feasibility gate: min 30m uptime (%% or 0-1 fraction)")
     p.add_argument("--total-b", type=float, default=None, help="Total params (B) for models outside MODELS")
     p.add_argument("--active-b", type=float, default=None, help="Active params (B) for models outside MODELS")
     p.add_argument("--include-embodied", action="store_true", help="Include amortized embodied hardware CO2e in task carbon")
@@ -721,6 +958,9 @@ if __name__ == "__main__":
         output_tokens=a.out_tokens, cached_tokens=a.cached_tokens,
         total_b=a.total_b, active_b=a.active_b,
         include_embodied=a.include_embodied, rank_by=a.rank_by,
+        serving_regime=a.regime, batch=a.batch,
+        current_provider=a.current_provider,
+        max_latency_ms=a.max_latency_ms, min_tps=a.min_tps, min_uptime=a.min_uptime,
     )
     if a.json:
         if a.compare_baselines:

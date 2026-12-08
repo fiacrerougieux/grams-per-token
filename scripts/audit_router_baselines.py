@@ -74,6 +74,66 @@ def run_audit(endpoints_by_model: dict[str, list[dict]], *,
                 continue
             cmp_hi = router.compare_policies(scored_hi, strategy="high")
             cmp_mid = router.compare_policies(scored_hi, strategy="mid")
+
+            # Static annual-mean placement baseline (separates static geography vs. live hourly grid dynamics)
+            if offline_grid:
+                static_hi = {
+                    **cmp_hi["full_carbon"],
+                    "disagrees_with_carbon": False,
+                    "attributed_carbon_mid_diff_pct": 0.0,
+                    "attributed_carbon_high_diff_pct": 0.0,
+                }
+                static_mid = {
+                    **cmp_mid["full_carbon"],
+                    "disagrees_with_carbon": False,
+                    "attributed_carbon_mid_diff_pct": 0.0,
+                    "attributed_carbon_high_diff_pct": 0.0,
+                }
+            else:
+                router.tc.grid.intensity = lambda *_a, **_kw: None
+                try:
+                    scored_static = router.rank_endpoints(
+                        eps, model=model, strategy="high",
+                        prompt_tokens=prompt_tokens, output_tokens=output_tokens,
+                        rank_by="carbon",
+                    )
+                finally:
+                    router.tc.grid.intensity = orig_grid_intensity
+                by_tag_live = {s.tag: s for s in scored_hi}
+                st_hi_tag = scored_static[0].tag
+                st_mid_tag = min(scored_static, key=router._sort_key_for("carbon", "mid")).tag
+
+                def _eval_static(st_tag: str, cmp_obj: dict) -> dict | None:
+                    live_ep = by_tag_live.get(st_tag)
+                    ref = cmp_obj["full_carbon"]
+                    if not live_ep or not ref:
+                        return None
+                    out = {
+                        "tag": live_ep.tag,
+                        "disagrees_with_carbon": live_ep.tag != ref["tag"],
+                        "carbon_g_mid": live_ep.carbon_g_mid,
+                        "carbon_g_high": live_ep.carbon_g_high,
+                        "task_cost_usd": live_ep.task_cost_usd,
+                    }
+                    if live_ep.carbon_g_mid and ref["carbon_g_mid"]:
+                        out["attributed_carbon_mid_diff_pct"] = round(
+                            (live_ep.carbon_g_mid - ref["carbon_g_mid"]) / live_ep.carbon_g_mid * 100.0, 2
+                        )
+                    if live_ep.carbon_g_high and ref["carbon_g_high"]:
+                        out["attributed_carbon_high_diff_pct"] = round(
+                            (live_ep.carbon_g_high - ref["carbon_g_high"]) / live_ep.carbon_g_high * 100.0, 2
+                        )
+                    if live_ep.task_cost_usd and ref.get("task_cost_usd") is not None and live_ep.task_cost_usd > 0:
+                        out["cost_delta_pct"] = round(
+                            (ref["task_cost_usd"] - live_ep.task_cost_usd) / live_ep.task_cost_usd * 100.0, 2
+                        )
+                    return out
+
+                static_hi = _eval_static(st_hi_tag, cmp_hi)
+                static_mid = _eval_static(st_mid_tag, cmp_mid)
+
+            cmp_hi["static_annual"] = static_hi
+            cmp_mid["static_annual"] = static_mid
             rows.append({
                 "model": model,
                 "n_endpoints": len(scored_hi),
@@ -124,6 +184,8 @@ def run_audit(endpoints_by_model: dict[str, list[dict]], *,
             "abstain_pct": round(abstain_n / n * 100.0, 1),
             "n_interval_overlaps_all": overlap_all_n,
             "grid_only": _agg("grid_only"),
+            "static_annual": _agg("static_annual"),
+            "carbon_blind_mean": _agg("carbon_blind_mean"),
             "cheapest": _agg("cheapest"),
             "fastest": _agg("fastest"),
             "lowest_latency": _agg("lowest_latency"),
@@ -131,6 +193,7 @@ def run_audit(endpoints_by_model: dict[str, list[dict]], *,
 
     return {
         "generated": dt.date.today().isoformat(),
+        "offline_grid": offline_grid,
         "workload": {"prompt_tokens": prompt_tokens, "output_tokens": output_tokens},
         "summary_high": _summarize("high"),
         "summary_mid": _summarize("mid"),
@@ -150,7 +213,7 @@ def render_markdown(audit: dict, source_note: str) -> str:
         "",
         "## 1. Executive summary",
         "",
-        f"Across **{sh['n_models']} live multi-endpoint open-weight models** ({sh['total_endpoints']} active endpoints on OpenRouter), we compare `router.py`'s full attributed task-carbon ranking (`IT energy x PUE x harmonised lifecycle grid intensity`) against three decision baselines: legacy grid-only ranking (`PUE x grid intensity`), cheapest endpoint (`:floor`), and fastest throughput (`:nitro`, when telemetry is exposed).",
+        f"Across **{sh['n_models']} live multi-endpoint open-weight models** ({sh['total_endpoints']} active endpoints on OpenRouter), we compare `router.py`'s full attributed task-carbon ranking (`IT energy x PUE x harmonised lifecycle grid intensity`) against five decision baselines: legacy grid-only ranking (`PUE x grid intensity`), static annual-mean placement, carbon-blind default (equal-weight mean across active endpoints), cheapest endpoint (`:floor`), and fastest throughput (`:nitro`, when telemetry is exposed).",
         "",
         f"> **Disclosure uncertainty & abstention finding:** Under today's provider disclosure, the top-ranked endpoint's paired uncertainty band overlaps at least one alternative (`P < 85%`) on **{sh['n_abstain']}/{sh['n_models']} models ({sh['abstain_pct']:.1f}%)** (`high` strategy; full `[low, high]` intervals overlap every alternative on **{sh['n_interval_overlaps_all']}/{sh['n_models']}** models). All percentage differences below are **location-based attributed Scope 2 differences**, not guaranteed physical abatement.",
         "",
@@ -160,6 +223,8 @@ def render_markdown(audit: dict, source_note: str) -> str:
 
     for label, summ in [("Conservative (`high`)", sh), ("Midpoint (`mid`)", sm)]:
         for p_label, p_key in [("Grid-only (`PUE x I`)", "grid_only"),
+                               ("Static annual-mean placement", "static_annual"),
+                               ("Carbon-blind default (equal-weight mean)", "carbon_blind_mean"),
                                ("Cheapest (`:floor`)", "cheapest"),
                                ("Fastest (`:nitro`)", "fastest")]:
             d = summ.get(p_key, {})
@@ -235,10 +300,11 @@ def render_markdown(audit: dict, source_note: str) -> str:
         "",
         "## 4. Key findings for carbon-aware routing",
         "",
-        f"1. **Endpoint abstention dominates under today's disclosure ({sh['n_abstain']}/{sh['n_models']} models):** Because OpenRouter providers rarely pin a single region or report metered per-endpoint energy, uncertainty bands overlap across endpoints of the same model. Choosing a smaller/sparser model is currently a far more reliable lever than single-model endpoint routing, and this real-world abstention rate is the strongest empirical case for provider disclosure.",
-        "2. **Attribution vs. physical abatement:** Ranking on average location-based grid intensity reallocates Scope 2 attribution; it does not guarantee physical system-wide emission reductions without marginal/consequential signals or operator capacity control. Furthermore, conservative `high` differences are positive by construction (since `high` minimises that bound) and can carry significant price markups.",
-        "3. **Grid-only vs. full task carbon:** Where a model is served across heterogeneous hardware fleets or quantizations (e.g. FP4 on Blackwell/GB200 vs. BF16/FP8 on Hopper/MI300X), ranking on `PUE x grid intensity` alone misses 2-4x IT energy differences.",
-        "4. **Telemetry gap (`:nitro` / latency):** OpenRouter's public `/endpoints` response frequently returns `null` for `throughput_last_30m` and `latency_last_30m`, meaning external customers cannot compare speed vs. carbon systematically without active probing or provider telemetry disclosure.",
+        f"1. **Endpoint abstention dominates under today's disclosure ({sh['n_abstain']}/{sh['n_models']} models):** Because OpenRouter providers rarely pin a single region or report metered per-endpoint energy or serving concurrency (which swings J/tok up to 32x in `arXiv:2608.06188`), paired uncertainty bands overlap across endpoints of the same model even after cancelling shared model/hardware error. Choosing a smaller/sparser model is currently a far more reliable lever than single-model endpoint routing, and this real-world abstention rate is the strongest empirical case for provider disclosure.",
+        "2. **Attribution, backfill, and demand signals (not physical abatement):** Ranking on average location-based grid intensity reallocates Scope 2 attribution; it does not guarantee physical system-wide emission reductions. On pre-provisioned third-party API capacity, steering requests to a cleaner endpoint can backfill other tenants onto dirtier capacity (`arXiv:2602.19310`), so API-level provider selection is best framed as a transparent **demand signal** rewarding disclosure rather than physical abatement. Conservative `high` differences are positive by construction (since `high` minimises that bound) and can carry significant price markups.",
+        "3. **Static geography vs. dynamic grid & carbon-blind default:** Comparing against static annual-mean placement separates permanent geography/hardware gains from live hourly grid dynamics (in offline snapshot mode, static annual-mean matches 0% disagreement by construction; run without `--offline` to measure live hourly deltas). Comparing against the equal-weight mean across active endpoints approximates OpenRouter's carbon-blind default load balancing.",
+        "4. **Grid-only vs. full task carbon:** Where a model is served across heterogeneous hardware fleets or quantizations (e.g. FP4 on Blackwell/GB200 vs. BF16/FP8 on Hopper/MI300X), ranking on `PUE x grid intensity` alone misses 2-4x IT energy differences.",
+        "5. **Session cache stickiness & telemetry gaps (`:nitro` / latency):** Switching providers mid-conversation forfeits warm prompt caches (raising turn emissions +126% to +632% in `arXiv:2610.35230`; pass `--current-provider` with `--cached-tokens` to price cold-prefill penalties). OpenRouter's public `/endpoints` response also frequently returns `null` for `throughput_last_30m` and `latency_last_30m`, meaning external customers cannot filter latency/throughput SLOs systematically without active probing or provider telemetry disclosure.",
         "",
     ])
     return "\n".join(lines)

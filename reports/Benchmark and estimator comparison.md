@@ -13,7 +13,7 @@
 | **[TokenPowerBench](https://github.com/chenxuniu/TokenPowerBench)** (AAAI 2026) | Phase-aligned NVML + RAPL + IPMI power attribution up to Llama-3-405B | Anchors our dense `≥40B` KV scaling (`L_kv = 4.5k`, `2k → 10k ≈ 3×`) |
 | **[SemiAnalysis InferenceX / PowerX](https://inferencex.semianalysis.com/)** (Apache-2.0 data) | Public read-only API of single-GPU `J/out-tok` speed-vs-energy curves across H100, H200, B200, B300, GB200/GB300, MI300X–MI355X (`1k/1k` & `8k/1k`) | Stored as strictly single-GPU rows + Pareto curves in `data/inferencex_power.json`; powers Tiers 1–3 and non-circular Tier-4 validation in `test_calibration.py` |
 | **[LowRouter](https://lowrouter.ai/)** | Commercial EU sovereign OpenAI-compatible gateway with EcoLogits carbon receipts and Ember annual routing | Closest routing peer, but closed-source SaaS using annual averages rather than live grid operators |
-| **CarbonServe, CarbonRouter, GAR, CAIR** | Research carbon-aware routers across geo-distributed clusters | CarbonServe's conservative switching rule mirrors `router.py`'s worst-case ranking; CarbonRouter highlights multi-turn KV-cache locality |
+| **EcoServe, CarbonRouter, GAR, Bernhard & Yardimci, CAIR** | Research carbon-aware routers and schedulers across geo-distributed clusters (`arXiv:2502.05043`, `2610.35230`, `2605.11603`, `2608.06188`) | EcoServe co-designs operational + embodied capacity allocation; CarbonRouter prices multi-turn KV-cache locality; GAR enforces latency/accuracy feasibility gates; Bernhard & Yardimci expose concurrency-driven energy swings (~32x) and MOER settlement |
 
 ---
 

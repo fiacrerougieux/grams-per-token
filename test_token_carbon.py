@@ -441,6 +441,43 @@ class TokenCarbonTests(unittest.TestCase):
         z_keys = [z["zone"] for z in fp.zones]
         self.assertEqual(z_keys, ["US-MIDA-PJM", "US-TEX-ERCO"])
 
+    @mock.patch("grid.intensity", return_value=None)
+    def test_resolve_model_id_strips_openrouter_suffixes_without_fuzzy_matching(self, *_):
+        self.assertEqual(tc.resolve_model_id("meta-llama/llama-3.3-70b-instruct:nitro"), "meta-llama/llama-3.3-70b-instruct")
+        self.assertEqual(tc.resolve_model_id("openai/gpt-oss-120b:free"), "openai/gpt-oss-120b")
+        self.assertEqual(tc.resolve_model_id("deepseek/deepseek-r1:floor"), "deepseek/deepseek-r1")
+        # Never fuzzy-match an unknown model or mismatched parameter count
+        self.assertEqual(tc.resolve_model_id("openai/gpt-oss-999b"), "openai/gpt-oss-999b")
+        with self.assertRaises(ValueError):
+            tc.footprint({"model": "openai/gpt-oss-999b", "provider_name": "DeepInfra",
+                          "native_tokens_prompt": 100, "native_tokens_completion": 100}, zones=["FR"])
+        fp = tc.footprint({"model": "meta-llama/llama-3.3-70b-instruct:nitro", "provider_name": "DeepInfra",
+                           "native_tokens_prompt": 500, "native_tokens_completion": 200}, zones=["FR"])
+        self.assertEqual(fp.model, "meta-llama/llama-3.3-70b-instruct")
+        self.assertTrue(any("normalized OpenRouter model slug" in n for n in fp.notes))
+
+    @mock.patch("grid.intensity", return_value=None)
+    def test_serving_regime_and_explicit_batch_scale_energy(self, *_):
+        gen = {"model": "meta-llama/llama-3.3-70b-instruct", "provider_name": "DeepInfra",
+               "native_tokens_prompt": 1000, "native_tokens_completion": 500, "generation_time": 10000}
+        fp_b1 = tc.footprint(gen, zones=["FR"], serving_regime="single_stream")
+        fp_b8 = tc.footprint(gen, zones=["FR"], serving_regime="interactive")
+        fp_b64 = tc.footprint(gen, zones=["FR"], serving_regime="single_node")
+        fp_custom = tc.footprint(gen, zones=["FR"], batch=4)
+        self.assertGreater(fp_b1.energy_wh, fp_custom.energy_wh)
+        self.assertGreater(fp_custom.energy_wh, fp_b8.energy_wh)
+        self.assertGreater(fp_b8.energy_wh, fp_b64.energy_wh)
+        self.assertEqual(fp_b1.provenance["batch"], 1)
+        self.assertEqual(fp_custom.provenance["batch"], 4)
+        self.assertEqual(fp_b8.provenance["batch"], 8)
+        self.assertEqual(fp_b64.provenance["batch"], 64)
+        # Tier-1 empirical MoE also scales monotonically with explicit batch
+        gen_moe = {"model": "deepseek/deepseek-r1", "provider_name": "DeepInfra",
+                   "native_tokens_prompt": 1000, "native_tokens_completion": 500, "generation_time": 10000}
+        m_b1 = tc.footprint(gen_moe, zones=["FR"], hardware="h200", quantization="fp8", serving_regime="single_stream")
+        m_b64 = tc.footprint(gen_moe, zones=["FR"], hardware="h200", quantization="fp8", serving_regime="single_node")
+        self.assertGreater(m_b1.energy_wh, m_b64.energy_wh)
+
 
 if __name__ == "__main__":
     unittest.main()
