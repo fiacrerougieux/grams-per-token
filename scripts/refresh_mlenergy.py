@@ -182,7 +182,8 @@ def collect(commit: str, with_hf_prompts: bool = False) -> dict:
     # Sort deterministically
     rows_out.sort(key=lambda r: (r["model_id"], r["task"], r["gpu_model"], r["num_gpus"], r["max_num_seqs"]))
 
-    # Flag any remaining small non-monotonic bumps (>5% increase with higher max_num_seqs on same model/task/gpu/num_gpus)
+    # Mark >5% J/token increases at higher concurrency for inspection only. They are kept in every
+    # statistic: only KNOWN_ARTEFACTS (documented with independent evidence) are excluded.
     by_series: dict[tuple[str, str, str, int], list[dict]] = {}
     for r in rows_out:
         by_series.setdefault((r["model_id"], r["task"], r["gpu_model"], r["num_gpus"]), []).append(r)
@@ -191,7 +192,7 @@ def collect(commit: str, with_hf_prompts: bool = False) -> dict:
         for r in series:
             j = r["energy_per_token_joules"]
             if prev_j is not None and j > prev_j * 1.05:
-                r["known_artefact"] = True
+                r["non_monotonic"] = True
             else:
                 prev_j = j
 

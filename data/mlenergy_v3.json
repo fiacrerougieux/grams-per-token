@@ -2009,7 +2009,8 @@
       "avg_power_watts": 3965.7,
       "basis": "gpu_measured",
       "source": "ml-energy/leaderboard@2bdd007",
-      "known_artefact": true
+      "known_artefact": false,
+      "non_monotonic": true
     },
     {
       "model_id": "Qwen/Qwen3-235B-A22B-Thinking-2507",
@@ -2345,7 +2346,8 @@
       "avg_power_watts": 2102.7,
       "basis": "gpu_measured",
       "source": "ml-energy/leaderboard@2bdd007",
-      "known_artefact": true
+      "known_artefact": false,
+      "non_monotonic": true
     },
     {
       "model_id": "Qwen/Qwen3-235B-A22B-Thinking-2507-FP8",
@@ -3080,7 +3082,8 @@
       "avg_power_watts": 1093.4,
       "basis": "gpu_measured",
       "source": "ml-energy/leaderboard@2bdd007",
-      "known_artefact": true
+      "known_artefact": false,
+      "non_monotonic": true
     },
     {
       "model_id": "Qwen/Qwen3-30B-A3B-Instruct-2507",
@@ -3143,7 +3146,8 @@
       "avg_power_watts": 1100.6,
       "basis": "gpu_measured",
       "source": "ml-energy/leaderboard@2bdd007",
-      "known_artefact": true
+      "known_artefact": false,
+      "non_monotonic": true
     },
     {
       "model_id": "Qwen/Qwen3-30B-A3B-Instruct-2507",
@@ -3899,7 +3903,8 @@
       "avg_power_watts": 968.9,
       "basis": "gpu_measured",
       "source": "ml-energy/leaderboard@2bdd007",
-      "known_artefact": true
+      "known_artefact": false,
+      "non_monotonic": true
     },
     {
       "model_id": "Qwen/Qwen3-32B",
@@ -9338,7 +9343,8 @@
       "avg_power_watts": 605.1,
       "basis": "gpu_measured",
       "source": "ml-energy/leaderboard@2bdd007",
-      "known_artefact": true
+      "known_artefact": false,
+      "non_monotonic": true
     },
     {
       "model_id": "openai/gpt-oss-20b",
