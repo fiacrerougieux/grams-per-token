@@ -971,78 +971,66 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
   (gen/(bMid*LIFE_HI))*hwEmbHi*1e6*IDLE[2],
   m[4]<16?(gen/(bMid*LIFE_HI))*hwEmbHi16*1e6*IDLE[1]:0
  );
- const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
  const ks=Object.keys(hw.w),targetFp4=ks.length?ks.every(g=>HW[g]&&HW[g].fp4):null;
  let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,useParam=false,lo=0,md=0,hi=0,pm=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
  const rss=[];
- if(rows&&!hw.nonGpu){
-  const hits={};
-  for(const g of ks){const r=pickRow(rows,g,scen,m[4],null,null,isMoe);if(r)hits[g]=r}
-  if(Object.keys(hits).length===ks.length){
-   tier=1;
-   let hasGpu=false;
-   for(const[g,wt]of Object.entries(hw.w)){
-    const r=hits[g],uR=r[2]==="1k/1k"?1000:8000,oR=1000;
-    const gR=predDur(m[3],oR,uR,0,r[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,r[1]);
-    const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j25,j50,j75,bl]=rowItJ(r);
-    if(bl.includes("gpu"))hasGpu=true;
-    lo+=wt*(j25*oR/3600)*tr;md+=wt*(j50*oR/3600)*tr;hi+=wt*(j75*oR/3600)*tr;
-    pm+=wt*(j50*oR/3600)*tr*(eA.gpu>0?eA.pre/eA.gpu:0);
+ const xfer=(r,scale)=>{
+  const uR=r[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,r[1],m[6]);
+  const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,r[1]);
+  const tr=eR.server>0?eA.server/eR.server:out/oR;
+  const[j25,j50,j75,bl]=rowItJ(r);
+  const k=(oR/3600)*tr*scale,md_=j50*k;
+  return{lo:j25*k,md:md_,hi:j75*k,pm:md_*(eA.gpu>0?eA.pre/eA.gpu:0),gpu:bl.includes("gpu")};
+ };
+ const emp=scen=>{
+  if(rows&&!hw.nonGpu){
+   const hits={};
+   for(const g of ks){const r=pickRow(rows,g,scen,m[4],null,null,isMoe);if(r)hits[g]=r}
+   if(Object.keys(hits).length===ks.length){
+    let a=0,b=0,cc=0,d=0,hasGpu=false;
+    for(const[g,wt]of Object.entries(hw.w)){const x=xfer(hits[g],1);a+=wt*x.lo;b+=wt*x.md;cc+=wt*x.hi;d+=wt*x.pm;if(x.gpu)hasGpu=true}
+    return{tier:1,hit:hits[ks[0]],band:[a,b,cc],pm:d,extra:hasGpu?[IT_RATIO]:[]};
    }
-   ixHit=hits[ks[0]];
-   rss.push([lo,md,hi]);
-   if(hasGpu)rss.push(IT_RATIO);
-  }else{
    const sr=pickRow(rows,null,scen,m[4],mb[1],targetFp4,isMoe);
    if(sr&&HW[sr[0]]){
-    tier=2;ixHit=sr;
-    const sm=hwMult(sr[0],isMoe,sr[1]);
-    const rM=mb[1]/sm[1];
-    const uR=sr[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,sr[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,sr[1]);
-    const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j25,j50,j75,bl]=rowItJ(sr);
-    lo=(j25*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j75*oR/3600)*tr*rM;
-    pm=md*(eA.gpu>0?eA.pre/eA.gpu:0);
-    rss.push([lo,md,hi],mb,sm);
-    if(bl.includes("gpu"))rss.push(IT_RATIO);
+    const sm=hwMult(sr[0],isMoe,sr[1]),x=xfer(sr,mb[1]/sm[1]);
+    return{tier:2,hit:sr,band:[x.lo,x.md,x.hi],pm:x.pm,extra:x.gpu?[mb,sm,IT_RATIO]:[mb,sm]};
    }
   }
- }
- if(tier>=4&&!hw.nonGpu&&isMoe){
-  if(useRtMoe){
-   tier=3;useParam=true;
-  }else{
-   const ancs=[];const firstGpu=ks[0];
-   for(const am of MODELS){
-    const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
-    const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
-    if(ar&&HW[ar[0]]){
-     const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
-     ancs.push([dist,am,ar]);
-    }
-   }
-   if(ancs.length){
-    ancs.sort((a,b)=>a[0]-b[0]);
-    const[,am,ar]=ancs[0];
-    tier=3;ixHit=ar;
-    const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
-    const sm=hwMult(ar[0],true,ar[1]);
-    const sM=pScale*(mb[1]/sm[1]);
-    const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,ar[1]);
-    const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j25,j50,j75,bl]=rowItJ(ar);
-    lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
-    pm=md*(eA.gpu>0?eA.pre/eA.gpu:0);
-    rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
-    if(bl.includes("gpu"))rss.push(IT_RATIO);
+  if(hw.nonGpu||!isMoe||useRtMoe)return null;
+  const ancs=[];const firstGpu=ks[0];
+  for(const am of MODELS){
+   const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
+   const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
+   if(ar&&HW[ar[0]]){
+    const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
+    ancs.push([dist,am,ar]);
    }
   }
+  if(!ancs.length)return null;
+  ancs.sort((a,b)=>a[0]-b[0]);
+  const[,am,ar]=ancs[0];
+  const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]),sm=hwMult(ar[0],true,ar[1]),x=xfer(ar,pScale*(mb[1]/sm[1]));
+  return{tier:3,hit:ar,band:[x.lo,x.md,x.hi],pm:x.pm,extra:x.gpu?[[0.75,1.00,1.35],mb,IT_RATIO]:[[0.75,1.00,1.35],mb]};
+ };
+ // Blend the 1k- and 8k-input sweeps log-linearly in input length (continuous in prompt length);
+ // if the 8k sweep sits below the 1k sweep, use their mean so extra input never lowers energy.
+ const w8=Math.min(1,Math.max(0,Math.log(Math.max(u+c,1)/1000)/Math.log(8)));
+ const e1=emp("1k/1k"),e8=emp("8k/1k");
+ let E=null;
+ if(e1&&e8&&e1.tier===e8.tier){
+  const wb=e8.band[1]>=e1.band[1]?w8:0.5,bl=(a,b)=>(1-wb)*a+wb*b;
+  E={...(w8>=0.5?e8:e1),band:[0,1,2].map(i=>bl(e1.band[i],e8.band[i])),pm:bl(e1.pm,e8.pm)};
+ }else{
+  const cs=[e1,e8].filter(Boolean);
+  E=cs.length?cs.reduce((a,b)=>b.tier<a.tier?b:a):null;
  }
+ if(E){
+  tier=E.tier;ixHit=E.hit;[lo,md,hi]=E.band;pm=E.pm;
+  rss.push([lo,md,hi],...E.extra);
+ }
+ if(tier>=4&&!hw.nonGpu&&isMoe&&useRtMoe){tier=3;useParam=true}
  let itLo,itMid,itHi;
  if(tier>=4||useParam){
   itMid=pMid.server*mb[1]*IDLE[1];

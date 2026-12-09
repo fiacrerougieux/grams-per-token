@@ -1424,7 +1424,6 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     emb_hi_16 = ((gen_s / (b_mid * LIFETIME_S_HIGH)) * emb_prof_16["emb_kg_high"] * 1000.0 * idle_mid_f) if widen_quant else 0.0
     emb_hi = max(emb_hi_batch, emb_hi_idle, emb_hi_16)
 
-    target_scenario = "1k/1k" if (t_in_uncached + t_cached) < 4000 else "8k/1k"
     strict_prec = quant_source in {"user", "openrouter", "endpoint_tag"}
 
     tier = 5 if (hw["is_non_gpu"] or ((not is_moe) and total_b < DENSE_MIN_PARAMS_B)) else 4
@@ -1436,123 +1435,161 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     act_lo = act_mid = act_hi = prefill_act_mid = 0.0
     rss_factors: list[tuple[float, float, float]] = []
 
-    # --- Tier 1 & Tier 2: same-model empirical InferenceX lookup (single-node sweeps) ---
     canon = _canonical_ix_model(model)
     hw_table = PROVIDER_HARDWARE.get("hardware", {})
     target_fp4 = all(bool((hw_table.get(g) or {}).get("fp4_native")) for g in weights) if weights else None
-    if canon and not hw["is_non_gpu"] and serving_regime != "large_ep":
-        ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
-        ix_entry = INFERENCEX_POWER[canon]
-        rows = ix_entry.get("rows", [])
-        exact_hits: dict[str, dict] = {}
-        for g in weights:
-            hit = _pick_ix_row(rows, g, target_scenario, q_bits, strict_prec, is_moe=is_moe)
-            if hit:
-                exact_hits[g] = hit
 
-        if len(exact_hits) == len(weights):
-            tier = 1
-            energy_source = "tier1_empirical_exact"
-            bases = set()
-            for g, w in weights.items():
-                r = exact_hits[g]
-                lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
-                    r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
-                )
-                act_lo += w * lo_g
-                act_mid += w * mid_g
-                act_hi += w * hi_g
-                prefill_act_mid += w * pre_g
-                bases.add(b_g)
-                if operating_tps is None and op_tps is not None:
-                    operating_tps = op_tps
-            energy_basis = next(iter(bases)) if len(bases) == 1 else "mixed_it_and_gpu_x1.40"
-            top_g = max(weights, key=lambda k: weights[k])
-            matched_row = {**exact_hits[top_g], "ix_model": ix_entry["ix_model"]}
-            if len(weights) == 1 and streamed_tps:
-                streamed_sens_j = _streamed_speed_sensitivity_j(exact_hits[top_g], streamed_tps)
-            rss_factors.append((act_lo, act_mid, act_hi))
-            if any("gpu_measured" in b for b in bases):
-                rss_factors.append(IT_TO_GPU_RATIO_BAND)
-        else:
+    def _empirical(scenario: str) -> dict | None:
+        """Tier 1, Tier 2 or arch-interpolated Tier 3 from InferenceX rows for one scenario."""
+        if canon and not hw["is_non_gpu"] and serving_regime != "large_ep":
+            ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
+            ix_entry = INFERENCEX_POWER[canon]
+            rows = ix_entry.get("rows", [])
+            exact_hits: dict[str, dict] = {}
+            for g in weights:
+                hit = _pick_ix_row(rows, g, scenario, q_bits, strict_prec, is_moe=is_moe)
+                if hit:
+                    exact_hits[g] = hit
+            if len(exact_hits) == len(weights):
+                lo = mid = hi = pre = 0.0
+                bases = set()
+                op = None
+                for g, w in weights.items():
+                    lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
+                        exact_hits[g], ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
+                        t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
+                        kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
+                    )
+                    lo += w * lo_g
+                    mid += w * mid_g
+                    hi += w * hi_g
+                    pre += w * pre_g
+                    bases.add(b_g)
+                    if op is None and op_tps is not None:
+                        op = op_tps
+                top_g = max(weights, key=lambda k: weights[k])
+                extra = [IT_TO_GPU_RATIO_BAND] if any("gpu_measured" in b for b in bases) else []
+                return {
+                    "tier": 1, "source": "tier1_empirical_exact",
+                    "basis": next(iter(bases)) if len(bases) == 1 else "mixed_it_and_gpu_x1.40",
+                    "row": {**exact_hits[top_g], "ix_model": ix_entry["ix_model"]},
+                    "streamed": (_streamed_speed_sensitivity_j(exact_hits[top_g], streamed_tps)
+                                 if len(weights) == 1 and streamed_tps else None),
+                    "band": (lo, mid, hi), "pre": pre, "op": op, "extra": extra,
+                }
             src_row = _pick_ix_row(
-                rows, None, target_scenario, q_bits, strict_prec,
+                rows, None, scenario, q_bits, strict_prec,
                 target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=is_moe,
             )
             if not src_row and strict_prec:
                 src_row = _pick_ix_row(
-                    rows, None, target_scenario, q_bits, False,
+                    rows, None, scenario, q_bits, False,
                     target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=is_moe,
                 )
             if src_row and src_row["gpu_family"] in hw_table:
-                tier = 2
-                energy_source = "tier2_empirical_scaled"
                 src_q = QUANT_TO_BITS.get(src_row["precision"], q_bits)
-                src_m_lo, src_m_mid, src_m_hi = _hw_mult(src_row["gpu_family"], is_moe, quant_bits=src_q)
-                r_mid = hw_mid / src_m_mid
-                act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
+                src_m = _hw_mult(src_row["gpu_family"], is_moe, quant_bits=src_q)
+                lo, mid, hi, pre, basis, op = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing, batch=b_mid,
+                    t_out, t_in_uncached, t_cached, gen_s, hw_mid / src_m[1], routing=routing, batch=b_mid,
                     kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
                 )
-                matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
-                rss_factors.append((act_lo, act_mid, act_hi))
-                rss_factors.append((hw_lo, hw_mid, hw_hi))
-                rss_factors.append((src_m_lo, src_m_mid, src_m_hi))
-                if "gpu_measured" in energy_basis:
-                    rss_factors.append(IT_TO_GPU_RATIO_BAND)
+                extra = [(hw_lo, hw_mid, hw_hi), src_m]
+                if "gpu_measured" in basis:
+                    extra.append(IT_TO_GPU_RATIO_BAND)
+                return {
+                    "tier": 2, "source": "tier2_empirical_scaled", "basis": basis,
+                    "row": {**src_row, "ix_model": ix_entry["ix_model"]}, "streamed": None,
+                    "band": (lo, mid, hi), "pre": pre, "op": op, "extra": extra,
+                }
+        # Unmeasured MoE without verified routing config: interpolate from the nearest same-arch anchor.
+        if (user_sized or hw["is_non_gpu"] or not is_moe or use_routing_moe
+                or serving_regime == "large_ep"):
+            return None
+        arch = model_arch(model, total_b, active_b)
+        arch_anchors = []
+        for anc_m, anc_entry in INFERENCEX_POWER.items():
+            if anc_m not in MODELS:
+                continue
+            a_tot, a_act = MODELS[anc_m]
+            if model_arch(anc_m, a_tot, a_act) != arch:
+                continue
+            anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), scenario, q_bits, False, is_moe=True)
+            if not anc_row:
+                anc_row = _pick_ix_row(
+                    anc_entry.get("rows", []), None, scenario, q_bits, False,
+                    target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
+                )
+            if anc_row and anc_row["gpu_family"] in hw_table:
+                dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
+                arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
+        if not arch_anchors:
+            return None
+        arch_anchors.sort(key=lambda x: x[0])
+        _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
+        param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
+        anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
+        src_m = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
+        lo, mid, hi, pre, basis, op = _transfer_empirical_row(
+            anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
+            t_out, t_in_uncached, t_cached, gen_s, param_scale * (hw_mid / src_m[1]), routing=routing, batch=b_mid,
+            kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
+        )
+        extra = [(0.75, 1.00, 1.35), (hw_lo, hw_mid, hw_hi)]  # cross-model interpolation uncertainty
+        if "gpu_measured" in basis:
+            extra.append(IT_TO_GPU_RATIO_BAND)
+        return {
+            "tier": 3, "source": "tier3_arch_interpolated", "basis": basis,
+            "row": {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}, "streamed": None,
+            "band": (lo, mid, hi), "pre": pre, "op": op, "extra": extra,
+        }
 
-    # --- Tier 3: unmeasured MoE routing-aware physics (or arch interpolation fallback) ---
-    if tier >= 4 and not user_sized and not hw["is_non_gpu"] and is_moe:
-        if use_routing_moe:
-            # Verified HF config.json MoE routing architecture: evaluate directly with the
-            # jointly calibrated routing-aware physics (avoids inheriting mismatched-interactivity
-            # sweep bias from a different InferenceX model; halves unseen ML.ENERGY MoE error).
-            tier = 3
-            energy_source = (
-                "tier3_moe_routing_large_ep" if serving_regime == "large_ep" else "tier3_moe_routing_physics"
-            )
-            energy_basis = "parametric_it"
-        elif serving_regime != "large_ep":
-            arch = model_arch(model, total_b, active_b)
-            arch_anchors = []
-            for anc_m, anc_entry in INFERENCEX_POWER.items():
-                if anc_m not in MODELS:
-                    continue
-                a_tot, a_act = MODELS[anc_m]
-                if model_arch(anc_m, a_tot, a_act) != arch:
-                    continue
-                anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False, is_moe=True)
-                if not anc_row:
-                    anc_row = _pick_ix_row(
-                        anc_entry.get("rows", []), None, target_scenario, q_bits, False,
-                        target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
-                    )
-                if anc_row and anc_row["gpu_family"] in hw_table:
-                    dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
-                    arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
-            if arch_anchors:
-                arch_anchors.sort(key=lambda x: x[0])
-                _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
-                tier = 3
-                energy_source = "tier3_arch_interpolated"
-                param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
-                anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
-                src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
-                scale_mid = param_scale * (hw_mid / src_m_mid)
-                act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
-                    anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
-                )
-                matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
-                rss_factors.append((act_lo, act_mid, act_hi))
-                rss_factors.append((0.75, 1.00, 1.35))  # cross-model interpolation uncertainty
-                rss_factors.append((hw_lo, hw_mid, hw_hi))
-                if "gpu_measured" in energy_basis:
-                    rss_factors.append(IT_TO_GPU_RATIO_BAND)
+    # InferenceX measures two input lengths (1k and 8k). Blend the two transfers log-linearly in
+    # input length between them, so the estimate is continuous in prompt length (no curve switch).
+    n_in = t_in_uncached + t_cached
+    w8 = min(1.0, max(0.0, math.log(max(n_in, 1) / 1000.0) / math.log(8.0)))
+    emp_1k = _empirical("1k/1k")
+    emp_8k = _empirical("8k/1k")
+    if emp_1k and emp_8k and emp_1k["tier"] == emp_8k["tier"]:
+        emp = emp_8k if w8 >= 0.5 else emp_1k
+        # Both transfers share the same physics shape in input length, so their ratio is a level
+        # difference between the two measurements. If the 8k sweep sits below the 1k sweep, a blend
+        # would make extra input look like it saves energy: use one level (their mean) for both.
+        wb = w8 if emp_8k["band"][1] >= emp_1k["band"][1] else 0.5
+
+        def _blend(a: float, b: float) -> float:
+            return (1.0 - wb) * a + wb * b
+
+        band = tuple(_blend(a, b) for a, b in zip(emp_1k["band"], emp_8k["band"]))
+        pre_b = _blend(emp_1k["pre"], emp_8k["pre"])
+        emp = {**emp, "band": band, "pre": pre_b, "scenario_weight_8k": round(wb, 4)}
+    else:
+        candidates = [e for e in (emp_1k, emp_8k) if e]
+        emp = min(candidates, key=lambda e: e["tier"]) if candidates else None
+    if emp:
+        tier = emp["tier"]
+        energy_source = emp["source"]
+        energy_basis = emp["basis"]
+        matched_row = emp["row"]
+        if "scenario_weight_8k" in emp:
+            matched_row = {**matched_row, "scenario_weight_8k": emp["scenario_weight_8k"]}
+        operating_tps = emp["op"]
+        streamed_sens_j = emp["streamed"]
+        act_lo, act_mid, act_hi = emp["band"]
+        prefill_act_mid = emp["pre"]
+        rss_factors.append((act_lo, act_mid, act_hi))
+        rss_factors.extend(emp["extra"])
+
+    # --- Tier 3: unmeasured MoE with verified routing config -> routing-aware physics ---
+    if tier >= 4 and not user_sized and not hw["is_non_gpu"] and is_moe and use_routing_moe:
+        # Verified HF config.json MoE routing architecture: evaluate directly with the
+        # jointly calibrated routing-aware physics (avoids inheriting mismatched-interactivity
+        # sweep bias from a different InferenceX model; halves unseen ML.ENERGY MoE error).
+        tier = 3
+        energy_source = (
+            "tier3_moe_routing_large_ep" if serving_regime == "large_ep" else "tier3_moe_routing_physics"
+        )
+        energy_basis = "parametric_it"
 
     # --- Tier 3 (routing physics) / Tier 4 / Tier 5 parametric evaluation ---
     idle_mid = IDLE_OVERHEAD_MID if apply_idle else 1.0
