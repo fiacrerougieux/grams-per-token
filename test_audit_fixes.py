@@ -1,7 +1,25 @@
 """Regression tests for the repository audit of 8ce09f0 / de0a1c2 (reports/Repository audit 8ce09f0.md)."""
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+import router
 import token_carbon as tc
+
+
+def _ep(provider, tag, latency=450.0, uptime=99.5, quant="fp8"):
+    return {
+        "provider_name": provider, "tag": tag, "quantization": quant, "status": 0,
+        "pricing": {"prompt": "0.0000005", "completion": "0.0000015"},
+        "latency_last_30m": {"p50": latency}, "throughput_last_30m": {"p50": 70},
+        "uptime_last_30m": uptime,
+    }
+
+
+def _flat_grid(z, at=None):
+    return {"zone": z, "carbonIntensity": 400.0, "basis": "lifecycle", "source": "mock"}
 
 
 class InputLengthContinuityTests(unittest.TestCase):
@@ -24,6 +42,113 @@ class InputLengthContinuityTests(unittest.TestCase):
                     prev = wh
                 a, b = self._wh(model, 3999, hw), self._wh(model, 4000, hw)
                 self.assertLess(abs(b - a) / a, 0.01, (model, hw))
+
+
+
+class RouterAuditTests(unittest.TestCase):
+    def test_latency_limit_applies_across_models(self):
+        """Finding 2: a 5,000 ms route must not outrank a 100 ms route under a 500 ms limit."""
+        eps = {
+            "meta-llama/llama-3.1-8b-instruct": [_ep("Nebius", "nebius", latency=5000.0)],
+            "meta-llama/llama-3.1-405b-instruct": [_ep("Nebius", "nebius", latency=100.0)],
+        }
+        with mock.patch.object(router.tc, "grid_intensity", side_effect=_flat_grid):
+            res = router.rank_models_by_quality(
+                list(eps), task="coding", min_quality=0.5, endpoints_by_model=eps,
+                quality_scores={m: 0.8 for m in eps}, max_latency_ms=500, strategy="mid",
+            )
+        self.assertEqual(res["routes"][0].model, "meta-llama/llama-3.1-405b-instruct")
+        self.assertFalse(res["slo_fallback"])
+
+    def test_invalid_baseline_reports_unavailable(self):
+        """Finding 19."""
+        eps = {"meta-llama/llama-3.1-8b-instruct": [_ep("Nebius", "nebius")]}
+        with mock.patch.object(router.tc, "grid_intensity", side_effect=_flat_grid):
+            res = router.rank_models_by_quality(
+                list(eps), task="coding", min_quality=0.1, endpoints_by_model=eps,
+                quality_scores={m: 0.8 for m in eps}, baseline_model="no/such-model",
+            )
+        self.assertEqual(res["baseline_source"], "unavailable")
+        self.assertIsNone(res["routes"][0].physical_saved_g_vs_baseline)
+
+    def test_quality_scores_validated(self):
+        """Finding 26."""
+        with self.assertRaises(ValueError):
+            router.rank_models_by_quality(["meta-llama/llama-3.1-8b-instruct"], quality_scores={
+                "meta-llama/llama-3.1-8b-instruct": 80}, endpoints_by_model={})
+        eps = {"meta-llama/llama-3.1-8b-instruct": [_ep("Nebius", "nebius")]}
+        with mock.patch.object(router.tc, "grid_intensity", side_effect=_flat_grid):
+            res = router.rank_models_by_quality(
+                list(eps), task="coding", endpoints_by_model=eps,
+                quality_scores={"meta-llama/llama-3.1-8b-instruct": 0.0},
+            )
+        self.assertEqual(res["routes"], [])
+
+    def test_other_model_does_not_inherit_cache(self):
+        """Finding 16."""
+        eps = {
+            "meta-llama/llama-3.1-8b-instruct": [_ep("Nebius", "nebius")],
+            "meta-llama/llama-3.3-70b-instruct": [_ep("Nebius", "nebius")],
+        }
+        with mock.patch.object(router.tc, "grid_intensity", side_effect=_flat_grid):
+            res = router.rank_models_by_quality(
+                list(eps), task="coding", min_quality=0.1, endpoints_by_model=eps,
+                quality_scores={m: 0.8 for m in eps}, prompt_tokens=4000, cached_tokens=3500,
+                current_provider="nebius", current_model="meta-llama/llama-3.3-70b-instruct",
+            )
+        by = {r.model: r.endpoint for r in res["routes"]}
+        self.assertTrue(by["meta-llama/llama-3.3-70b-instruct"].cache_warm)
+        self.assertIsNone(by["meta-llama/llama-3.1-8b-instruct"].cache_switch_penalty_g)
+
+    def test_uptime_observation_is_percent(self):
+        """Finding 18: 0.9% observed uptime fails a 50% requirement."""
+        s = router.EndpointScore(provider_name="x", tag="x", quantization=None, uptime_30m=0.9)
+        ok, _, _ = router._evaluate_feasibility(s, min_uptime=50)
+        self.assertFalse(ok)
+
+    def test_tie_set_two_sided_and_singleton(self):
+        """Findings 24 and 25."""
+        mk = lambda tag, c: router.EndpointScore(
+            provider_name=tag, tag=tag, quantization=None, carbon_g_low=c * 0.9, carbon_g_mid=c,
+            carbon_g_high=c * 1.1, hardware_class=tag)
+        one = router.confidence_tie_set([mk("a", 1.0)])
+        self.assertTrue(one["single_candidate"])
+        self.assertIsNone(one["min_prob_lower"])
+        res = router.confidence_tie_set([mk("a", 2.0), mk("b", 1.0)])
+        self.assertEqual(res["defeated_by"], ["b"])
+        self.assertEqual(res["tie_tags"], ["a"])
+
+    def test_settlement_identical_grid_no_drift_and_unknown_energy_skipped(self):
+        """Findings 6, 7 and 8."""
+        chosen = router.EndpointScore(provider_name="OpenAI", tag="openai", quantization=None,
+                                      zones=[{"zone": "US-MIDA-PJM"}, {"zone": "US-TEX-ERCO"}],
+                                      energy_wh_mid=1.0, intensity_mid=0.0)
+        with mock.patch.object(router.tc, "grid_intensity", side_effect=lambda z, at=None: {
+                "zone": z, "carbonIntensity": 400.0 if "PJM" in z else 300.0, "basis": "lifecycle",
+                "source": "mock"}), \
+             mock.patch.object(router.tc, "provider_btm_spec", return_value=None):
+            chosen.intensity_mid = 350.0
+            with tempfile.TemporaryDirectory() as td:
+                led = Path(td) / "l.jsonl"
+                router.log_decision(led, chosen, at_iso="2026-12-01T00:00:00Z")
+                unknown = router.EndpointScore(provider_name="x", tag="x", quantization=None,
+                                               zones=[{"zone": "SE-SE3"}], energy_wh_mid=None)
+                router.log_decision(led, unknown, at_iso="2026-12-01T00:00:00Z")
+                rep = router.settle_decisions(led, live_grid=True)
+        self.assertEqual(rep["forecast_drift_g"], 0.0)
+        self.assertEqual(rep["n_unsettleable"], 1)
+        self.assertEqual(rep["claim_basis"], "forecast_replay")
+        self.assertIn("forecast replay", router.format_settlement(rep))
+
+
+class GasBlendTests(unittest.TestCase):
+    def test_four_corners(self):
+        """Finding 27: grid 800, share 0-0.5, factor 490-700 has minimum 645."""
+        spec = {"zones": ["Z"], "ef_lifecycle": (490.0, 600.0, 700.0), "ef_direct": (490.0, 600.0, 700.0)}
+        with mock.patch.object(tc, "_dated_btm_f_range", return_value=(0.0, 0.5)):
+            lo, _, hi = tc.blend_zone_intensity({"zone": "Z", "carbonIntensity": 800.0, "basis": "lifecycle"}, spec)
+        self.assertAlmostEqual(lo, 645.0)
+        self.assertAlmostEqual(hi, 800.0)
 
 
 if __name__ == "__main__":

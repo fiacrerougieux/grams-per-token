@@ -202,7 +202,8 @@ class QualityRoutingAndSettlementTests(unittest.TestCase):
                 places=5,
             )
             out = router.format_settlement(srep)
-            self.assertIn("Physical load savings", out)
+            self.assertIn("Physical load difference", out)
+            self.assertIn("forecast replay", out)
             self.assertIn("Attributional grid shift", out)
 
 

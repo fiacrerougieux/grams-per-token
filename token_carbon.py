@@ -686,10 +686,10 @@ def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None,
     ef_lo, ef_mid, ef_hi = btm_spec["ef_direct"] if is_direct else btm_spec["ef_lifecycle"]
     f_lo, f_hi = _dated_btm_f_range(btm_spec, zone, at_iso or grid_entry.get("datetime"))
     f_mid = 0.5 * (f_lo + f_hi)
-    c_lo = f_lo * ef_lo + (1.0 - f_lo) * i_grid
     c_mid = f_mid * ef_mid + (1.0 - f_mid) * i_grid
-    c_hi = f_hi * ef_hi + (1.0 - f_hi) * i_grid
-    return (min(c_lo, c_mid, c_hi), c_mid, max(c_lo, c_mid, c_hi))
+    # Bilinear in (share, factor): the extremes lie on the four corners, not only the two diagonals.
+    corners = [f * ef + (1.0 - f) * i_grid for f in (f_lo, f_hi) for ef in (ef_lo, ef_hi)]
+    return (min(*corners, c_mid), c_mid, max(*corners, c_mid))
 
 
 # --- Provider renewable contracts (accounting overlay; never the headline) ---
