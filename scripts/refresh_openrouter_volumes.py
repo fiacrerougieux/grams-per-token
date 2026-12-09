@@ -62,8 +62,11 @@ def _model_g_per_million_tokens(model_id: str, prompt_share: float = DEFAULT_PRO
     widen = q_src == "model_native" and q_bits < tc.QUANT_BITS
 
     # Representative single call scaled to 1M tokens (2k prompt / ~667 out) avoids 1M-token quadratic blowup.
-    ref_in = int(round(2000 * prompt_share / 0.75))
-    ref_out = max(1, int(round(ref_in * (1.0 - prompt_share) / max(prompt_share, 0.05))))
+    # Both counts come from one fixed representative total, so the request mix equals prompt_share
+    # at every accepted share (no denominator floor).
+    ref_total = 2667
+    ref_in = min(ref_total - 1, max(1, int(round(ref_total * prompt_share))))
+    ref_out = ref_total - ref_in
     scale = 1_000_000.0 / (ref_in + ref_out)
     l_star, _ = tc.model_context_profile(canon, total_b, active_b)
     pred_s = tc._pred_duration_s(active_b, ref_out, ref_in, 0, q_bits, l_star)
