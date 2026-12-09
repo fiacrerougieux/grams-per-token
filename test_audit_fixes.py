@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import grid
 import router
 import token_carbon as tc
 
@@ -203,6 +204,51 @@ class ChatWrapperTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.chat("openai/gpt-5", [])
             http.assert_not_called()
+
+
+
+class GridAuditTests(unittest.TestCase):
+    def setUp(self):
+        grid._mem.clear()
+
+    def test_zero_direct_reading_is_a_record(self):
+        """Finding 29."""
+        with mock.patch.object(grid, "_CODES", {"eia": {"Z": "BA"}}), \
+             mock.patch.object(grid, "secret", return_value="k"), \
+             mock.patch.object(grid, "_get", return_value=json.dumps({"response": {"data": [
+                 {"period": "2026-12-01T10", "fueltype": "WAT", "value": 100.0}]}}).encode()), \
+             mock.patch.object(grid, "_mix_to_intensity", return_value=0.0):
+            rec = grid._eia("Z", grid._parse_at("2026-12-01T11:00Z"), False, "direct")
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["carbonIntensity"], 0.0)
+
+    def test_historical_reads_keyed_to_the_minute(self):
+        """Finding 30: a 10:01 request is not served the 10:14 observation."""
+        calls = []
+
+        def fake(zone, t, live, basis):
+            calls.append(t)
+            return {"carbonIntensity": 100.0 + t.minute, "datetime": t.isoformat(), "source": "x"}
+
+        with mock.patch.object(grid, "_electricitymaps", side_effect=fake):
+            a = grid.intensity("Z", "2026-12-01T10:14:00Z")
+            b = grid.intensity("Z", "2026-12-01T10:01:00Z")
+        self.assertNotEqual(a["carbonIntensity"], b["carbonIntensity"])
+        self.assertEqual(len(calls), 2)
+
+    def test_bad_download_keeps_good_cache(self):
+        """Finding 32."""
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(grid, "CACHE", Path(td)):
+            f = Path(td) / "data_centers.json"
+            f.write_text(json.dumps({"aws-eu-west-1": {"zoneKey": "IE"}}))
+            import os
+            os.utime(f, (0, 0))   # stale
+            with mock.patch.object(grid, "_get", return_value=b'{"truncated'):
+                self.assertEqual(grid.data_centers()["aws-eu-west-1"]["zoneKey"], "IE")
+            self.assertEqual(json.loads(f.read_text())["aws-eu-west-1"]["zoneKey"], "IE")
+            with mock.patch.object(grid, "_get") as net:
+                grid.data_centers(offline=True)
+                net.assert_not_called()
 
 
 if __name__ == "__main__":

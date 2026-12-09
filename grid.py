@@ -63,7 +63,8 @@ OE_PREFIX = (("battery_discharging", "storage"), ("battery", "storage"), ("coal"
 OE_TZ = {"NEM": timezone(timedelta(hours=10)), "WEM": timezone(timedelta(hours=8))}  # network time, no DST
 
 _CODES = json.loads((HERE / "zone_codes.json").read_text())
-_mem: dict[tuple, dict | None] = {}
+_mem: dict[tuple, tuple[float, dict]] = {}   # key -> (stored monotonic time, record)
+LIVE_TTL_S = 300.0   # a live reading is reused for at most 5 minutes
 
 
 @functools.lru_cache(maxsize=None)
@@ -205,7 +206,7 @@ def _entsoe(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
     width = max(len(m) for m in by_time.values())
     t = max(k for k, m in by_time.items() if len(m) >= width - 1)
     ci = _mix_to_intensity(by_time[t], basis)
-    return ci and {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
+    return None if ci is None else {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
                    "accounting": "production", "source": "entso-e",
                    "resolution": "/".join(sorted(res_seen)), "mix_mw": by_time[t]}
 
@@ -237,7 +238,7 @@ def _eia(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
     width = max(len(m) for m in by_hour.values())
     hour = max(k for k, m in by_hour.items() if len(m) >= width - 1)
     ci = _mix_to_intensity(by_hour[hour], basis)
-    return ci and {"carbonIntensity": round(ci, 1), "datetime": hour + ":00Z", "basis": basis,
+    return None if ci is None else {"carbonIntensity": round(ci, 1), "datetime": hour + ":00Z", "basis": basis,
                    "accounting": "production", "source": "eia",
                    "resolution": "hourly", "mix_mwh": by_hour[hour]}
 
@@ -291,7 +292,7 @@ def _openelectricity(zone: str, at: datetime, live: bool, basis: str) -> dict | 
     full = max(reporting.values())
     t = max(k for k, n in reporting.items() if n >= full)
     ci = _mix_to_intensity(by_time[t], basis)
-    return ci and {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
+    return None if ci is None else {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
                    "accounting": "production", "source": "openelectricity",
                    "resolution": "5min", "mix_mw": by_time[t]}
 
@@ -301,9 +302,18 @@ def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecyc
     """Carbon intensity (gCO2e/kWh) for an Electricity Maps zone key at time `at` (default now)."""
     live = at is None
     t = _parse_at(at)
-    k = (zone, basis, t.replace(minute=t.minute // 15 * 15, second=0, microsecond=0))
-    if k in _mem:
-        return _mem[k]
+    # Live reads (which may be forecasts) and historical reads never share a key. Historical reads
+    # are keyed to the minute, so an earlier request is never served a later observation from a
+    # finer-resolution backend; live entries expire after LIVE_TTL_S.
+    if live:
+        k = (zone, basis, "live")
+    else:
+        k = (zone, basis, "at", t.replace(second=0, microsecond=0))
+    hit = _mem.get(k)
+    if hit is not None:
+        stored, rec = hit
+        if not live or time.monotonic() - stored < LIVE_TTL_S:
+            return rec
     out = None
     for fn in (lambda: _electricitymaps(zone, t, live, basis), lambda: _uk(zone, t, live, basis),
                lambda: _entsoe(zone, t, live, basis), lambda: _eia(zone, t, live, basis),
@@ -320,31 +330,48 @@ def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecyc
         if out["source"] != "electricitymaps" and out.get("datetime"):
             lag = (t - _parse_at(out["datetime"])).total_seconds() / 60
             out["lag_minutes"] = round(lag)
-        _mem[k] = out   # failures are not cached, so a transient error is retried next call
+        _mem[k] = (time.monotonic(), out)   # failures are not cached, so a transient error is retried next call
     return out
 
 
-def data_centers(max_age_days: int = 7) -> dict:
-    """Cloud region -> zone map from electricitymaps-contrib, cached locally (not redistributed)."""
+def data_centers(max_age_days: int = 7, *, offline: bool = False) -> dict:
+    """Cloud region -> zone map from electricitymaps-contrib, cached locally (not redistributed).
+
+    offline=True never touches the network: it reads whatever cache exists (any age) or returns {}.
+    A download is validated as a JSON object before it atomically replaces the cache, so a partial
+    or malformed response never overwrites a good map. A corrupt cache reads as {}.
+    """
     f = CACHE / "data_centers.json"
-    if not f.exists() or time.time() - f.stat().st_mtime > max_age_days * 86400:
+    stale = not f.exists() or time.time() - f.stat().st_mtime > max_age_days * 86400
+    if stale and not offline:
         url = ("https://raw.githubusercontent.com/electricitymaps/electricitymaps-contrib/"
                "master/config/data_centers/data_centers.json")
         try:
             raw = _get(url)
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict) or not parsed:
+                raise ValueError("data_centers.json is not a non-empty JSON object")
             CACHE.mkdir(parents=True, exist_ok=True)
-            f.write_bytes(raw)
-        except (OSError, http.client.HTTPException):
-            if not f.exists():
-                return {}
-    return json.loads(f.read_text())
+            tmp = f.with_suffix(".json.tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, f)
+            return parsed
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+    if not f.exists():
+        return {}
+    try:
+        parsed = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
-def resolve_zone(z: str) -> str:
+def resolve_zone(z: str, *, offline: bool = False) -> str:
     """Accepts a zone key ('SE-SE3') or a cloud region ('aws:us-east-1', 'gcp-us-central1')."""
     key = z.replace(":", "-").lower()
     if key.split("-")[0] in {"aws", "gcp", "azure", "ovh", "meta"}:
-        dc = data_centers().get(key)
+        dc = data_centers(offline=offline).get(key)
         if not dc:
             raise KeyError(f"Unknown data centre {z!r}; see {CACHE / 'data_centers.json'}")
         return dc["zoneKey"]
