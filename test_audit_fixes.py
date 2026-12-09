@@ -253,3 +253,37 @@ class GridAuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StudyConsistencyTests(unittest.TestCase):
+    """Finding 4: the site, the report and the advisor read one result."""
+
+    def test_report_and_site_use_pareto_results(self):
+        root = Path(__file__).parent
+        pr = json.loads((root / "data" / "pareto_results.json").read_text())
+        report = (root / "reports" / "Performance vs CO2e Pareto.md").read_text()
+        for key, d in pr["models"].items():
+            if d.get("pjm") is not None:
+                self.assertIn(f"**{d['pjm']:.2f}**", report, key)
+        html = (root / "docs" / "calculator.html").read_text()
+        self.assertIn("const PARETO_NUM=", html)
+        self.assertNotIn("pjm:13.05", html)
+        import advisor
+        self.assertEqual(advisor.QUALITY_BENCHMARKS["minimax/minimax-m2.5"]["swebench_g_per_solved_pjm"],
+                         pr["models"]["minimax-m2.5"]["pjm"])
+
+    def test_zero_solves_and_empty_sample(self):
+        """Finding 55."""
+        from scripts import pareto_study as ps
+        ow = {"turns": [[1000, 0, 100, 0]], "resolved": False, "has_cache_telemetry": True, "providers": {}}
+        cl = {"prompt_tokens": 1000, "cached_tokens": 0, "output_tokens": 100, "reasoning_tokens": 0,
+              "n_turns": 1, "resolved": False}
+        ds = {"_meta": {"n_sample": 1}, "sample_ids": ["i1"],
+              "models": {s["key"]: {"instances": {"i1": dict(ow if s["open_weight"] else cl)}, "resolved_500_pct": 50.0}
+                         for s in ps.MODEL_SPECS}}
+        res = ps.analyze(ds, n_boot=5)
+        row = next(r for r in res["models"] if r["open_weight"])
+        self.assertIsNone(row["std_pjm_g_per_solved"])
+        ds["models"][row["key"]]["instances"] = {}
+        with self.assertRaises(ValueError):
+            ps.analyze(ds, n_boot=5)

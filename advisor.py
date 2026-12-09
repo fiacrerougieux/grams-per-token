@@ -51,28 +51,25 @@ QUALITY_BENCHMARKS: dict[str, dict[str, Any]] = {
         "coding": 0.758,
         "reasoning": 0.74,
         "chat": 0.80,
-        "swebench_g_per_solved_pjm": 13.05,
         "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
     },
     "z-ai/glm-5": {
         "coding": 0.728,
         "reasoning": 0.73,
         "chat": 0.80,
-        "swebench_g_per_solved_pjm": 35.58,
         "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
     },
     "moonshotai/kimi-k2.5": {
         "coding": 0.708,
         "reasoning": 0.72,
         "chat": 0.80,
-        "swebench_g_per_solved_pjm": 18.40,
         "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
     },
     "deepseek/deepseek-r1": {
         "reasoning": 0.74,
         "chat": 0.78,
         "source": "capability prior",
-        "proxy": {"model": "DeepSeek V3.2 (high)", "coding": 0.700, "swebench_g_per_solved_pjm": 118.58,
+        "proxy": {"model": "DeepSeek V3.2 (high)", "coding": 0.700,
                   "source": "SWE-bench Verified N=500, a different checkpoint"},
     },
     "deepseek/deepseek-chat-v3-0324": {
@@ -103,14 +100,14 @@ QUALITY_BENCHMARKS: dict[str, dict[str, Any]] = {
         "reasoning": 0.62,
         "chat": 0.74,
         "source": "capability prior",
-        "proxy": {"model": "GLM 4.6", "coding": 0.554, "swebench_g_per_solved_pjm": 28.48,
+        "proxy": {"model": "GLM 4.6", "coding": 0.554,
                   "source": "SWE-bench Verified N=500, a different checkpoint"},
     },
     "mistralai/mistral-small-3.1-24b-instruct": {
         "reasoning": 0.56,
         "chat": 0.72,
         "source": "capability prior",
-        "proxy": {"model": "Devstral Small 2 24B", "coding": 0.564, "swebench_g_per_solved_pjm": 5.84,
+        "proxy": {"model": "Devstral Small 2 24B", "coding": 0.564,
                   "source": "SWE-bench Verified N=500, a different checkpoint"},
     },
     "meta-llama/llama-3.3-70b-instruct": {
@@ -277,6 +274,17 @@ def _to_float(val: Any) -> float | None:
         return float(val)
     except (TypeError, ValueError):
         return None
+
+
+# g/solved figures come from the one Pareto results file the site and report also read (audit 4).
+_PARETO_KEYS = {"minimax/minimax-m2.5": "minimax-m2.5", "z-ai/glm-5": "glm-5", "moonshotai/kimi-k2.5": "kimi-k2.5"}
+try:
+    _PARETO = json.loads((Path(__file__).parent / "data" / "pareto_results.json").read_text())["models"]
+except (OSError, ValueError, KeyError):
+    _PARETO = {}
+for _m, _k in _PARETO_KEYS.items():
+    if _m in QUALITY_BENCHMARKS and _k in _PARETO and _PARETO[_k].get("pjm") is not None:
+        QUALITY_BENCHMARKS[_m]["swebench_g_per_solved_pjm"] = _PARETO[_k]["pjm"]
 
 
 def quality_evidence(model: str, task: str) -> str | None:
