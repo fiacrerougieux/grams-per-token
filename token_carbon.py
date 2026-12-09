@@ -750,11 +750,11 @@ def contract_line(cv: dict | None) -> str | None:
     if cv.get("hourly_cfe"):
         h = cv["hourly_cfe"]
         cfe = ", ".join(f"{r} {c:.0%}" for r, c in h["cfe"].items())
-        return (f"provider contracts (claim, not physical): hourly-matched {h['g_low']*1000:.3f}–{h['g_high']*1000:.3f} mg "
+        return (f"provider contracts (market-based claim, outside SCI; not physical): hourly-matched {h['g_low']*1000:.3f}–{h['g_high']*1000:.3f} mg "
                 f"(mid {h['g_mid']*1000:.3f}); Google CFE {cfe} ({h['year']}), incrementality not tested")
     if cv.get("matching") in ("none", "unknown"):
         return f"provider contracts: {cv['claim']} (as of {cv.get('report_year') or 'unknown'})"
-    return f"provider contracts (claim, not physical): {cv['claim']} ({cv['matching']} matching; {yr})"
+    return f"provider contracts (market-based claim, outside SCI; not physical): {cv['claim']} ({cv['matching']} matching; {yr})"
 
 
 def _expand(zones: list[str]) -> list[str]:
@@ -1702,7 +1702,7 @@ class Footprint:
                          f"hw {hw_s}, energy T{pr.get('energy_tier', '?')}:{pr.get('energy_source')}{ix_ref}")
         return (f"{self.model}{est_tag} via {self.provider}: {self.tokens_out} out / {self.tokens_in} in{cache_s} tokens\n"
                 f"  energy {self.energy_wh*1000:.2f} mWh{e_rng}  |  grid gCO2e/kWh: {z}\n"
-                f"  usage {self.usage_g_low*1000:.3f}–{self.usage_g_high*1000:.3f} mg (mid {self.usage_g_mid*1000:.3f})"
+                f"  usage, location-based {self.usage_g_low*1000:.3f}–{self.usage_g_high*1000:.3f} mg (mid {self.usage_g_mid*1000:.3f})"
                 f"  + embodied {self.embodied_g*1000:.3f} mg\n"
                 f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
                 f" (mid {self.g_per_out_token_mid*1e6:.2f})  [location: {self.location_confidence}]"

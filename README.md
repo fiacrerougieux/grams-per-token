@@ -82,6 +82,42 @@ security add-generic-password -s eia-api-key -a "$USER" -w
 | Datacenter cooling water (WUE) | No | Rarely disclosed at site level |
 | Marginal grid intensity (MOER / SRMER) | No | Routing and accounting use average grid carbon intensity |
 
+## Standards alignment
+
+No standard yet defines how to calculate grams CO2e per token of LLM inference, so nothing plays the role IEC TS 63019 plays for PV. These standards each cover one part of the calculation, and this section states how far the estimate follows each one. Background: [`reports/AI inference carbon standards.md`](./reports/AI%20inference%20carbon%20standards.md).
+
+**Software Carbon Intensity (ISO/IEC 21031:2024; GSF SCI for AI, Consumer boundary).** The physical estimate is *SCI-aligned*. It is **not a conformant SCI score**, because the energy term is modelled from public benchmarks rather than measured on the provider's hardware.
+
+| SCI term | In this project |
+|---|---|
+| **E** energy | GPU energy (`estimate_it_energy()`, `energy()`) × host overhead `IT_TO_GPU_RATIO` (1.40, band 1.30–1.50) × idle and reserved capacity `IDLE_OVERHEAD_MID` (1.11; SCI counts provisioned, not only busy, hardware) × facility PUE (`provider_pue_band()`) |
+| **I** intensity | Location-based, average, lifecycle grid intensity (`grid.intensity()`), blended with reported on-site gas (`blend_zone_intensity()`) |
+| **M** embodied | NVIDIA ISO 14067 GPU footprints (`GPU_EMBODIED_KG`) plus host chassis (`SERVER_EMBODIED_KG`), amortised over 4–6 years by generation time (`embodied_g`) |
+| **R** functional unit | Per request, per output token (`g_per_out_token_*`) and per task |
+
+As SCI requires, PPAs, renewable certificates and offsets never enter the estimate; they appear only in the separate provider-contracts view.
+
+**ITU-T L.1801 (02/2026), identical to ETSI ES 204 135.** The estimate claims *partial compliance*. Compliance statement:
+
+- *Functional unit:* one request (prompt tokens, cached prompt tokens, generated tokens including reasoning), also reported per output token and per task.
+- *System boundary:* use stage (inference electricity, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs and servers.
+- *Data:* secondary and modelled data (ML.ENERGY, InferenceX and MLPerf measurements; provider-published PUE; public grid data), listed in [Data and reports](#data-and-reports). No operator-measured kWh.
+- *Emission factors:* location-based average lifecycle factors. Sources and vintages are listed in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
+- *Uncertainty and sensitivity:* low/mid/high bands combine independent factor ranges in log space. On held-out measurements they cover 78–93% of cases. See [`reports/Model validation.md`](./reports/Model%20validation.md) §5 (coverage) and §6 (component shares and sensitivity).
+- *Justified exceptions:*
+  - Energy is modelled, not measured, because providers do not publish per-request energy.
+  - Factors are location-based rather than market-based. A user holds no certificates for their own load, and under the GHG Protocol a provider's certificates count only for the provider.
+  - Training is excluded and not reported separately, because model developers do not publish training energy per model.
+  - Not included: end-of-life, network transmission, end-user devices, cooling water, and grid transmission and distribution losses.
+
+**Data-centre and electricity accounting.**
+- PUE follows ISO/IEC 30134-2's definition. Provider figures are used as published, without checking their measurement category.
+- PUE × grid intensity is a location-based CUE (ISO/IEC 30134-8) applied per request.
+- The headline is location-based in the sense of the GHG Protocol Scope 2 Guidance (2015). The contracts view shows the provider's market-based claim beside it, never subtracted.
+- Lifecycle factors include upstream fuel emissions. These belong in Scope 3 Category 3 rather than Scope 2. `grid.py` also supports `basis="direct"`.
+
+**Claims not made:** a conformant SCI score, full L.1801 compliance, ISO 14067 conformance, or any certification. The disclaimer above still applies.
+
 ## Closed models
 
 `MODELS` only lists open-weight models with published total and active parameter counts. Proprietary model families are excluded:

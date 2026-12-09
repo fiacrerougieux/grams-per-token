@@ -280,7 +280,7 @@ footer{font-size:13px;color:var(--mute)}
 <body>
 <header class="band" style="padding-block:0">
  <div class="wrap">
-  <nav class="top"><b><a href="./" style="color:inherit;text-decoration:none">grams-per-token</a> <span class="wip">WIP</span></b><a href="./">Overview</a><a href="#fp">Pathways</a><a href="#compare">Compare</a><a href="#pareto">Pareto</a><a href="#advisor">Advisor</a><a href="#energy">Energy</a><a href="#where">Location</a><a href="#router">Router</a><a href="#limits">Limits</a><a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a></nav>
+  <nav class="top"><b><a href="./" style="color:inherit;text-decoration:none">grams-per-token</a> <span class="wip">WIP</span></b><a href="./">Overview</a><a href="#fp">Pathways</a><a href="#compare">Compare</a><a href="#pareto">Pareto</a><a href="#advisor">Advisor</a><a href="#energy">Energy</a><a href="#where">Location</a><a href="#router">Router</a><a href="#limits">Limits</a><a href="#standards">Standards</a><a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a></nav>
   <section id="fp" aria-label="Forking paths: one coding-agent task traced to grams of CO2e">
    <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="fp-i-db0" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12a7 2.5 0 0 0 14 0V6"/></symbol>
@@ -611,7 +611,39 @@ footer{font-size:13px;color:var(--mute)}
  </div>
 </section>
 
-<section class="band sec" id="run">
+<section class="band sec" id="standards">
+ <div class="wrap two">
+  <div>
+   <h2>Standards</h2>
+   <p>No standard yet says how to calculate grams per token for LLM inference. These standards each cover one part, and the estimate follows them as far as stated here.</p>
+   <p><b>Software Carbon Intensity</b> (ISO/IEC 21031:2024; GSF SCI for AI, consumer boundary). The physical estimate is SCI-aligned but <b>not a conformant SCI score</b>: energy is modelled from public benchmarks, not measured on the provider's hardware.</p>
+   <div class="scroll"><table>
+    <thead><tr><th>SCI term</th><th>Here</th></tr></thead>
+    <tbody>
+     <tr><td>E energy</td><td>GPU energy × host 1.40 × idle and reserved capacity 1.11 × PUE</td></tr>
+     <tr><td>I intensity</td><td>Location-based, average, lifecycle grid intensity, blended with on-site gas</td></tr>
+     <tr><td>M embodied</td><td>NVIDIA ISO 14067 GPU footprints + host chassis, over 4–6 years</td></tr>
+     <tr><td>R unit</td><td>Per request, per output token and per task</td></tr>
+    </tbody>
+   </table></div>
+   <p class="small mute">PPAs, certificates and offsets never enter the estimate, as SCI requires. PUE follows the ISO/IEC 30134-2 definition, using provider figures as published. PUE × grid intensity is a location-based CUE (ISO/IEC 30134-8) applied per request.</p>
+  </div>
+  <div>
+   <h2>ITU-T L.1801 statement</h2>
+   <p>Partial compliance with ITU-T L.1801 (02/2026), which is identical to ETSI ES 204 135.</p>
+   <ul class="gaps" style="columns:1">
+    <li><b>Functional unit:</b>One request: prompt, cached prompt and generated tokens (reasoning included).</li>
+    <li><b>Boundary:</b>Use stage (GPU, host, idle capacity, facility overhead) plus cradle-to-gate GPU and server manufacturing.</li>
+    <li><b>Data:</b>Secondary and modelled (ML.ENERGY, InferenceX, MLPerf, provider PUEs, public grid data). No operator-measured kWh.</li>
+    <li><b>Uncertainty:</b>Bands cover 78–93% of held-out measurements (<a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Model%20validation.md">validation</a> §5–6).</li>
+    <li><b>Exceptions:</b>Energy is modelled, because providers publish no per-request energy. Factors are location-based, because users hold no certificates for their own load. Training, end-of-life, network, end-user devices, water, and grid transmission and distribution losses are excluded.</li>
+   </ul>
+   <p class="small mute">Not claimed: a conformant SCI score, full L.1801 compliance, ISO 14067 conformance or certification. Background: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/AI%20inference%20carbon%20standards.md">AI inference carbon standards</a>.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band sec alt" id="run">
  <div class="wrap two">
   <div>
    <h2>Usage</h2>
@@ -1073,13 +1105,13 @@ function render(){
  if(m[4]<16)notes.push(`sized for native ${m[4]}-bit weights (high bound widens toward 16-bit when serving precision is unreported)`);
  $("notes").innerHTML=notes.map(n=>`<li>${esc(n)}</li>`).join("");
  {const cv=contractView(p,r),src=cv?` <a href="${esc(cv.src)}">${cv.yr} source</a>`:"";
-  const phys=`<div class="cr"><b>Physical grid (this estimate)</b><span>${sig(r.useLo)}–${sig(r.useHi)} mg electricity · ${r.lo!==r.hi?`${Math.round(r.lo)}–${Math.round(r.hi)}`:Math.round(r.lo)} g/kWh</span></div>`;
+  const phys=`<div class="cr"><b>Physical grid, location-based (this estimate)</b><span>${sig(r.useLo)}–${sig(r.useHi)} mg electricity · ${r.lo!==r.hi?`${Math.round(r.lo)}–${Math.round(r.hi)}`:Math.round(r.lo)} g/kWh</span></div>`;
   let body;
   if(!cv)body=`<div class="cr claim"><b>Provider claim</b><span>Nothing published that we found.</span></div>`;
   else if(cv.h)body=`<div class="cr"><b>Hourly-matched (Google CFE ${CFE_YEAR})</b><span>${sig(cv.h.gLo)}–${sig(cv.h.gHi)} mg electricity · ${Math.round(cv.h.iLo)}–${Math.round(cv.h.iHi)} g/kWh · ${cv.h.cfe.map(([z,c])=>`${esc(z)} ${Math.round(c*100)}%`).join(", ")}</span></div><div class="cr claim"><b>Provider claim</b><span>${esc(cv.claim)}.${src}</span></div>`;
   else if(cv.m==="annual")body=`<div class="cr claim"><b>Annual claim (2015 rules)</b><span>${esc(cv.claim)}.${src} Under GHG Protocol 2015 market-based rules the provider would report near-zero electricity emissions for this load; the physical estimate is unchanged.</span></div>`;
   else body=`<div class="cr claim"><b>Provider claim</b><span>${esc(cv.claim)}.${src}</span></div>`;
-  $("contracts").innerHTML=`<h3>Provider contracts<small>what the provider's renewable purchases would claim; accounting, not physics</small></h3>${phys}${body}<p>Only the buyer of a certificate or PPA can count it, so the headline stays on the physical grid. <a href="#contracts-method">Method</a></p>`;}
+  $("contracts").innerHTML=`<h3>Provider contracts<small>market-based: what the provider's renewable purchases would claim for its own reporting; outside the SCI estimate</small></h3>${phys}${body}<p>Only the buyer of a certificate or PPA can count it, so the headline stays on the physical grid. <a href="#contracts-method">Method</a></p>`;}
  const rows=MODELS.map((mm,i)=>{const g=gpusFor(mm[2],mm[4]),g16=gpusFor(mm[2],16);const ee=estimateIT(mm,p,1000,1000,0,predDur(mm[3],1000,1000,0,mm[4],mm[6]),S.hw);return{i,mm,g,g16,wh:ee.activeMid}});
  const wmax=Math.max(...rows.map(x=>x.wh));
  $("models").innerHTML=rows.map(x=>`<div class="row pick${x.i==S.m?" sel":""}" data-m="${x.i}"><span class="n">${esc(x.mm[0])}<small>${x.mm[2]}B / ${x.mm[3]}B active · ${x.mm[4]}b</small></span><span><div class="gpus">${"<i></i>".repeat(x.g)}${"<i class=q></i>".repeat(Math.max(0,x.g16-x.g))}</div><div class="hb" style="width:${(x.wh/wmax*100).toFixed(1)}%"></div></span><span class="val">${sig(x.wh,2)}</span></div>`).join("");
