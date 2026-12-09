@@ -83,7 +83,7 @@ const out = CASES.map(c => {
   const p = PROV.find(x => x.tag === c.provider_tag);
   if (!m || !p) throw new Error("Missing model/provider in JS: " + c.name);
   const gen = c.out_tokens / c.tps;
-  const e = estimateIT(m, p, c.out_tokens, c.uncached_in, c.cached_in, gen, c.hardware, c.tps);
+  const e = estimateIT(m, p, c.out_tokens, c.uncached_in, c.cached_in, gen, c.hardware, c.regime || "single_node");
   const meter = p.pueBand[1] * e.itMid;
   const [meterLo, meterHi] = combineLogRss(meter, [[e.itLo, e.itMid, e.itHi], p.pueBand]);
   const zs = p.zones.map(z => { const [lo, md, hi] = blendZone(z, p.btm); return {lo, md, hi}; });
@@ -122,7 +122,8 @@ console.log(JSON.stringify(out));
                     }
                     hw_arg = None if c["hardware"] == "auto" else c["hardware"]
                     tag_arg = c["provider_tag"] if "/" in c["provider_tag"] else None
-                    fp = tc.footprint(gen, endpoint_tag=tag_arg, hardware=hw_arg)
+                    fp = tc.footprint(gen, endpoint_tag=tag_arg, hardware=hw_arg,
+                                      serving_regime=c.get("regime", "single_node"))
                     jr = js_rows[c["name"]]
 
                     self.assertEqual(jr["tier"], fp.provenance["energy_tier"])
