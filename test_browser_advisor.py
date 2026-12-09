@@ -42,7 +42,7 @@ class BrowserAdvisorTests(unittest.TestCase):
           let rows=[];for(let t=0;t<12;t++)rows.push(JSON.stringify({session_id:"s",model:"meta-llama/llama-3.1-8b-instruct",
             provider_name:"DeepInfra",native_tokens_prompt:100+10*t,native_tokens_completion:100}));
           OUT.k=run(rows.join("\\n"),"1");''')
-        m = re.search(r"Physical reduction -([\d.]+)%", out["k"])
+        m = re.search(r"Physical reduction [-−]([\d.]+)%", out["k"])
         self.assertGreater(float(m.group(1)), 20.0)
 
     def test_imports(self):

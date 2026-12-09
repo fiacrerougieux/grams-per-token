@@ -357,8 +357,8 @@ def build_generated_block() -> str:
         ["official", conf_counts["official"], "var(--teal)"],
         ["declared", conf_counts["declared"], "color-mix(in srgb,var(--teal) 55%,var(--bg))"],
         ["reported", conf_counts["reported"], "color-mix(in srgb,var(--teal) 25%,var(--bg))"],
-        ["inferred", conf_counts["inferred"], "color-mix(in srgb,var(--claret) 35%,var(--bg))"],
-        ["unknown", conf_counts["unknown"], "var(--claret)"],
+        ["inferred", conf_counts["inferred"], "color-mix(in srgb,var(--teal) 12%,var(--bg))"],
+        ["unknown", conf_counts["unknown"], "transparent;box-shadow:inset 0 0 0 1px var(--mute)"],
     ]
     lines.append(f"const CONF={_js(conf_js)};")
 
