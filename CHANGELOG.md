@@ -4,8 +4,9 @@ All notable changes to `grams-per-token` are documented in this file.
 
 ## Unreleased
 
-- Split the site: `docs/index.html` is now a one-page overview (forking-paths chart, drivers, tools) in a light editorial style with an icon set; the full calculator, Pareto, advisor and router moved to `docs/calculator.html`. Parity test, constant sync and CI now target `docs/calculator.html`.
-
+- Split the site. `docs/index.html` is now a one-page overview in a light editorial style: a forking-paths chart of one coding-agent task (0.18 g to 61 g CO2e), a short case for labelling AI emissions, the drivers ranked by how far each moves the total, a grid-region comparison, and links to the tools. The full calculator, A/B comparison, Pareto frontier, Reduction Advisor and router moved to `docs/calculator.html`; the parity test, constant sync and CI now target it.
+- Added a single icon set (24px grid, 1.5px stroke, always beside a text label) to the overview's navigation, chart stages, path labels, drivers and tools.
+- Added everyday equivalents under the overview chart: each total shown as metres driven in an average petrol car (EPA, 393 g CO2e per mile) and minutes of video streaming (Carbon Trust, about 55 g per hour in Europe).
 - Added a forking-paths hero graphic to the web page. It traces one 40-turn coding-agent task through serving, chip (GPUs and Groq, Cerebras, SambaNova, Tenstorrent), facility, grid region and on-site power to grams of CO2e, with A/B paired comparison. Serving and PUE factors in it are illustrative.
 - Added an Open Electricity backend to `grid.py` for live 5-minute Australian grid intensity (NEM regions and WA), using the newest slot with rooftop solar reported.
 - Added the other Australian grids (VIC, QLD, SA, WA SWIS, TAS, NT) to the annual fallbacks from DCCEEW NGA Factors 2025 Table 1, harmonised to lifecycle basis.
