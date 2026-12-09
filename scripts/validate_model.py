@@ -77,15 +77,11 @@ def run_dense_lomo(ml_rows: list[dict]) -> dict:
         if r["is_dense"] and r["task"] == "lm-arena-chat" and r["gpu_model"] == "H100" and not r.get("known_artefact"):
             by_model.setdefault(r["model_id"], []).append(r)
 
-    # Deduplicate to lowest-energy num_gpus per (model_id, max_num_seqs)
-    clean_by_model: dict[str, list[dict]] = {}
-    for mid, grp in sorted(by_model.items()):
-        best_b: dict[int, dict] = {}
-        for r in grp:
-            b = r["max_num_seqs"]
-            if b not in best_b or r["energy_per_token_joules"] < best_b[b]["energy_per_token_joules"]:
-                best_b[b] = r
-        clean_by_model[mid] = sorted(best_b.values(), key=lambda x: x["max_num_seqs"])
+    # Every measured GPU count is kept (no lowest-energy envelope), so the error statistics describe
+    # all measurements, not a selected low-energy subset.
+    clean_by_model: dict[str, list[dict]] = {
+        mid: sorted(grp, key=lambda x: (x["max_num_seqs"], x["num_gpus"])) for mid, grp in sorted(by_model.items())
+    }
 
     per_model = []
     all_oos_ratios = []
@@ -169,12 +165,15 @@ def run_moe_lomo(ix_models: dict, hw_db: dict) -> dict:
             kv_delta_j = tc.KV_BETA_J_PER_GB * kv_b * (u + 500.0 - tc.MLENERGY_REF_CONTEXT) / 1e9
             dec_raw_wh = 1000 * (base_dec_j / tc.KAPPA_MOE_GPU) / 3600.0
             kv_add_wh = 1000 * max(-0.15 * base_dec_j, kv_delta_j) / 3600.0
-            other_wh = kv_add_wh + e_full.prefill_wh + (e_full.server_wh - e_full.gpu_wh)
+            # Production applies the IT/GPU ratio to the whole GPU energy, so host draw moves with kappa:
+            # keep the GPU-only remainder and the ratio separately and recompute host for every trial kappa.
+            gpu_other_wh = kv_add_wh + e_full.prefill_wh
+            it_ratio = (e_full.server_wh / e_full.gpu_wh) if e_full.gpu_wh > 0 else 1.0
             hw_m = tc._hw_mult(g, True, quant_bits=qb)[1]
             records.append({
                 "model": m, "gpu": g, "prec": prec, "scen": scen,
                 "p50_j": p50_j, "iso60_j": iso60_j, "iso75_j": iso75_j,
-                "dec_raw_wh": dec_raw_wh, "other_wh": other_wh, "hw_m": hw_m,
+                "dec_raw_wh": dec_raw_wh, "gpu_other_wh": gpu_other_wh, "it_ratio": it_ratio, "hw_m": hw_m,
             })
 
     def fit_kappa(recs: list[dict], target_key: str) -> float:
@@ -188,7 +187,7 @@ def run_moe_lomo(ix_models: dict, hw_db: dict) -> dict:
                 tgt = x[target_key]
                 if tgt is None:
                     continue
-                pred = (k * x["dec_raw_wh"] + x["other_wh"]) * x["hw_m"] * 3.6
+                pred = (k * x["dec_raw_wh"] + x["gpu_other_wh"]) * x["it_ratio"] * x["hw_m"] * 3.6
                 loss += math.log(pred / tgt) ** 2
                 n += 1
             if n and loss < best_loss:
@@ -207,8 +206,8 @@ def run_moe_lomo(ix_models: dict, hw_db: dict) -> dict:
         p50_rats = []
         iso75_rats = []
         for x in test:
-            pred_iso = (k_iso60 * x["dec_raw_wh"] + x["other_wh"]) * x["hw_m"] * 3.6
-            pred_p50 = (k_p50 * x["dec_raw_wh"] + x["other_wh"]) * x["hw_m"] * 3.6
+            pred_iso = (k_iso60 * x["dec_raw_wh"] + x["gpu_other_wh"]) * x["it_ratio"] * x["hw_m"] * 3.6
+            pred_p50 = (k_p50 * x["dec_raw_wh"] + x["gpu_other_wh"]) * x["it_ratio"] * x["hw_m"] * 3.6
             r_p50 = pred_p50 / x["p50_j"]
             r_75 = pred_iso / x["iso75_j"]
             p50_rats.append(r_p50)
@@ -652,11 +651,22 @@ def run_external_2026_validation(hw_db: dict) -> dict:
     }
 
     # 7e. Speculative decoding (arXiv:2610.40287) B=1 vs B=64 reference check
+    # Paper evidence per cell (Table 2 reports only the best scheme per model and batch).
     spec_checks = [
-        {"case": "Dense MTP B=1", "ref_saving_pct": "54% median (35-77%)", "our_mult": tc.speculative_decode_band("mtp", 1, False)},
-        {"case": "MoE MTP B=1", "ref_saving_pct": "15-39%", "our_mult": tc.speculative_decode_band("mtp", 1, True)},
-        {"case": "Dense/MoE MTP B=64", "ref_saving_pct": "15-52%", "our_mult": tc.speculative_decode_band("mtp", 64, False)},
-        {"case": "Dense/MoE EAGLE B=64", "ref_saving_pct": "15-36%", "our_mult": tc.speculative_decode_band("eagle", 64, False)},
+        {"case": "Dense MTP B=1", "ref_saving_pct": "Not measured as best (block drafters 54-77% lead); MTP best at B=8: 48-62%",
+         "our_mult": tc.speculative_decode_band("mtp", 1, False)},
+        {"case": "Dense MTP B=64", "ref_saving_pct": "25-52% (gemma-4-12B-it, gemma-4-31B-it)",
+         "our_mult": tc.speculative_decode_band("mtp", 64, False)},
+        {"case": "MoE MTP B=1", "ref_saving_pct": "15-39% (4 MoE models)", "our_mult": tc.speculative_decode_band("mtp", 1, True)},
+        {"case": "MoE MTP B=64", "ref_saving_pct": "15-36% (4 MoE models)", "our_mult": tc.speculative_decode_band("mtp", 64, True)},
+        {"case": "Dense EAGLE3 B=1", "ref_saving_pct": "Never best; bounded by best scheme 54-62% on Qwen3",
+         "our_mult": tc.speculative_decode_band("eagle", 1, False)},
+        {"case": "Dense EAGLE3 B=64", "ref_saving_pct": "Costs energy on Qwen3-14B (Section 4)",
+         "our_mult": tc.speculative_decode_band("eagle", 64, False)},
+        {"case": "MoE EAGLE3 B=1", "ref_saving_pct": "Bounded by GLM-4.7-Flash MTP head, 22%",
+         "our_mult": tc.speculative_decode_band("eagle", 1, True)},
+        {"case": "MoE EAGLE3 B=64", "ref_saving_pct": "Bounded by GLM-4.7-Flash MTP head, 15%",
+         "our_mult": tc.speculative_decode_band("eagle", 64, True)},
     ]
 
     # 7f. Published literature anchors checked on BOTH Wh and CO2e (with explicit market vs location basis)
@@ -944,13 +954,19 @@ def format_markdown(res: dict) -> str:
             "",
             "### 7e. Opt-in speculative decoding (`arXiv:2610.40287`)",
             "",
-            "| Case | Paper saving range | `grams-per-token` decode band `(lo, mid, hi)` |",
+            "The paper reports only the scheme with the largest saving per model and batch (Table 2, CUDA graph capture on). "
+            "Its 54% single-stream median is that best scheme per model across all 11 models (block drafters on most), not an "
+            "MTP figure. Bands below use only cells where the named method was the best scheme, or bounds from them.",
+            "",
+            "| Case | Paper evidence | `grams-per-token` decode band `(lo, mid, hi)` |",
             "|---|---|---|",
         ]
         for s in ext["speculative"]:
             lo, md, hi = s["our_mult"]
             lines.append(f"| {s['case']} | {s['ref_saving_pct']} | `({lo:.2f}, {md:.2f}, {hi:.2f})` |")
         lines += [
+            "",
+            "The web comparison uses the dense EAGLE band at B=8 for Live and B=64 for Batch.",
             "",
             "### 7f. Published literature anchors (Wh and CO2e, with basis annotations)",
             "",

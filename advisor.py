@@ -40,39 +40,37 @@ from typing import Any
 import grid
 import token_carbon as tc
 
-# Verified open-weight quality anchors (0.0-1.0 scale) by task domain.
-# Coding scores are exact N=500 SWE-bench Verified resolve rates from
-# reports/Performance vs CO2e Pareto.md (MIT-licensed mini-SWE-agent logs).
-# General/chat and reasoning scores are conservative capability tiers for
-# right-sizing guidance; users should pass --quality-map for domain evals.
+# Open-weight quality anchors (0.0-1.0 scale) by task domain.
+# Coding scores whose source starts "SWE-bench Verified N=500 (mini-SWE-agent" are measured N=500
+# resolve rates for that exact checkpoint (reports/Performance vs CO2e Pareto.md). Other coding scores
+# and every reasoning/chat score are capability priors, labelled "prior" wherever they are used.
+# Scores measured on a different checkpoint sit under "proxy" and are never used as this model's
+# quality: pass --quality-map with a model-specific evaluation instead.
 QUALITY_BENCHMARKS: dict[str, dict[str, Any]] = {
     "minimax/minimax-m2.5": {
         "coding": 0.758,
         "reasoning": 0.74,
         "chat": 0.80,
-        "swebench_g_per_solved_pjm": 13.05,
         "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
     },
     "z-ai/glm-5": {
         "coding": 0.728,
         "reasoning": 0.73,
         "chat": 0.80,
-        "swebench_g_per_solved_pjm": 35.58,
         "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
     },
     "moonshotai/kimi-k2.5": {
         "coding": 0.708,
         "reasoning": 0.72,
         "chat": 0.80,
-        "swebench_g_per_solved_pjm": 18.40,
         "source": "SWE-bench Verified N=500 (mini-SWE-agent v2.0.0)",
     },
     "deepseek/deepseek-r1": {
-        "coding": 0.700,
         "reasoning": 0.74,
         "chat": 0.78,
-        "swebench_g_per_solved_pjm": 118.58,
-        "source": "SWE-bench Verified N=500 (DeepSeek V3.2 high / R1 671B-A37B)",
+        "source": "capability prior",
+        "proxy": {"model": "DeepSeek V3.2 (high)", "coding": 0.700,
+                  "source": "SWE-bench Verified N=500, a different checkpoint"},
     },
     "deepseek/deepseek-chat-v3-0324": {
         "coding": 0.650,
@@ -99,18 +97,18 @@ QUALITY_BENCHMARKS: dict[str, dict[str, Any]] = {
         "source": "Ultra-sparse 5.1B-active MoE",
     },
     "z-ai/glm-4.5": {
-        "coding": 0.554,
         "reasoning": 0.62,
         "chat": 0.74,
-        "swebench_g_per_solved_pjm": 28.48,
-        "source": "SWE-bench Verified N=500 (GLM 4.6 355B/32B)",
+        "source": "capability prior",
+        "proxy": {"model": "GLM 4.6", "coding": 0.554,
+                  "source": "SWE-bench Verified N=500, a different checkpoint"},
     },
     "mistralai/mistral-small-3.1-24b-instruct": {
-        "coding": 0.564,
         "reasoning": 0.56,
         "chat": 0.72,
-        "swebench_g_per_solved_pjm": 5.84,
-        "source": "SWE-bench Verified N=500 (Devstral Small 2 24B, cached)",
+        "source": "capability prior",
+        "proxy": {"model": "Devstral Small 2 24B", "coding": 0.564,
+                  "source": "SWE-bench Verified N=500, a different checkpoint"},
     },
     "meta-llama/llama-3.3-70b-instruct": {
         "coding": 0.520,
@@ -256,6 +254,7 @@ class AdvisorReport:
     combined_physical_saved_wh: float
     attributional_grid_saved_g: float
     attributional_grid_saved_pct: float
+    cost_coverage_calls: int = 0          # scored calls whose cost is known (total_cost_usd covers only these)
     levers: list[LeverFinding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -278,6 +277,34 @@ def _to_float(val: Any) -> float | None:
         return None
 
 
+# g/solved figures come from the one Pareto results file the site and report also read (audit 4).
+_PARETO_KEYS = {"minimax/minimax-m2.5": "minimax-m2.5", "z-ai/glm-5": "glm-5", "moonshotai/kimi-k2.5": "kimi-k2.5"}
+try:
+    _PARETO = json.loads((Path(__file__).parent / "data" / "pareto_results.json").read_text())["models"]
+except (OSError, ValueError, KeyError):
+    _PARETO = {}
+for _m, _k in _PARETO_KEYS.items():
+    if _m in QUALITY_BENCHMARKS and _k in _PARETO and _PARETO[_k].get("pjm") is not None:
+        QUALITY_BENCHMARKS[_m]["swebench_g_per_solved_pjm"] = _PARETO[_k]["pjm"]
+
+
+def quality_evidence(model: str, task: str) -> str | None:
+    """'measured' (SWE-bench on this checkpoint), 'prior' (capability tier) or None (no score)."""
+    spec = QUALITY_BENCHMARKS.get(model) or {}
+    if task not in spec:
+        return None
+    src = str(spec.get("source", ""))
+    return "measured" if (task == "coding" and src.startswith("SWE-bench Verified N=500 (mini-SWE-agent")) else "prior"
+
+
+def validate_quality(model: str, q: Any) -> float:
+    """A quality score is a success probability: finite and in [0, 1]."""
+    qf = float(q)
+    if not math.isfinite(qf) or qf < 0.0 or qf > 1.0:
+        raise ValueError(f"Quality score for {model!r} must be a success probability in [0, 1], got {q!r}")
+    return qf
+
+
 def _to_bool(val: Any) -> bool:
     if isinstance(val, bool):
         return val
@@ -298,7 +325,15 @@ def _parse_ts(val: Any) -> float | None:
     if not s:
         return None
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
+        num = float(s)
+        return num / 1000.0 if num > 1e12 else num
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        # A naive timestamp is read as UTC, never as the machine's local time.
+        dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+        return dt.timestamp()
     except ValueError:
         pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
@@ -345,11 +380,14 @@ def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
     cost_raw = _first_present(rec, ("total_cost", "cost_total", "cost_usd", "usage_usd"))
     if cost_raw is None and not isinstance(rec.get("usage"), dict):
         cost_raw = rec.get("usage")
+    if cost_raw is None:
+        cost_raw = usage.get("cost")
     cost_usd = _to_float(cost_raw)
 
     created = _first_present(rec, ("created_at", "timestamp", "time", "date"))
-    created_s = str(created).strip() if created is not None else None
     ts_s = _parse_ts(created)
+    # One normalised form for every later use: an aware UTC ISO timestamp.
+    created_s = datetime.fromtimestamp(ts_s, tz=timezone.utc).isoformat() if ts_s is not None else None
 
     sess = _first_present(rec, ("session_id", "conversation_id", "trace_id", "thread_id"))
     quant = _first_present(rec, ("quantization", "precision"))
@@ -377,6 +415,16 @@ def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
     )
 
 
+def _unwrap(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Unwrap list envelopes and OpenRouter's single-generation {"data": {...}} envelope."""
+    for key in ("data", "generations", "records", "items"):
+        if isinstance(parsed.get(key), list):
+            return [r for r in parsed[key] if isinstance(r, dict)]
+    if isinstance(parsed.get("data"), dict):
+        return [parsed["data"]]
+    return [parsed]
+
+
 def parse_logs_text(text: str, fmt: str = "auto") -> list[dict[str, Any]]:
     """Parse OpenRouter JSON, JSONL, or CSV text into a list of raw record dicts."""
     stripped = text.strip()
@@ -390,10 +438,7 @@ def parse_logs_text(text: str, fmt: str = "auto") -> list[dict[str, Any]]:
                 if isinstance(parsed, list):
                     return [r for r in parsed if isinstance(r, dict)]
                 if isinstance(parsed, dict):
-                    for key in ("data", "generations", "records", "items"):
-                        if isinstance(parsed.get(key), list):
-                            return [r for r in parsed[key] if isinstance(r, dict)]
-                    return [parsed]
+                    return _unwrap(parsed)
             except json.JSONDecodeError:
                 fmt = "jsonl"
         else:
@@ -404,10 +449,7 @@ def parse_logs_text(text: str, fmt: str = "auto") -> list[dict[str, Any]]:
         if isinstance(parsed, list):
             return [r for r in parsed if isinstance(r, dict)]
         if isinstance(parsed, dict):
-            for key in ("data", "generations", "records", "items"):
-                if isinstance(parsed.get(key), list):
-                    return [r for r in parsed[key] if isinstance(r, dict)]
-            return [parsed]
+            return _unwrap(parsed)
         return []
 
     if fmt == "jsonl":
@@ -418,7 +460,7 @@ def parse_logs_text(text: str, fmt: str = "auto") -> list[dict[str, Any]]:
                 continue
             obj = json.loads(s)
             if isinstance(obj, dict):
-                out.append(obj)
+                out.extend(_unwrap(obj) if isinstance(obj.get("data"), dict) else [obj])
         return out
 
     if fmt == "csv":
@@ -444,7 +486,7 @@ def load_records(path: str | Path, fmt: str = "auto") -> list[dict[str, Any]]:
 def _offline_grid_intensity(zone: str) -> dict[str, Any]:
     """Fast offline annual lifecycle intensity lookup (never touches network)."""
     try:
-        resolved = grid.resolve_zone(zone)
+        resolved = grid.resolve_zone(zone, offline=True)
     except KeyError:
         return {"zone": zone, "carbonIntensity": None, "basis": None, "source": "unresolved"}
     ann = tc.ANNUAL_INTENSITY.get(resolved)
@@ -477,6 +519,9 @@ def _resolve_provider_grid(provider: str | None, at_iso: str | None, *,
         grid_vals.append(g)
 
     if not grid_vals:
+        if hit:
+            raise LookupError(f"no grid data for any of {provider}'s zones ({', '.join(zones)}); "
+                              "refresh the region cache or add zone data instead of substituting defaults")
         grid_vals = [_offline_grid_intensity(z) for z in tc.DEFAULT_CANDIDATES]
         grid_vals = [g for g in grid_vals if g.get("carbonIntensity") is not None]
 
@@ -484,7 +529,7 @@ def _resolve_provider_grid(provider: str | None, at_iso: str | None, *,
     mids: list[float] = []
     highs: list[float] = []
     for g in grid_vals:
-        lo, mid, hi = tc.blend_zone_intensity(g, btm_spec)
+        lo, mid, hi = tc.blend_zone_intensity(g, btm_spec, at_iso)
         lows.append(lo)
         mids.append(mid)
         highs.append(hi)
@@ -601,8 +646,13 @@ def _score_call_variant(
     )
 
 
-def _group_sessions(scored: list[ScoredCall], max_gap_s: float = 600.0) -> list[list[ScoredCall]]:
-    """Group calls into multi-turn sessions by explicit session_id or timestamp proximity."""
+def _group_sessions(scored: list[ScoredCall], max_gap_s: float = 600.0,
+                    infer: bool = False) -> list[list[ScoredCall]]:
+    """Group calls into multi-turn sessions by explicit session_id.
+
+    Calls without a session id are not grouped: shared model and timing are not evidence of a
+    shared prefix. infer=True restores timestamp grouping for hypothetical scenarios only.
+    """
     by_explicit: dict[str, list[ScoredCall]] = defaultdict(list)
     untagged: list[ScoredCall] = []
     for sc in scored:
@@ -616,7 +666,9 @@ def _group_sessions(scored: list[ScoredCall], max_gap_s: float = 600.0) -> list[
         grp.sort(key=lambda s: (s.call.timestamp_s if s.call.timestamp_s is not None else float(s.call.idx), s.call.idx))
         sessions.append(grp)
 
-    if untagged:
+    if untagged and not infer:
+        sessions.extend([sc] for sc in untagged)
+    elif untagged:
         untagged.sort(key=lambda s: (s.call.timestamp_s if s.call.timestamp_s is not None else float(s.call.idx), s.call.idx))
         cur: list[ScoredCall] = [untagged[0]]
         for sc in untagged[1:]:
@@ -711,7 +763,8 @@ def analyze_logs(
     }
     if quality_scores:
         for m, q in quality_scores.items():
-            q_map[tc.resolve_model_id(m)] = float(q)
+            q_map[tc.resolve_model_id(m)] = validate_quality(m, q)
+    q_map = {m: q for m, q in q_map.items() if q > 0.0}   # zero: no expected solves, never a target
 
     norm_calls = [normalize_record(r, idx=i) for i, r in enumerate(records)]
     grid_cache: dict[tuple[str | None, str | None], tuple[float, float, float, tuple[float, float, float], list[str]]] = {}
@@ -781,6 +834,7 @@ def analyze_logs(
     call_target_cached: dict[int, int] = {}
     call_target_in: dict[int, int] = {}
     call_batch_async: set[int] = set()
+    call_dropped: set[int] = set()
 
     # ------------------------------------------------------------------
     # Lever 1: Model right-sizing (physical)
@@ -792,9 +846,10 @@ def analyze_logs(
     for sc in scored:
         c = sc.call
         g_tuple = (sc.intensity_mid, sc.intensity_mid, sc.intensity_mid, (sc.pue_mid, sc.pue_mid, sc.pue_mid), sc.zones)
-        ckey = (c.model, c.provider)
+        # One choice per model, provider and workload shape (log2 bins of input and output tokens),
+        # so a short decode and a long prefill can get different targets.
+        ckey = (c.model, c.provider, int(math.log2(max(c.tokens_in, 1))), int(math.log2(max(c.tokens_out, 1))))
         if ckey not in model_choice_cache:
-            # Use representative token profile of this model in the log for consistent swap choice.
             best_m, _ = _choose_right_sized_model(
                 c.model, task, q_floor, q_map, c, serving_regime, g_tuple, include_embodied,
             )
@@ -826,6 +881,7 @@ def analyze_logs(
     reas_g_mid = reas_g_lo = reas_g_hi = reas_wh = 0.0
     reas_affected = 0
     reas_trimmed_tokens = 0
+    reas_caps_used: dict[int, int] = defaultdict(int)
     for sc in scored:
         c = sc.call
         if c.tokens_reasoning <= 0:
@@ -850,6 +906,7 @@ def analyze_logs(
             if dg > 0:
                 reas_affected += 1
                 reas_trimmed_tokens += trim
+                reas_caps_used[eff_cap] += 1
                 reas_g_mid += dg
                 reas_g_lo += max(0.0, sc.carbon_g_low - alt.carbon_g_low)
                 reas_g_hi += max(0.0, sc.carbon_g_high - alt.carbon_g_high)
@@ -972,6 +1029,7 @@ def analyze_logs(
             n_trim = max(1, int(round(0.25 * len(sess))))
             tail = sess[-n_trim:]
             for sc in tail:
+                call_dropped.add(sc.call.idx)
                 ag_affected += 1
                 ag_g_mid += sc.carbon_g_mid
                 ag_g_lo += sc.carbon_g_low
@@ -994,7 +1052,8 @@ def analyze_logs(
                 seq_session_idxs.add(sc.call.idx)
 
     burst_idxs: set[int] = set()
-    ts_calls = [s for s in scored if s.call.timestamp_s is not None and s.call.idx not in seq_session_idxs]
+    ts_calls = [s for s in scored if s.call.timestamp_s is not None and s.call.idx not in seq_session_idxs
+                and not s.call.streamed]
     ts_calls.sort(key=lambda s: s.call.timestamp_s or 0.0)
     left = 0
     for right in range(len(ts_calls)):
@@ -1037,14 +1096,15 @@ def analyze_logs(
     # ------------------------------------------------------------------
     clean_ann = _offline_grid_intensity(CLEAN_REF_ZONE)
     clean_i = float(clean_ann["carbonIntensity"] or 57.5)
-    clean_grid_tuple = (clean_i, clean_i, clean_i, (CLEAN_REF_PUE, CLEAN_REF_PUE, CLEAN_REF_PUE), [CLEAN_REF_ZONE])
     attr_g_mid = attr_g_lo = attr_g_hi = 0.0
     attr_affected = 0
     for sc in scored:
+        # Grid only: hold the call's own PUE so the lever moves intensity, not Wh.
+        own_pue = (sc.pue_mid, sc.pue_mid, sc.pue_mid)
         alt = _score_call_variant(
             sc.call,
             serving_regime=serving_regime,
-            override_grid=clean_grid_tuple,
+            override_grid=(clean_i, clean_i, clean_i, own_pue, [CLEAN_REF_ZONE]),
             include_embodied=include_embodied,
         )
         dg = max(0.0, sc.carbon_g_mid - alt.carbon_g_mid)
@@ -1061,6 +1121,8 @@ def analyze_logs(
     comb_wh_after = 0.0
     for sc in scored:
         c = sc.call
+        if c.idx in call_dropped:
+            continue   # trimmed tail turn: removed entirely in the combined scenario
         new_m = call_right_model.get(c.idx, c.model)
         new_in = call_target_in.get(c.idx, c.tokens_in)
         new_out = call_target_out.get(c.idx, c.tokens_out)
@@ -1128,9 +1190,15 @@ def analyze_logs(
             saved_pct=_pct(reas_g_mid),
             saved_energy_wh=reas_wh,
             saved_usd=None,
-            summary=f"{reas_affected} calls spent {reas_trimmed_tokens:,} reasoning tokens above the {reasoning_cap:,}-token accuracy/J cap.",
-            recommendation=f"Set reasoning effort / `reasoning.max_tokens={reasoning_cap}` (SIMPLE accuracy/J peak ~3.5-4k) and disable reasoning on short non-reasoning turns.",
-            details={"trimmed_tokens": reas_trimmed_tokens, "reasoning_cap": reasoning_cap},
+            summary=(f"{reas_affected} calls spent {reas_trimmed_tokens:,} reasoning tokens above their effective cap ("
+                     + ", ".join(f"{n} at {cap:,}" for cap, n in sorted(reas_caps_used.items())) + ")."),
+            recommendation=(
+                f"Set `reasoning.max_tokens={reasoning_cap}` on long prompts"
+                + (f" and `reasoning.max_tokens={min(k for k in reas_caps_used):,}` on short prompts (<2k input tokens) with short answers"
+                   if min(reas_caps_used) < reasoning_cap else "")
+                + " (SIMPLE accuracy/J peak ~3.5-4k)."),
+            details={"trimmed_tokens": reas_trimmed_tokens, "reasoning_cap": reasoning_cap,
+                     "effective_caps": dict(reas_caps_used)},
         ))
     if cache_g_mid > 0:
         sw_note = (f" ({provider_switch_misses} caused by mid-session provider switches costing {provider_switch_g:.3f} g)"
@@ -1253,6 +1321,7 @@ def analyze_logs(
         total_g_lognormal_mean=tot_g_mean,
         total_embodied_g=tot_emb,
         total_cost_usd=tot_cost,
+        cost_coverage_calls=len(costs),
         combined_physical_saved_g=comb_saved_g,
         combined_physical_saved_pct=round(comb_saved_pct, 1),
         combined_physical_saved_wh=comb_saved_wh,
@@ -1269,7 +1338,9 @@ def format_report(rep: AdvisorReport) -> str:
         return "No open-weight catalog calls scored.\n" + "\n".join(f"  note: {n}" for n in rep.notes)
     cache_pct = (rep.total_tokens_cached / rep.total_tokens_in * 100.0) if rep.total_tokens_in else 0.0
     reas_pct = (rep.total_tokens_reasoning / rep.total_tokens_out * 100.0) if rep.total_tokens_out else 0.0
-    cost_s = f" | cost ${rep.total_cost_usd:.4f}" if rep.total_cost_usd is not None else ""
+    cost_s = (f" | cost ${rep.total_cost_usd:.4f}"
+              + (f" (covers {rep.cost_coverage_calls}/{rep.n_scored} calls)" if rep.cost_coverage_calls < rep.n_scored else "")
+              if rep.total_cost_usd is not None else "")
     lines = [
         f"Reduction Advisor ({rep.n_scored}/{rep.n_records} open-weight calls scored, task={rep.task}, min_quality={rep.min_quality:.2f}, regime={rep.serving_regime})",
         f"  Observed footprint : {rep.total_g_mid:.3f} gCO2e (band {rep.total_g_low:.3f}-{rep.total_g_high:.3f} g; lognormal mean {rep.total_g_lognormal_mean:.3f} g) | {rep.total_energy_wh:.2f} Wh{cost_s}",
@@ -1340,7 +1411,7 @@ def _parse_quality_map(spec: str | None) -> dict[str, float]:
         if "=" not in item:
             raise ValueError(f"Expected model=score in --quality-map, got {item!r}")
         m, v = item.split("=", 1)
-        out[m.strip()] = float(v.strip())
+        out[m.strip()] = validate_quality(m.strip(), v.strip())
     return out
 
 

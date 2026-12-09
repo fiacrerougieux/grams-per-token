@@ -658,6 +658,16 @@ def _pareto_frontier(rows: list[dict], x_key: str, y_key: str) -> list[str]:
     return frontier
 
 
+def _share(r: dict) -> str:
+    s = r.get("logged_provider_share_pct")
+    return f"{s:.0f}%" if s is not None else "default, no records"
+
+
+def _cov(r: dict) -> str:
+    c = r.get("usage_coverage_pct")
+    return f"{c:.1f}%" if c is not None else "n/a"
+
+
 def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
     """Compute per-model energy, CO2e, cost, Pareto frontiers, and 2-stage cascades."""
     pjm_g = float(tc.ANNUAL_INTENSITY["US-MIDA-PJM"]["intensity"])
@@ -671,6 +681,8 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
         mdat = dataset["models"][key]
         insts = mdat["instances"]
         n = len(insts)
+        if n == 0:
+            raise ValueError(f"{key}: no instances in the dataset (empty intersection); refusing to report per-task means")
         n_res = sum(1 for v in insts.values() if v["resolved"])
         res_pct = 100.0 * n_res / n if n else 0.0
 
@@ -682,7 +694,10 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
         turns_list = []
         cost_list = []
         prov_counts: Counter[str] = Counter()
+        cost_sources: Counter[str] = Counter()
         cache_tel_count = 0
+        calls_logged = calls_with_usage = 0
+        n_no_provider = 0
 
         for iid, v in insts.items():
             if spec["open_weight"]:
@@ -694,6 +709,11 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
                 n_t = len(t_list)
                 for pk, pv in (v.get("providers") or {}).items():
                     prov_counts[pk] += pv
+                if not v.get("providers"):
+                    n_no_provider += 1
+                if v.get("lb_calls") is not None:
+                    calls_logged += int(v["lb_calls"])
+                    calls_with_usage += n_t
             else:
                 p_tot = v["prompt_tokens"]
                 c_tot = v["cached_tokens"]
@@ -709,14 +729,15 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
             reason_list.append(r_tot)
             turns_list.append(n_t)
 
-            c_val = v.get("lb_cost")
+            c_val, c_src = v.get("lb_cost"), "leaderboard"
             if c_val is None:
-                c_val = v.get("traj_cost")
+                c_val, c_src = v.get("traj_cost"), "trajectory"
             if c_val is None and key in FALLBACK_PRICING_PER_M:
                 pin, pout = FALLBACK_PRICING_PER_M[key]
-                c_val = (p_tot * pin + o_tot * pout) / 1e6
+                c_val, c_src = (p_tot * pin + o_tot * pout) / 1e6, "price_proxy"
             if c_val is not None:
                 cost_list.append(float(c_val))
+                cost_sources[c_src] += 1
 
         mean_prompt = sum(prompt_list) / n
         mean_cached = sum(cached_list) / n
@@ -725,6 +746,7 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
         mean_turns = sum(turns_list) / n
         cache_rate_pct = (100.0 * sum(cached_list) / sum(prompt_list)) if sum(prompt_list) else 0.0
         mean_cost = (sum(cost_list) / len(cost_list)) if cost_list else None
+        # Per solved task is undefined when nothing was solved; never divide by a floor.
         cost_per_solved = (sum(cost_list) / n_res) if (cost_list and n_res) else None
 
         row: dict = {
@@ -745,8 +767,17 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
             "mean_reason_k": round(mean_reason / 1000.0, 2),
             "mean_cost_usd": round(mean_cost, 4) if mean_cost is not None else None,
             "cost_per_solved_usd": round(cost_per_solved, 4) if cost_per_solved is not None else None,
-            "cost_is_proxy": (key in FALLBACK_PRICING_PER_M),
+            # Track the cost source actually used per task, not whether a fallback exists.
+            "cost_sources": dict(cost_sources),
+            "cost_is_proxy": cost_sources.get("price_proxy", 0) > 0,
             "logged_provider": prov_counts.most_common(1)[0][0] if prov_counts else spec.get("default_provider"),
+            "logged_provider_share_pct": (round(100.0 * prov_counts.most_common(1)[0][1] / sum(prov_counts.values()), 1)
+                                          if prov_counts else None),
+            "instances_without_provider": n_no_provider,
+            # Turns with usage records / API calls the leaderboard logged (energy covers recorded turns only).
+            "usage_coverage_pct": (round(100.0 * calls_with_usage / calls_logged, 1) if calls_logged else None),
+            "calls_logged": calls_logged or None,
+            "calls_with_usage": calls_with_usage or None,
         }
 
         if spec["open_weight"]:
@@ -849,29 +880,32 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
             # Inferred prefix-cache sensitivity (US-PJM)
             inf_pjm_mid = ((inferred_cache_wh_mid / n) / 1000.0) * STD_PUE * pjm_g
 
-            res_frac = n_res / n if n else 1e-9
+            res_frac = n_res / n
+
+            def _per_solved(g: float):
+                return round(g / res_frac, 3) if n_res else None
             row.update({
                 "energy_tier": tiers_std.most_common(1)[0][0],
                 "std_it_wh_mid": round(m_wh_mid, 3),
                 "std_pjm_g_lo": round(pjm_lo, 3),
                 "std_pjm_g_mid": round(pjm_mid, 3),
                 "std_pjm_g_hi": round(pjm_hi, 3),
-                "std_pjm_g_per_solved": round(pjm_mid / res_frac, 3),
+                "std_pjm_g_per_solved": _per_solved(pjm_mid),
                 "agentic_pjm_g_lo": round(ag_pjm_lo, 3),
                 "agentic_pjm_g_mid": round(ag_pjm_mid, 3),
                 "agentic_pjm_g_hi": round(ag_pjm_hi, 3),
-                "agentic_pjm_g_per_solved": round(ag_pjm_mid / res_frac, 3),
+                "agentic_pjm_g_per_solved": _per_solved(ag_pjm_mid),
                 "agentic_vs_batched_mult": round(ag_pjm_mid / max(pjm_mid, 1e-9), 2),
                 "std_pjm_inferred_cache_g_mid": round(inf_pjm_mid, 3),
-                "std_pjm_inferred_cache_g_per_solved": round(inf_pjm_mid / res_frac, 3),
+                "std_pjm_inferred_cache_g_per_solved": _per_solved(inf_pjm_mid),
                 "std_fi_g_mid": round(fi_mid, 3),
-                "std_fi_g_per_solved": round(fi_mid / res_frac, 3),
+                "std_fi_g_per_solved": _per_solved(fi_mid),
                 "actual_provider": actual_prov,
                 "actual_grid_mid_g_kwh": round(g_mid_p, 1),
                 "actual_g_lo": round(prov_lo, 3),
                 "actual_g_mid": round(prov_mid, 3),
                 "actual_g_hi": round(prov_hi, 3),
-                "actual_g_per_solved": round(prov_mid / res_frac, 3),
+                "actual_g_per_solved": _per_solved(prov_mid),
             })
 
         model_rows.append(row)
@@ -971,6 +1005,7 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
     pareto_actual_task = _pareto_frontier(open_rows, "actual_g_mid", "resolved_sample_pct")
     pareto_cost_open = _pareto_frontier(open_rows, "mean_cost_usd", "resolved_sample_pct")
     pareto_cost_all = _pareto_frontier(model_rows, "mean_cost_usd", "resolved_sample_pct")
+    pareto_cost_all_solved = _pareto_frontier(model_rows, "cost_per_solved_usd", "resolved_sample_pct")
 
     # Sensitivity Pareto using inferred prefix cache for APIs omitting cached_tokens telemetry
     pareto_std_inferred = _pareto_frontier(open_rows, "std_pjm_inferred_cache_g_mid", "resolved_sample_pct")
@@ -1011,7 +1046,7 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
                     solved += 1
         res_pct = 100.0 * solved / n
         g_task = tot_g / n
-        g_solved = tot_g / solved if solved else float("inf")
+        g_solved = tot_g / solved if solved else float("inf")   # undefined when nothing solved
         c_task = tot_cost / n
         c_solved = tot_cost / solved if solved else float("inf")
         # Expected performance under a realistic noisy verifier (TPR=0.80 accept pass, FPR=0.20 falsely accept fail),
@@ -1046,8 +1081,9 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
             "cost_per_task": round(c_task, 4),
             "cost_per_solved": round(c_solved, 4),
             "delta_res_vs_s2_pp": round(res_pct - s2_row["resolved_sample_pct"], 1),
-            "delta_g_solved_vs_s2_pct": round(
-                100.0 * (g_solved - s2_row["std_pjm_g_per_solved"]) / s2_row["std_pjm_g_per_solved"], 1
+            "delta_g_solved_vs_s2_pct": (
+                round(100.0 * (g_solved - s2_row["std_pjm_g_per_solved"]) / s2_row["std_pjm_g_per_solved"], 1)
+                if (s2_row["std_pjm_g_per_solved"] and math.isfinite(g_solved)) else None
             ),
             "noisy_verifier_tpr": tpr,
             "noisy_verifier_fpr": fpr,
@@ -1071,6 +1107,7 @@ def analyze(dataset: dict, *, n_boot: int = 2000, boot_seed: int = 42) -> dict:
             "actual_provider_per_task": pareto_actual_task,
             "cost_open": pareto_cost_open,
             "cost_all": pareto_cost_all,
+            "cost_all_per_solved": pareto_cost_all_solved,
         },
         "cascades": cascades,
     }
@@ -1316,8 +1353,8 @@ def build_report(res: dict) -> str:
         "and real prompt-cache hit rates are captured accurately. Closed models are excluded from CO2e estimation because "
         "their parameter counts and serving hardware are undisclosed.",
         "",
-        "| Model | Arch (Tot/Act) | Tier | Res% [95% CI] | p vs M2.5 | Mean Turns | Cache Hit% | Out+Reas (k) | Std H200 PJM g/solved [boot CI] | Clean FI g/solved | Actual Prov. (g/kWh) | Actual g/solved | Pareto (boot%) |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: |",
+        "| Model | Arch (Tot/Act) | Tier | Res% [95% CI] | p vs M2.5 | Mean Turns | Cache Hit% | Out+Reas (k) | Std H200 PJM g/solved [boot CI] | Clean FI g/solved | Top logged prov. (share; g/kWh) | Single-provider scenario g/solved | Usage coverage | Pareto (boot%) |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |",
     ]
 
     for r in open_rows:
@@ -1335,8 +1372,17 @@ def build_report(res: dict) -> str:
             f"{r['mean_turns']:.1f} | {cache_str} | {r['mean_output_k']:.1f}k ({r['mean_reason_k']:.1f}k) | "
             f"**{r['std_pjm_g_per_solved']:.2f}** [{r['pjm_boot_lo']:.1f}–{r['pjm_boot_hi']:.1f}] | "
             f"{r['std_fi_g_per_solved']:.2f} | "
-            f"{r['actual_provider']} ({r['actual_grid_mid_g_kwh']:.0f}) | {r['actual_g_per_solved']:.2f} | {pf_mark} |"
+            f"{r['actual_provider']} ({_share(r)}; {r['actual_grid_mid_g_kwh']:.0f}) | {r['actual_g_per_solved']:.2f} | "
+            f"{_cov(r)} | {pf_mark} |"
         )
+
+    lines += [
+        "",
+        "**Single-provider scenario:** the provider of each turn was not retained, so every call of a model is charged to "
+        "its most frequent logged provider (share of logged calls shown); runs with no provider records use the configured "
+        "default. **Usage coverage** is turns with usage records over API calls the leaderboard logged; energy covers "
+        "recorded turns only, so per-task figures are a lower bound where coverage is below 100%.",
+    ]
 
     # Sensitivity note for models with missing cache telemetry
     dev_s = next(r for r in open_rows if r["key"] == "devstral-small-2512")
@@ -1362,7 +1408,7 @@ def build_report(res: dict) -> str:
         "Does picking the cheapest model give you the lowest-carbon model, and how do open-weight models compare to "
         "closed frontier models on the exact same `mini-SWE-agent` harness?",
         "",
-        "| Model | Type | Sample Res% (500-inst) | Mean Turns | Cache Hit% | Out+Reas (k tok) | Mean Cost/task | Cost/solved | Cost Pareto (all) | Std H200 PJM g/solved |",
+        "| Model | Type | Sample Res% (500-inst) | Mean Turns | Cache Hit% | Out+Reas (k tok) | Mean Cost/task | Cost/solved | Cost Pareto ($/attempted task) | Std H200 PJM g/solved |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
@@ -1381,11 +1427,13 @@ def build_report(res: dict) -> str:
 
     lines += [
         "",
-        "† *Mistral API runs logged `cost: null` in SWE-bench; proxy uses published Dec-2025 Mistral API rates "
-        "(\\$0.10/\\$0.30 per 1M for Devstral Small 24B, \\$0.40/\\$2.00 for Devstral 123B).*",
+        "† *At least one task's cost came from a price proxy (published Dec-2025 API rates) because the run logged no cost; "
+        "unmarked rows use the leaderboard or trajectory cost for every task.*",
         "",
-        f"- **Open-weight Cost Pareto frontier (`$/task`):** `{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['cost_open'])}`",
-        f"- **All-model Cost Pareto frontier (`$/task`):** `{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['cost_all'])}`",
+        f"- **Open-weight Cost Pareto frontier (`$/attempted task`):** `{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['cost_open'])}`",
+        f"- **All-model Cost Pareto frontier (`$/attempted task`):** `{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['cost_all'])}`",
+        f"- **All-model Cost Pareto frontier (`$/solved task`, as plotted on the site):** "
+        f"`{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['cost_all_per_solved'])}`",
         f"- **Open-weight Carbon Pareto frontier (`gCO2e/task`, actual logged providers):** "
         f"`{', '.join(SPEC_BY_KEY[k]['short'] for k in res['pareto']['actual_provider_per_task'])}`",
         "",
@@ -1480,6 +1528,50 @@ def build_report(res: dict) -> str:
     return "\n".join(lines)
 
 
+RESULTS_PATH = Path(__file__).resolve().parent.parent / "data" / "pareto_results.json"
+SITE_CASCADES = {
+    "c:mm-glm5": ("minimax-m2.5", "glm-5"),
+    "c:dev-mm": ("devstral-small-2512", "minimax-m2.5"),
+    "c:mm-ds": ("minimax-m2.5", "deepseek-v3.2"),
+    "c:mm-kimi": ("minimax-m2.5", "kimi-k2.5"),
+}
+
+
+def site_results(res: dict) -> dict:
+    """The single versioned result the site, the report and the advisor all read (audit 4)."""
+    models: dict[str, dict] = {}
+    for r in res["models"]:
+        d = {"res": r["resolved_sample_pct"], "res500": r["resolved_500_pct"], "turns": r["mean_turns"],
+             "cache": r["cache_rate_pct"], "outK": round(r["mean_output_k"], 1), "reasK": round(r["mean_reason_k"], 1),
+             "cost": r["mean_cost_usd"], "costS": r["cost_per_solved_usd"], "cProxy": r["cost_is_proxy"],
+             "ciLo": r.get("res_ci_lo"), "ciHi": r.get("res_ci_hi")}
+        if r["open_weight"]:
+            rf = r["n_resolved"] / r["n"]
+            d.update({"pfP": round(r.get("pf_prob_pct", 0.0)), "tier": r["energy_tier"],
+                      "pjm": round(r["std_pjm_g_per_solved"], 2),
+                      "pjmLo": round(r["std_pjm_g_lo"] / rf, 2), "pjmHi": round(r["std_pjm_g_hi"] / rf, 2),
+                      "pjmInf": round(r["std_pjm_inferred_cache_g_per_solved"], 2),
+                      "fi": round(r["std_fi_g_per_solved"], 2), "act": round(r["actual_g_per_solved"], 2),
+                      "actProv": r["actual_provider"], "actG": round(r["actual_grid_mid_g_kwh"]),
+                      "actShare": r.get("logged_provider_share_pct"), "usageCov": r.get("usage_coverage_pct")})
+        models[r["key"]] = d
+    by_pair = {(c["stage1"], c["stage2"]): c for c in res["cascades"]}
+    ratio = res["fi_g_kwh"] / res["pjm_g_kwh"]
+    cascades: dict[str, dict] = {}
+    for ck, pair in SITE_CASCADES.items():
+        c = by_pair.get(pair)
+        if not c:
+            continue
+        cascades[ck] = {"res": c["resolved_pct"], "esc": round(c["escalated_pct"]), "pjm": round(c["g_per_solved"], 2),
+                        "fi": round(c["g_per_solved"] * ratio, 2), "act": round(c["g_per_solved"], 2),
+                        "costS": round(c["cost_per_solved"], 4), "dRes": c["delta_res_vs_s2_pp"],
+                        "dG": c["delta_g_solved_vs_s2_pct"], "nRes": c["noisy_resolved_pct"],
+                        "nG": round(c["noisy_g_per_solved"], 2)}
+    return {"_meta": {"generator": "scripts/pareto_study.py --write-report", "n_sample": res["meta"]["n_sample"],
+                      "pjm_g_kwh": res["pjm_g_kwh"], "fi_g_kwh": res["fi_g_kwh"]},
+            "models": models, "cascades": cascades}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="SWE-bench Verified Performance vs CO2e Pareto study ($0).")
     ap.add_argument("--fetch", action="store_true", help="Fetch SWE-bench trajectories from public S3.")
@@ -1517,7 +1609,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_report:
         SVG_PATH.write_text(build_svg(res))
         REPORT_PATH.write_text(build_report(res))
-        print(f"\nWrote {SVG_PATH} and {REPORT_PATH}")
+        RESULTS_PATH.write_text(json.dumps(site_results(res), indent=1, sort_keys=True) + "\n")
+        print(f"\nWrote {SVG_PATH}, {REPORT_PATH} and {RESULTS_PATH} (run scripts/sync_web_constants.py next)")
     return 0
 
 

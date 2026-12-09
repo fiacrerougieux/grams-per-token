@@ -6,32 +6,32 @@ Offline, non-circular validation across vendored ML.ENERGY v3 (453 rows), SemiAn
 
 ## 1. Leave-One-Model-Out (LOMO) CV: dense two-term decode (ML.ENERGY v3 H100)
 
-Fitting `(a_w, c)` by relative least squares on 8 models and predicting the held-out 9th across its full batch sweep (`n = 82` points) gives overall geometric mean **`0.97×`** (`log-SD = 0.184`), and at `B = 64` **`0.95×`** (`0.72×–1.23×`, `log-SD = 0.180`). Fitted coefficients stay tightly stable (`a_w ≈ 0.19–0.21`, `c ≈ 0.0055–0.0061`).
+Fitting `(a_w, c)` by relative least squares on 8 models and predicting the held-out 9th across its full batch sweep (`n = 88` points) gives overall geometric mean **`0.97×`** (`log-SD = 0.178`), and at `B = 64` **`0.95×`** (`0.73×–1.23×`, `log-SD = 0.180`). Fitted coefficients stay tightly stable (`a_w ≈ 0.19–0.21`, `c ≈ 0.0055–0.0061`).
 
 | Held-out model (H100 chat) | Fit `a_w` | Fit `c` | OOS `B=64` | OOS full-sweep geom (min–max) |
 |---|---:|---:|---:|---|
-| `Qwen/Qwen3-14B` | 0.2084 | 0.00583 | 1.03× | 1.03× (0.93×–1.15×) |
-| `Qwen/Qwen3-32B` | 0.2086 | 0.00588 | 1.08× | 1.07× (0.96×–1.14×) |
-| `Qwen/Qwen3-8B` | 0.2050 | 0.00567 | 0.81× | 0.80× (0.71×–1.03×) |
-| `google/gemma-3-12b-it` | 0.2008 | 0.00585 | 0.72× | 0.78× (0.65×–0.96×) |
-| `google/gemma-3-27b-it` | 0.2035 | 0.00582 | 0.85× | 0.87× (0.74×–1.01×) |
-| `meta-llama/Llama-3.1-405B-Instruct-FP8` | 0.1998 | 0.00625 | 1.23× | 1.17× (0.91×–1.38×) |
-| `meta-llama/Llama-3.1-70B-Instruct` | 0.2032 | 0.00616 | 1.10× | 1.13× (1.06×–1.23×) |
-| `meta-llama/Llama-3.1-8B-Instruct` | 0.2055 | 0.00563 | 0.81× | 0.80× (0.69×–1.00×) |
-| `meta-llama/Llama-3.3-70B-Instruct` | 0.2047 | 0.00599 | 1.05× | 1.07× (1.04×–1.12×) |
+| `Qwen/Qwen3-14B` | 0.2079 | 0.00584 | 1.03× | 1.03× (0.93×–1.15×) |
+| `Qwen/Qwen3-32B` | 0.2093 | 0.00587 | 1.08× | 1.06× (0.96×–1.15×) |
+| `Qwen/Qwen3-8B` | 0.2054 | 0.00568 | 0.81× | 0.80× (0.71×–1.03×) |
+| `google/gemma-3-12b-it` | 0.2018 | 0.00584 | 0.73× | 0.78× (0.65×–0.96×) |
+| `google/gemma-3-27b-it` | 0.2029 | 0.00583 | 0.85× | 0.89× (0.74×–1.01×) |
+| `meta-llama/Llama-3.1-405B-Instruct-FP8` | 0.2004 | 0.00625 | 1.23× | 1.17× (0.91×–1.38×) |
+| `meta-llama/Llama-3.1-70B-Instruct` | 0.2033 | 0.00616 | 1.10× | 1.13× (1.06×–1.23×) |
+| `meta-llama/Llama-3.1-8B-Instruct` | 0.2059 | 0.00564 | 0.81× | 0.80× (0.69×–1.00×) |
+| `meta-llama/Llama-3.3-70B-Instruct` | 0.2047 | 0.00600 | 1.05× | 1.07× (1.04×–1.12×) |
 
 ## 2. Leave-One-Family-Out (LOMO) CV: MoE routing-aware decode (InferenceX)
 
-Fitting `kappa_moe` on 5 MoE families and predicting the 6th held-out family across `n = 60` non-CDNA3-FP4 rows gives OOS `p50` geometric mean **`1.02×`** (`log-SD = 0.316`) and matched-interactivity `@75 tok/s` **`0.81×`** (`log-SD = 0.570`).
+Fitting `kappa_moe` on 5 MoE families and predicting the 6th held-out family across `n = 60` non-CDNA3-FP4 rows gives OOS `p50` geometric mean **`1.02×`** (`log-SD = 0.315`) and matched-interactivity `@75 tok/s` **`0.81×`** (`log-SD = 0.569`).
 
 | Held-out MoE family | Rows | Train `kappa` (`@60` / `p50`) | OOS `p50` geom (min–max) | OOS `@75 tok/s` geom |
 |---|---:|---|---:|---:|
-| `deepseek/deepseek-r1` | 9 | 4.50 / 6.75 | 0.93× (0.82×–1.16×) | 0.59× |
-| `minimax/minimax-m2.5` | 16 | 5.15 / 7.25 | 1.18× (0.74×–2.22×) | 0.88× |
-| `moonshotai/kimi-k2.5` | 6 | 4.65 / 6.55 | 0.75× (0.42×–1.02×) | 0.64× |
-| `openai/gpt-oss-120b` | 6 | 4.90 / 6.50 | 0.70× (0.58×–0.86×) | 1.35× |
-| `qwen/qwen3.5-397b-a17b` | 16 | 5.75 / 7.35 | 1.24× (0.84×–2.05×) | 1.21× |
-| `z-ai/glm-5` | 7 | 4.40 / 6.75 | 0.92× (0.63×–1.38×) | 0.31× |
+| `deepseek/deepseek-r1` | 9 | 4.20 / 5.80 | 0.93× (0.82×–1.15×) | 0.59× |
+| `minimax/minimax-m2.5` | 16 | 4.70 / 6.15 | 1.18× (0.73×–2.21×) | 0.88× |
+| `moonshotai/kimi-k2.5` | 6 | 4.35 / 5.70 | 0.75× (0.42×–1.02×) | 0.65× |
+| `openai/gpt-oss-120b` | 6 | 4.50 / 5.65 | 0.70× (0.58×–0.86×) | 1.35× |
+| `qwen/qwen3.5-397b-a17b` | 16 | 5.10 / 6.25 | 1.24× (0.84×–2.05×) | 1.21× |
+| `z-ai/glm-5` | 7 | 4.15 / 5.80 | 0.91× (0.63×–1.38×) | 0.31× |
 
 ## 3. True out-of-sample Tier-3 transfer check (5 ML.ENERGY MoEs absent from InferenceX)
 
@@ -98,8 +98,8 @@ For a 500/500 dense 70B prompt at Google PUE `1.09` (`0.214 Wh` vs Google Aug 20
 
 | Deployment scenario | Total `hi / lo` | Grid + BTM variance share | IT energy variance share | PUE variance share |
 |---|---:|---:|---:|---:|
-| Pinned clean (Azure Sweden, DeepSeek-R1) | 3.6× | 0.0% | 99.7% | 0.3% |
-| Multi-region neocloud (DeepInfra, DeepSeek-R1) | 14.9× | 73.9% | 25.5% | 0.6% |
+| Pinned clean (Azure Sweden, DeepSeek-R1) | 11.5× | 0.0% | 99.9% | 0.1% |
+| Multi-region neocloud (DeepInfra, DeepSeek-R1) | 32.7× | 43.7% | 55.9% | 0.4% |
 | Unpinned + BTM (OpenAI, Llama-3.3-70B) | 3.9× | 5.0% | 93.5% | 1.5% |
 | Unpinned + closed size (OpenAI, GPT-4o 200B est) | 5.2× | 3.4% | 95.5% | 1.0% |
 
@@ -172,6 +172,6 @@ The web comparison uses the dense EAGLE band at B=8 for Live and B=64 for Batch.
 
 | Anchor | Published Wh | Our Wh | Published CO2e | Our CO2e | Scope / basis note |
 |---|---|---|---|---|---|
-| [Google Gemini Apps (Aug 2025, median prompt)](https://arxiv.org/abs/2508.15734) | 0.24 Wh comprehensive (0.10 Wh active-chip narrow) | 0.214 Wh (70B dense proxy, PUE 1.09, 1.11x idle) | 0.030 gCO2e (market-based electricity + allocated Scope 1 + Scope 3 incl. embodied) | 0.074 g electricity only (US location-based 345 g/kWh); +0.0026 g server embodied | Electricity compared directly: 0.89x Google's comprehensive 0.24 Wh. CO2e not comparable: Google's total adds market-based factors and Scope 1/3 terms (incl. embodied) under its own allocation; we do not attribute the gap to one cause. |
-| [Mistral Large 2 (Jul 2025 LCA, 400-token Le Chat response)](https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai/) | not separately published | 0.361 Wh (123B dense, assumed 500-token prompt, FR PUE 1.25) | 1.14 gCO2e (marginal inference impact per response; training reported separately) | 0.019 gCO2e (FR 41 g/kWh, inference + server embodied) | UNRESOLVED ~61x gap. Mistral does not publish Wh, utilisation, batch, hardware count, or how embodied and facility impacts are allocated per response, so the cause cannot be isolated. Candidates (none confirmed): lower serving utilisation, LCA boundary and allocation, grid factor, and response length/mix. |
+| [Google Gemini Apps (Aug 2025, median prompt)](https://arxiv.org/abs/2508.15734) | 0.24 Wh comprehensive (0.10 Wh active-chip narrow) | 0.214 Wh (70B dense proxy, PUE 1.09, 1.11x idle) | 0.030 gCO2e (market-based electricity + allocated Scope 1 + Scope 3 incl. embodied) | 0.074 g electricity only (US location-based 345 g/kWh); +0.0034 g server embodied | Electricity compared directly: 0.89x Google's comprehensive 0.24 Wh. CO2e not comparable: Google's total adds market-based factors and Scope 1/3 terms (incl. embodied) under its own allocation; we do not attribute the gap to one cause. |
+| [Mistral Large 2 (Jul 2025 LCA, 400-token Le Chat response)](https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai/) | not separately published | 0.361 Wh (123B dense, assumed 500-token prompt, FR PUE 1.25) | 1.14 gCO2e (marginal inference impact per response; training reported separately) | 0.020 gCO2e (FR 41 g/kWh, inference + server embodied) | UNRESOLVED ~57x gap. Mistral does not publish Wh, utilisation, batch, hardware count, or how embodied and facility impacts are allocated per response, so the cause cannot be isolated. Candidates (none confirmed): lower serving utilisation, LCA boundary and allocation, grid factor, and response length/mix. |
 | [Epoch AI GPT-4o (Feb 2025, ~500 output tokens)](https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use) | ~0.30 Wh | 0.167 Wh (70B dense 8-bit proxy, PUE 1.17; band 0.108-0.364 Wh) | not published by Epoch (0.30 Wh x 367 g/kWh = 0.11 g for reference) | 0.061 gCO2e (US-PJM 367 g/kWh) | Single proxy run for all three values. Epoch's 0.30 Wh is inside our band; our mid is 0.56x Epoch. GPT-4o size and serving precision are undisclosed. |

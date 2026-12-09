@@ -78,6 +78,11 @@ KNOWN_ARTEFACTS: set[tuple[str, str, str, int, int]] = {
 }
 
 
+# Requests that failed (network error or non-404 HTTP status). A 404 is an authoritative "no data";
+# anything else means the snapshot would be incomplete, so main() refuses to overwrite (audit 58).
+FAILED: list[str] = []
+
+
 def _fetch_json(url: str) -> dict | None:
     req = urllib.request.Request(url, headers={"User-Agent": "grams-per-token/0.3"})
     try:
@@ -85,9 +90,12 @@ def _fetch_json(url: str) -> dict | None:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         print(f"  [skip] {url}: HTTP {e.code}", file=sys.stderr)
+        if e.code != 404:
+            FAILED.append(url)
         return None
     except Exception as e:
         print(f"  [warn] {url}: {e}", file=sys.stderr)
+        FAILED.append(url)
         return None
 
 
@@ -182,7 +190,8 @@ def collect(commit: str, with_hf_prompts: bool = False) -> dict:
     # Sort deterministically
     rows_out.sort(key=lambda r: (r["model_id"], r["task"], r["gpu_model"], r["num_gpus"], r["max_num_seqs"]))
 
-    # Flag any remaining small non-monotonic bumps (>5% increase with higher max_num_seqs on same model/task/gpu/num_gpus)
+    # Mark >5% J/token increases at higher concurrency for inspection only. They are kept in every
+    # statistic: only KNOWN_ARTEFACTS (documented with independent evidence) are excluded.
     by_series: dict[tuple[str, str, str, int], list[dict]] = {}
     for r in rows_out:
         by_series.setdefault((r["model_id"], r["task"], r["gpu_model"], r["num_gpus"]), []).append(r)
@@ -191,7 +200,7 @@ def collect(commit: str, with_hf_prompts: bool = False) -> dict:
         for r in series:
             j = r["energy_per_token_joules"]
             if prev_j is not None and j > prev_j * 1.05:
-                r["known_artefact"] = True
+                r["non_monotonic"] = True
             else:
                 prev_j = j
 
@@ -224,10 +233,21 @@ def main() -> None:
     p.add_argument("--commit", default=DEFAULT_COMMIT, help="Pinned git commit in ml-energy/leaderboard")
     p.add_argument("--out", type=Path, default=OUT_PATH)
     p.add_argument("--with-hf-prompts", action="store_true", help="Also pull avg_prompt_len from gated HF dataset")
+    p.add_argument("--allow-partial", action="store_true",
+                   help="Write even if some requests failed, keeping the previous rows of models that came back empty")
     args = p.parse_args()
     data = collect(args.commit, with_hf_prompts=args.with_hf_prompts)
     if not data["rows"]:
         sys.exit("Refusing to overwrite output: 0 rows fetched (check network access).")
+    if FAILED:
+        if not args.allow_partial:
+            sys.exit(f"Refusing to overwrite output: {len(FAILED)} request(s) failed, so the snapshot would be "
+                     "incomplete. Retry, or pass --allow-partial to keep previous rows for the gaps.")
+        if args.out.exists():
+            got = {(r["model_id"], r["task"]) for r in data["rows"]}
+            prev = json.loads(args.out.read_text()).get("rows") or []
+            data["rows"].extend(r for r in prev if (r["model_id"], r["task"]) not in got)
+        data["_meta"]["partial_refresh_failed_requests"] = len(FAILED)
     args.out.write_text(json.dumps(data, indent=2) + "\n")
     print(f"Wrote {args.out} ({len(data['rows'])} rows)", file=sys.stderr)
 

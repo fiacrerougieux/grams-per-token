@@ -617,7 +617,7 @@ footer{font-size:13px;color:var(--mute)}
   <div>
    <h2>Standards</h2>
    <p>No standard yet says how to calculate grams per token for LLM inference. These standards each cover one part, and the estimate follows them as far as stated here.</p>
-   <p><b>Software Carbon Intensity</b> (ISO/IEC 21031:2024; GSF SCI for AI, consumer boundary). The physical estimate is SCI-aligned but <b>not a conformant SCI score</b>: energy is modelled from public benchmarks, not measured on the provider's hardware.</p>
+   <p><b>Software Carbon Intensity</b> (ISO/IEC 21031:2024; GSF SCI for AI, consumer boundary). The physical estimate is SCI-aligned but <b>not a conformant SCI score</b>: SCI requires marginal grid intensity (6.2.3) and a boundary that includes training, storage, networking and end-user devices (clause 7). This estimate uses average intensity, as ISO 14064 location-based accounting does, and leaves those out. Modelled energy is allowed (9.3). It is attributional, not the effect of one extra request. </p>
    <div class="scroll"><table>
     <thead><tr><th>SCI term</th><th>Here</th></tr></thead>
     <tbody>
@@ -627,12 +627,13 @@ footer{font-size:13px;color:var(--mute)}
      <tr><td>R unit</td><td>Per request, per output token and per task</td></tr>
     </tbody>
    </table></div>
-   <p class="small mute">PPAs, certificates and offsets never enter the estimate, as SCI requires. PUE follows the ISO/IEC 30134-2 definition, using provider figures as published. PUE × grid intensity is a location-based CUE (ISO/IEC 30134-8) applied per request.</p>
+   <p class="small mute">PPAs, certificates and offsets never enter the estimate, as SCI requires. PUE uses the ISO/IEC 30134-2 definition, with provider figures as published (most state no measurement category or period); class defaults are estimates. PUE × grid intensity is comparable to a category 2 CUE (ISO/IEC 30134-8) but is modelled per request, not an annual metered CUE. For a company buying inference, the figure is ISO 14064-1 Category 4 (Scope 3 Category 1).</p>
   </div>
   <div>
    <h2>ITU-T L.1801 statement</h2>
    <p>Partial compliance with ITU-T L.1801 (02/2026), which is identical to ETSI ES 204 135.</p>
    <ul class="gaps" style="columns:1">
+    <li><b>Approach:</b>Attributional: average grid factors, not the marginal effect of one request.</li>
     <li><b>Functional unit:</b>One request: prompt, cached prompt and generated tokens (reasoning included).</li>
     <li><b>Boundary:</b>Use stage (GPU, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.</li>
     <li><b>Allocation:</b>Results are split across prompt, cached prompt and generated tokens in proportion to modelled energy, and also given per million input and output tokens.</li>
@@ -641,7 +642,7 @@ footer{font-size:13px;color:var(--mute)}
     <li><b>Data quality:</b>Each input (energy, grid, PUE, hardware, model size, embodied) is scored 1–5 in the Python output; grid factors state basis, source and year.</li>
     <li><b>Exceptions:</b>Energy is modelled, because providers publish no per-request energy. Factors are location-based, because users hold no certificates for their own load. Training, end-of-life, network, end-user devices, water, and grid transmission and distribution losses are excluded.</li>
    </ul>
-   <p class="small mute">Not claimed: a conformant SCI score, full L.1801 compliance, ISO 14067 conformance or certification. Background: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/AI%20inference%20carbon%20standards.md">AI inference carbon standards</a>.</p>
+   <p class="small mute">Not claimed: a conformant SCI score, a CUE or a 30134-2 PUE, full L.1801 compliance, ISO 14067 conformance or certification. Background: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/AI%20inference%20carbon%20standards.md">AI inference carbon standards</a>.</p>
   </div>
  </div>
 </section>
@@ -770,6 +771,7 @@ const PROV=[
 const PROC={"azure/swedencentral":{"m":"annual","claim":"100% annual renewable match (PPAs; stopped buying unbundled certificates in FY25)","yr":2025,"src":"https://www.esgdive.com/news/microsofts-data-center-expansion-drove-25-emissions-spike-2025-environmental-sustainability-report/825082/","cfe":false},"google-vertex/europe":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"mistral/eu":{"m":"none","claim":"no renewable purchases disclosed; publishes a per-reply lifecycle estimate instead","yr":2025,"src":"https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai","cfe":false},"nebius/eu-north1":{"m":"annual","claim":"100% renewable electricity in Iceland, France and the UK; Finland moving from 95% low-carbon to 100% (annual)","yr":2025,"src":"https://nebius.com/newsroom/nebius-publishes-2025-sustainability-report-outlining-blueprint-for-scaling-responsibly","cfe":false},"amazon-bedrock/eu-west-1":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"google-vertex/us":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"amazon-bedrock/us":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"crusoe":{"m":"annual","claim":"100% annual renewable match for Crusoe Cloud (virtual PPAs, certificates, direct supply in Iceland and Norway)","yr":2025,"src":"https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report","cfe":false},"coreweave":{"m":"unknown","claim":"describes power as 'non-emitting' without saying how it is sourced","yr":2025,"src":"https://www.computing.co.uk/research/2026/sustainability-mirage-heart-of-neocloud","cfe":false},"openai":{"m":"none","claim":"no emissions inventory or renewable purchases published; hosts (Azure) claim annual matching","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false},"xai":{"m":"none","claim":"no renewable purchases disclosed; runs on-site gas turbines","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false}};
 const CFE={"europe-west1":0.79,"us-central1":0.88,"us-east5":0.57},CFE_YEAR=2025,EF_GAS=490;
 const CONF=[["official",14,"var(--teal)"],["declared",32,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],["reported",5,"color-mix(in srgb,var(--teal) 25%,var(--bg))"],["inferred",16,"color-mix(in srgb,var(--claret) 35%,var(--bg))"],["unknown",6,"var(--claret)"]];
+const PARETO_NUM={"claude-4.5-opus":{"cProxy":false,"cache":95.0,"ciHi":80.6,"ciLo":73.0,"cost":0.7539,"costS":0.9817,"outK":9.6,"reasK":2.4,"res":76.8,"res500":76.8,"turns":32.9},"claude-4.5-sonnet":{"cProxy":false,"cache":96.6,"ciHi":75.2,"ciLo":67.4,"cost":0.6579,"costS":0.9214,"outK":14.7,"reasK":3.0,"res":71.4,"res500":71.4,"turns":48.3},"deepseek-v3.2":{"act":44.85,"actG":277,"actProv":"AtlasCloud","actShare":98.3,"cProxy":false,"cache":67.8,"ciHi":73.8,"ciLo":65.8,"cost":0.4478,"costS":0.6398,"fi":10.33,"outK":26.9,"pfP":0,"pjm":74.56,"pjmHi":183.7,"pjmInf":74.56,"pjmLo":33.07,"reasK":15.9,"res":70.0,"res500":70.0,"tier":1,"turns":87.4,"usageCov":98.7},"deepseek-v3.2-reasoner":{"act":193.18,"actG":525,"actProv":"DeepSeek","actShare":null,"cProxy":false,"cache":96.5,"ciHi":64.0,"ciLo":55.8,"cost":0.0281,"costS":0.0468,"fi":13.3,"outK":52.1,"pfP":0,"pjm":95.98,"pjmHi":236.45,"pjmInf":95.98,"pjmLo":42.57,"reasK":43.4,"res":60.0,"res500":60.0,"tier":1,"turns":46.4,"usageCov":100.0},"devstral-2512":{"act":157.35,"actG":277,"actProv":"Mistral","actShare":null,"cProxy":false,"cache":0.0,"ciHi":58.2,"ciLo":49.6,"cost":0.676,"costS":1.2565,"fi":28.85,"outK":16.1,"pfP":0,"pjm":208.19,"pjmHi":340.58,"pjmInf":29.3,"pjmLo":139.07,"reasK":0.0,"res":53.8,"res500":53.8,"tier":4,"turns":75.1,"usageCov":100.0},"devstral-small-2512":{"act":50.72,"actG":277,"actProv":"Mistral","actShare":null,"cProxy":false,"cache":0.0,"ciHi":60.8,"ciLo":52.0,"cost":0.238,"costS":0.422,"fi":9.3,"outK":16.2,"pfP":0,"pjm":67.1,"pjmHi":108.84,"pjmInf":9.23,"pjmLo":45.06,"reasK":0.0,"res":56.4,"res500":56.4,"tier":4,"turns":86.9,"usageCov":100.0},"gemini-3-flash":{"cProxy":false,"cache":72.4,"ciHi":79.6,"ciLo":72.0,"cost":0.356,"costS":0.4696,"outK":20.1,"reasK":15.1,"res":75.8,"res500":75.8,"turns":56.1},"glm-4.6":{"act":13.77,"actG":497,"actProv":"Z.AI","actShare":null,"cProxy":false,"cache":83.5,"ciHi":59.8,"ciLo":51.0,"cost":0.0966,"costS":0.1744,"fi":1.87,"outK":8.7,"pfP":9,"pjm":13.53,"pjmHi":28.66,"pjmInf":13.53,"pjmLo":7.65,"reasK":0.0,"res":55.4,"res500":55.4,"tier":3,"turns":49.3,"usageCov":100.0},"glm-5":{"act":33.94,"actG":415,"actProv":"Novita","actShare":40.3,"cProxy":false,"cache":87.6,"ciHi":76.6,"ciLo":68.8,"cost":0.5344,"costS":0.7341,"fi":4.05,"outK":13.9,"pfP":3,"pjm":29.23,"pjmHi":94.33,"pjmInf":29.23,"pjmLo":13.24,"reasK":4.7,"res":72.8,"res500":72.8,"tier":2,"turns":76.0,"usageCov":99.8},"gpt-5-mini":{"cProxy":false,"cache":45.6,"ciHi":60.4,"ciLo":52.0,"cost":0.0472,"costS":0.084,"outK":4.2,"reasK":1.7,"res":56.2,"res500":56.2,"turns":20.1},"gpt-5.2":{"cProxy":false,"cache":83.0,"ciHi":76.8,"ciLo":68.8,"cost":0.4736,"costS":0.6505,"outK":13.4,"reasK":9.7,"res":72.8,"res500":72.8,"turns":35.0},"kimi-k2-thinking":{"act":37.16,"actG":497,"actProv":"Moonshot AI","actShare":null,"cProxy":false,"cache":0.0,"ciHi":67.6,"ciLo":59.0,"cost":0.4383,"costS":0.6913,"fi":5.06,"outK":14.9,"pfP":0,"pjm":36.51,"pjmHi":100.1,"pjmInf":17.58,"pjmLo":16.38,"reasK":0.0,"res":63.4,"res500":63.4,"tier":2,"turns":46.8,"usageCov":100.0},"kimi-k2.5":{"act":12.73,"actG":497,"actProv":"Moonshot AI","actShare":29.7,"cProxy":false,"cache":90.7,"ciHi":74.8,"ciLo":66.8,"cost":0.1466,"costS":0.207,"fi":1.73,"outK":9.4,"pfP":29,"pjm":12.51,"pjmHi":34.29,"pjmInf":12.51,"pjmLo":5.61,"reasK":3.6,"res":70.8,"res500":70.8,"tier":2,"turns":49.4,"usageCov":96.5},"minimax-m2":{"act":36.1,"actG":415,"actProv":"Novita","actShare":25.0,"cProxy":false,"cache":0.0,"ciHi":65.4,"ciLo":56.6,"cost":0.4283,"costS":0.7021,"fi":11.04,"outK":37.1,"pfP":0,"pjm":79.67,"pjmHi":286.1,"pjmInf":79.67,"pjmLo":16.12,"reasK":26.7,"res":61.0,"res500":61.0,"tier":1,"turns":74.1,"usageCov":100.0},"minimax-m2.5":{"act":8.59,"actG":415,"actProv":"Minimax","actShare":44.8,"cProxy":false,"cache":94.7,"ciHi":79.4,"ciLo":72.0,"cost":0.0733,"costS":0.0967,"fi":1.68,"outK":11.6,"pfP":100,"pjm":12.14,"pjmHi":43.6,"pjmInf":12.14,"pjmLo":2.46,"reasK":4.2,"res":75.8,"res500":75.8,"tier":1,"turns":60.4,"usageCov":100.0}},PARETO_CASC_NUM={"c:dev-mm":{"act":53.58,"costS":0.3488,"dG":341.3,"dRes":4.6,"esc":44,"fi":7.42,"nG":57.34,"nRes":74.7,"pjm":53.58,"res":80.4},"c:mm-ds":{"act":30.75,"costS":0.2554,"dG":-58.8,"dRes":9.8,"esc":24,"fi":4.26,"nG":37.44,"nRes":77.0,"pjm":30.75,"res":79.8},"c:mm-glm5":{"act":19.88,"costS":0.312,"dG":-32.0,"dRes":8.2,"esc":24,"fi":2.75,"nG":22.47,"nRes":78.3,"pjm":19.88,"res":81.0},"c:mm-kimi":{"act":15.35,"costS":0.1555,"dG":22.7,"dRes":8.2,"esc":24,"fi":2.13,"nG":16.59,"nRes":76.7,"pjm":15.35,"res":79.0}};
 // <<< END GENERATED CONSTANTS <<<
 const REG=[["Europe",["IS","NO","SE-SE3","FR","FI","BE","ES","GB","NL","IE","IT","DE","CZ","PL"]],["North America",Object.keys(ZI).filter(z=>/^(US|CA)-/.test(z))],["Asia-Pacific, Middle East",["IL","SG","CN","SA","KR","MY-WM","ID","JP","IN","TW","AU-NSW"]]];
 const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
@@ -779,8 +781,10 @@ const fE=(a,b=64)=>A*Math.exp(BE*b)*a+G;
 function blendZone(z,btm){
  const ig=ZI[z];if(!btm||!btm.zones.has(z))return[ig,ig,ig];
  const ef=DIRECT_Z.has(z)?btm.efDir:btm.efLife,fm=(btm.f[0]+btm.f[1])/2;
- const c0=btm.f[0]*ef[0]+(1-btm.f[0])*ig,cm=fm*ef[1]+(1-fm)*ig,c1=btm.f[1]*ef[2]+(1-btm.f[1])*ig;
- return[Math.min(c0,cm,c1),cm,Math.max(c0,cm,c1)];
+ const cm=fm*ef[1]+(1-fm)*ig;
+ // Bilinear in (share, factor): extremes lie on all four corners, not only the diagonals.
+ const cs=[];for(const f of btm.f)for(const e of[ef[0],ef[2]])cs.push(f*e+(1-f)*ig);
+ return[Math.min(...cs,cm),cm,Math.max(...cs,cm)];
 }
 // Provider renewable contracts: accounting overlay, never the headline (see method card).
 function cfeIntensity(ig,c){const lo=(1-c)*ig;return[lo,Math.max(lo,Math.min(ig,(1-c)*Math.max(ig,EF_GAS)))]}
@@ -871,7 +875,7 @@ function hwEmbProfile(tot,qb,weights,p=null,isNonGpu=false){
  const memReq=1.2*tot*qb/8;
  if(isNonGpu&&p&&NON_GPU_EMB[p.tag]){
   const b=NON_GPU_EMB[p.tag],slots=2**Math.ceil(Math.log2(Math.max(1,Math.ceil(memReq/80))));
-  return[slots,slots*b[1]*INFRA_UP[1],slots*b[0]*INFRA_UP[0],slots*b[2]*INFRA_UP[2],5.0];
+  return[slots,slots*b[1]*INFRA_UP[1],slots*b[0]*INFRA_UP[0],slots*b[2]*INFRA_UP[2],5.0,slots*b[1]];
  }
  let avgG=0,embKg=0,infKg=0;const lifeYrs=[];
  for(const[g,wt]of Object.entries(weights||{h100:1})){
@@ -891,7 +895,7 @@ function hwEmbProfile(tot,qb,weights,p=null,isNonGpu=false){
   else if(tLow.startsWith("google-vertex"))lifeYr=PROV_LIFE["google"]||6.0;
   else if(PROV_LIFE[pLow])lifeYr=PROV_LIFE[pLow];
  }
- return[avgG,embKg+infKg*(INFRA_UP[1]-1),embKg+infKg*(INFRA_UP[0]-1),embKg+infKg*(INFRA_UP[2]-1),lifeYr];
+ return[avgG,embKg+infKg*(INFRA_UP[1]-1),embKg+infKg*(INFRA_UP[0]-1),embKg+infKg*(INFRA_UP[2]-1),lifeYr,infKg];
 }
 function tokenSplit(e,tot,inTok,outTok){
  const pre=Math.min(1,Math.max(0,e.preFrac)),out=1-pre;
@@ -899,18 +903,23 @@ function tokenSplit(e,tot,inTok,outTok){
  return{unc,cac,gen,inMt:inTok>0?(unc+cac)/inTok*1e6:null,outMt:outTok>0?gen/outTok*1e6:null};
 }
 function combineLogRss(mid,factors){
- if(mid<=0)return[0,0];
- let sL=0,sH=0;
+ // Keeps zero endpoints: a zero low makes the combined low 0; a zero-mid factor keeps a positive high.
+ let sL=0,sH=0,zLo=false,absHi=1,zMid=false;
  for(const[lo,m,hi]of factors){
-  if(m>0&&lo>0&&lo<m)sL+=Math.log(m/lo)**2;
-  if(m>0&&hi>m)sH+=Math.log(hi/m)**2;
+  if(m>0){
+   if(lo<=0)zLo=true;else if(lo<m)sL+=Math.log(m/lo)**2;
+   if(hi>m)sH+=Math.log(hi/m)**2;
+  }else{zMid=true;absHi*=Math.max(hi,0)}
  }
- return[mid*Math.exp(-Math.sqrt(sL)),mid*Math.exp(Math.sqrt(sH))];
+ if(mid<=0)return[0,zMid?absHi*Math.exp(Math.sqrt(sH)):0];
+ return[zLo?0:mid*Math.exp(-Math.sqrt(sL)),mid*Math.exp(Math.sqrt(sH))];
 }
 function rowItJ(r){
  const useIt=r[3]==="it",mult=useIt?1:((HW[r[0]]&&HW[r[0]].itRatio)||IT_RATIO[1]);
- const p25=r[4]*mult,p50=r[5]*mult,p75=r[6]*mult;
- return[Math.min(p25,p50),p50,Math.max(p75,p50),useIt?"it_modeled":("gpu_measured_x"+mult.toFixed(2))];
+ const p25=r[4]*mult,p50=r[5]*mult,p75=r[6]*mult,k=1.645/0.6745;
+ // p25-p75 widened to a 5-95% interval (lognormal) so every band shares one quantile basis.
+ const lo=p50>0&&p25>0?p50*Math.pow(Math.min(p25,p50)/p50,k):Math.min(p25,p50),hi=p50>0?p50*Math.pow(Math.max(p75,p50)/p50,k):Math.max(p75,p50);
+ return[lo,p50,hi,useIt?"it_modeled":("gpu_measured_x"+mult.toFixed(2))];
 }
 function pickRow(rows,gpu,scen,qBits,targetHwMid=null,targetFp4=null,isMoe=true){
  let c=gpu?rows.filter(r=>r[0]===gpu):rows;
@@ -947,20 +956,21 @@ function multBand(hw,isMoe,qb=16){
  for(const[g,wt]of Object.entries(hw.w)){const a=hwMult(g,isMoe,qb);lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
 }
-function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
+function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node",batchOv=null){
  const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe,m[4]);
  const useTwoDen=(!isMoe)&&m[2]>=D_MIN_B,useRtMoe=isMoe&&!!m[8];
  const useEco=(!isMoe)&&m[2]<D_MIN_B;
  const rg=REGIMES[reg]||REGIMES.single_node;
- const bMid=(useTwoDen||useRtMoe||reg!=="single_node")?rg[0]:64;
- const bLo=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][1]:64;
- const bHi=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][0]:8;
+ let bMid=(useTwoDen||useRtMoe||reg!=="single_node")?rg[0]:64;
+ let bLo=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][1]:64;
+ let bHi=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][0]:8;
+ if(batchOv){bMid=batchOv;bHi=Math.max(1,Math.floor(batchOv/2));bLo=batchOv<=256?Math.min(batchOv*2,256):batchOv*2}
  const pLo=physH100(m,out,u,c,gen,bLo,MFU[0],CREAD[0],m[4],useEco,"skewed");
  const pMid=physH100(m,out,u,c,gen,bMid,MFU[1],CREAD[1],m[4],useEco,"skewed");
  const pB8=physH100(m,out,u,c,gen,bHi,MFU[2],CREAD[2],m[4],useEco,"skewed");
  const pUni=useRtMoe?physH100(m,out,u,c,gen,bMid,MFU[1],CREAD[1],m[4],false,"uniform"):null;
  const p16=m[4]<16?physH100(m,out,u,c,gen,bMid,MFU[2],CREAD[2],16,useEco,"skewed"):null;
- const[hwGpus,hwEmbKg,hwEmbLo,hwEmbHi,hwLifeYr]=hwEmbProfile(m[2],m[4],hw.w,p,hw.nonGpu);
+ const[hwGpus,hwEmbKg,hwEmbLo,hwEmbHi,hwLifeYr,hwInfraKg]=hwEmbProfile(m[2],m[4],hw.w,p,hw.nonGpu);
  const[,,,hwEmbHi16]=m[4]<16?hwEmbProfile(m[2],16,hw.w,p,hw.nonGpu):[hwGpus,hwEmbKg,hwEmbLo,hwEmbHi,hwLifeYr];
  const hwLifeS=hwLifeYr*365*24*3600;
  const embLo=(gen/(bLo*Math.max(LIFE_LO,hwLifeS)))*hwEmbLo*1e6*IDLE[0];
@@ -970,78 +980,66 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
   (gen/(bMid*LIFE_HI))*hwEmbHi*1e6*IDLE[2],
   m[4]<16?(gen/(bMid*LIFE_HI))*hwEmbHi16*1e6*IDLE[1]:0
  );
- const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
  const ks=Object.keys(hw.w),targetFp4=ks.length?ks.every(g=>HW[g]&&HW[g].fp4):null;
  let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,useParam=false,lo=0,md=0,hi=0,pm=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
  const rss=[];
- if(rows&&!hw.nonGpu){
-  const hits={};
-  for(const g of ks){const r=pickRow(rows,g,scen,m[4],null,null,isMoe);if(r)hits[g]=r}
-  if(Object.keys(hits).length===ks.length){
-   tier=1;
-   let hasGpu=false;
-   for(const[g,wt]of Object.entries(hw.w)){
-    const r=hits[g],uR=r[2]==="1k/1k"?1000:8000,oR=1000;
-    const gR=predDur(m[3],oR,uR,0,r[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,r[1]);
-    const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j25,j50,j75,bl]=rowItJ(r);
-    if(bl.includes("gpu"))hasGpu=true;
-    lo+=wt*(j25*oR/3600)*tr;md+=wt*(j50*oR/3600)*tr;hi+=wt*(j75*oR/3600)*tr;
-    pm+=wt*(j50*oR/3600)*tr*(eA.gpu>0?eA.pre/eA.gpu:0);
+ const xfer=(r,scale)=>{
+  const uR=r[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,r[1],m[6]);
+  const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,r[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,r[1]);
+  const tr=eR.server>0?eA.server/eR.server:out/oR;
+  const[j25,j50,j75,bl]=rowItJ(r);
+  const k=(oR/3600)*tr*scale,md_=j50*k;
+  return{lo:j25*k,md:md_,hi:j75*k,pm:md_*(eA.gpu>0?eA.pre/eA.gpu:0),gpu:bl.includes("gpu")};
+ };
+ const emp=scen=>{
+  if(rows&&!hw.nonGpu){
+   const hits={};
+   for(const g of ks){const r=pickRow(rows,g,scen,m[4],null,null,isMoe);if(r)hits[g]=r}
+   if(Object.keys(hits).length===ks.length){
+    let a=0,b=0,cc=0,d=0,hasGpu=false;
+    for(const[g,wt]of Object.entries(hw.w)){const x=xfer(hits[g],1);a+=wt*x.lo;b+=wt*x.md;cc+=wt*x.hi;d+=wt*x.pm;if(x.gpu)hasGpu=true}
+    return{tier:1,hit:hits[ks[0]],band:[a,b,cc],pm:d,extra:hasGpu?[IT_RATIO]:[]};
    }
-   ixHit=hits[ks[0]];
-   rss.push([lo,md,hi]);
-   if(hasGpu)rss.push(IT_RATIO);
-  }else{
    const sr=pickRow(rows,null,scen,m[4],mb[1],targetFp4,isMoe);
    if(sr&&HW[sr[0]]){
-    tier=2;ixHit=sr;
-    const sm=hwMult(sr[0],isMoe,sr[1]);
-    const rM=mb[1]/sm[1];
-    const uR=sr[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,sr[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,sr[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,sr[1]);
-    const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j25,j50,j75,bl]=rowItJ(sr);
-    lo=(j25*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j75*oR/3600)*tr*rM;
-    pm=md*(eA.gpu>0?eA.pre/eA.gpu:0);
-    rss.push([lo,md,hi],mb,sm);
-    if(bl.includes("gpu"))rss.push(IT_RATIO);
+    const sm=hwMult(sr[0],isMoe,sr[1]),x=xfer(sr,mb[1]/sm[1]);
+    return{tier:2,hit:sr,band:[x.lo,x.md,x.hi],pm:x.pm,extra:x.gpu?[mb,sm,IT_RATIO]:[mb,sm]};
    }
   }
- }
- if(tier>=4&&!hw.nonGpu&&isMoe){
-  if(useRtMoe){
-   tier=3;useParam=true;
-  }else{
-   const ancs=[];const firstGpu=ks[0];
-   for(const am of MODELS){
-    const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
-    const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
-    if(ar&&HW[ar[0]]){
-     const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
-     ancs.push([dist,am,ar]);
-    }
-   }
-   if(ancs.length){
-    ancs.sort((a,b)=>a[0]-b[0]);
-    const[,am,ar]=ancs[0];
-    tier=3;ixHit=ar;
-    const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]);
-    const sm=hwMult(ar[0],true,ar[1]);
-    const sM=pScale*(mb[1]/sm[1]);
-    const uR=ar[2]==="1k/1k"?1000:8000,oR=1000,gR=predDur(m[3],oR,uR,0,ar[1],m[6]);
-    const eR=physH100(m,oR,uR,0,gR,64,0.50,0.05,ar[1]),eA=physH100(m,out,u,c,gen,bMid,0.50,0.05,ar[1]);
-    const tr=eR.server>0?eA.server/eR.server:out/oR;
-    const[j25,j50,j75,bl]=rowItJ(ar);
-    lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
-    pm=md*(eA.gpu>0?eA.pre/eA.gpu:0);
-    rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
-    if(bl.includes("gpu"))rss.push(IT_RATIO);
+  if(hw.nonGpu||!isMoe||useRtMoe)return null;
+  const ancs=[];const firstGpu=ks[0];
+  for(const am of MODELS){
+   const aRows=IX_ROWS[am[1]];if(!aRows||am[5]!==m[5])continue;
+   const ar=pickRow(aRows,firstGpu,scen,m[4],null,null,true)||pickRow(aRows,null,scen,m[4],mb[1],targetFp4,true);
+   if(ar&&HW[ar[0]]){
+    const dist=Math.abs(Math.log(Math.max(m[3],0.5)/Math.max(am[3],0.5)))+0.5*Math.abs(Math.log(m[2]/am[2]));
+    ancs.push([dist,am,ar]);
    }
   }
+  if(!ancs.length)return null;
+  ancs.sort((a,b)=>a[0]-b[0]);
+  const[,am,ar]=ancs[0];
+  const pScale=0.7*(m[3]/am[3])+0.3*(m[2]/am[2]),sm=hwMult(ar[0],true,ar[1]),x=xfer(ar,pScale*(mb[1]/sm[1]));
+  return{tier:3,hit:ar,band:[x.lo,x.md,x.hi],pm:x.pm,extra:x.gpu?[[0.75,1.00,1.35],mb,IT_RATIO]:[[0.75,1.00,1.35],mb]};
+ };
+ // Blend the 1k- and 8k-input sweeps log-linearly in input length (continuous in prompt length);
+ // if the 8k sweep sits below the 1k sweep, use their mean so extra input never lowers energy.
+ const w8=Math.min(1,Math.max(0,Math.log(Math.max(u+c,1)/1000)/Math.log(8)));
+ const e1=emp("1k/1k"),e8=emp("8k/1k");
+ let E=null;
+ if(e1&&e8&&e1.tier===e8.tier){
+  const wb=e8.band[1]>=e1.band[1]?w8:0.5,bl=(a,b)=>(1-wb)*a+wb*b;
+  E={...(w8>=0.5?e8:e1),band:[0,1,2].map(i=>bl(e1.band[i],e8.band[i])),pm:bl(e1.pm,e8.pm)};
+ }else{
+  const cs=[e1,e8].filter(Boolean);
+  E=cs.length?cs.reduce((a,b)=>b.tier<a.tier?b:a):null;
  }
+ if(E){
+  tier=E.tier;ixHit=E.hit;[lo,md,hi]=E.band;pm=E.pm;
+  rss.push([lo,md,hi],...E.extra);
+ }
+ if(tier>=4&&!hw.nonGpu&&isMoe&&useRtMoe){tier=3;useParam=true}
  let itLo,itMid,itHi;
  if(tier>=4||useParam){
   itMid=pMid.server*mb[1]*IDLE[1];
@@ -1064,7 +1062,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
  [itLo,itHi]=combineLogRss(itMid,rss);
  itLo=Math.min(itLo,itMid);itHi=Math.max(itHi,itMid);
  const activeMid=itMid/IDLE[1];
- return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,emb:embMid,embLo,embHi,ixHit,crShare:pMid.pre>0?pMid.preCache/pMid.pre:0,
+ return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,hwLifeYr,hwInfraKg,emb:embMid,embLo,embHi,ixHit,crShare:pMid.pre>0?pMid.preCache/pMid.pre:0,
   preFrac:(tier>=4||useParam)?(pMid.gpu>0?pMid.pre/pMid.gpu:0):(md>0?pm/md:0)};
 }
 const S={m:10,p:9,hw:"auto",reg:"single_node",out:500,inp:1500,cac:0,tps:40};
@@ -1133,7 +1131,8 @@ function render(){
  $("models").innerHTML=rows.map(x=>`<div class="row pick${x.i==S.m?" sel":""}" data-m="${x.i}"><span class="n">${esc(x.mm[0])}<small>${x.mm[2]}B / ${x.mm[3]}B active · ${x.mm[4]}b</small></span><span><div class="gpus">${"<i></i>".repeat(x.g)}${"<i class=q></i>".repeat(Math.max(0,x.g16-x.g))}</div><div class="hb" style="width:${(x.wh/wmax*100).toFixed(1)}%"></div></span><span class="val">${sig(x.wh,2)}</span></div>`).join("");
  const bars=[["Low (busy, 1.00× idle)",e.itLo,r.meterLo,p.pueBand[0],lo,0],["Mid (typical, 1.11× idle)",e.itMid,r.meter,p.pueBand[1],mid,e.idleAdd],["High (upper bound)",e.itHi,r.meterHi,p.pueBand[2],hi,e.itHi-e.itHi/IDLE[1]]];const smax=r.meterHi;
  $("stacks").innerHTML=bars.map(([l,it,mt,pu,co2,idl])=>{const rawSum=pu*it||1,sc=mt/rawSum,act=(it-idl)*sc,pre=act*(e.activeMid>0?e.preMid/e.activeMid:0),dec=act-pre,idlS=idl*sc,pueS=(pu-1)*it*sc;const parts=[[dec,"var(--teal)"],[pre,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],[idlS,"color-mix(in srgb,var(--claret) 45%,var(--bg))"],[pueS,"var(--rule)"]];return`<div style="margin:10px 0 4px;font-size:13.5px;display:flex;justify-content:space-between;gap:12px"><span>${l}</span><b style="white-space:nowrap">${sig(mt*1000)} mWh · ${sig(co2)} mg</b></div><div class="stack" style="width:${(mt/smax*100).toFixed(1)}%">${parts.map(([v,c])=>`<span style="width:${(v/mt*100).toFixed(2)}%;background:${c}"></span>`).join("")}</div>`}).join("");
- $("emb").textContent=`Embodied (${sig(e.hwGpus,2)} × ${e.hw.cls} GPUs + host chassis + racks, networking and building ×${INFRA_UP[0]}–${INFRA_UP[2]}, 5 yr life, 1.11× idle): ${sig(e.emb,2)} mg at B=${e.bMid} (band ${sig(e.embLo,2)}–${sig(e.embHi,2)} mg over 4–6 yr).`;
+ const infraTxt=e.hwInfraKg>0?`racks, networking and building ×${INFRA_UP[0]}–${INFRA_UP[2]}`:"facility already inside the hardware LCA, no uplift";
+ $("emb").textContent=`Embodied (${sig(e.hwGpus,2)} × ${e.hw.cls} GPUs + host chassis + ${infraTxt}, ${sig(e.hwLifeYr,2)} yr life, 1.11× idle): ${sig(e.emb,2)} mg at B=${e.bMid} (band ${sig(e.embLo,2)}–${sig(e.embHi,2)} mg).`;
  $("zonecap").textContent=`Claret = ${p.name} candidates.`;
  for(const el of $("rank").children)el.classList.toggle("sel",+el.dataset.p===S.p);
 }
@@ -1199,9 +1198,10 @@ function pairedProbLower(a,b){
    const lo=r.loI*r.p.pueBand[0],hi=r.hiI*r.p.pueBand[2];
    return(lo>0&&hi>lo)?Math.log(hi/lo)/(2*z90):0;
   }
-  return(r.useLo>0&&r.useHi>r.useLo)?Math.log(r.useHi/r.useLo)/(2*z90):0;
+  return(r.totLo>0&&r.totHi>r.totLo)?Math.log(r.totHi/r.totLo)/(2*z90):0;
  };
- const ma=sameIt?a.mdI*a.p.pueBand[1]:a.useMid,mb=sameIt?b.mdI*b.p.pueBand[1]:b.useMid;
+ // The probability compares the same totals (operational + embodied) the verdict displays.
+ const ma=a.totMid,mb=b.totMid;
  // Retain unshared provider serving-load uncertainty when comparing two different endpoints on identical HW
  const sigLoadOne=(sameIt&&a.p.tag!==b.p.tag)?Math.log(UNSHARED_LOAD[2]/UNSHARED_LOAD[0])/(2*z90):0;
  const s=Math.sqrt(sigOf(a)**2+sigOf(b)**2+2*sigLoadOne**2);
@@ -1265,28 +1265,35 @@ sync();
 
 // --- Interactive SWE-bench Verified Pareto Frontier ($0 public replay) ---
 const PARETO_MODELS=[
- {k:"minimax-m2.5",lbl:"MiniMax M2.5 (high)",s:"MiniMax M2.5",ow:true,res:75.8,ciLo:72.0,ciHi:79.4,pfP:100,res500:75.8,turns:60.4,cache:94.7,hasC:true,outK:11.6,reasK:4.2,cost:0.0734,costS:0.0969,totB:230,actB:10,tier:1,pjm:13.05,pjmLo:8.47,pjmHi:23.01,pjmInf:13.05,fi:1.81,act:10.50,actProv:"Minimax",actG:415,calcIdx:13,note:"Sparse 10B-active MoE with 94.7% cache hit rate and tight 11.6k output budget. Sits on the open-weight Carbon Pareto frontier in 100% of 2,000 paired bootstrap resamples across all N=500 Verified tasks (SWE-bench Verified caveat applies)."},
- {k:"glm-5",lbl:"GLM 5 (high)",s:"GLM 5",ow:true,res:72.8,ciLo:68.8,ciHi:76.6,pfP:3,res500:72.8,turns:76.0,cache:87.6,hasC:true,outK:13.9,reasK:4.7,cost:0.5349,costS:0.7353,totB:744,actB:40,tier:2,pjm:35.58,pjmLo:25.60,pjmHi:69.57,pjmInf:35.58,fi:4.93,act:51.83,actProv:"Novita",actG:415,calcIdx:12,note:"Second-highest open resolve rate (72.8%, McNemar p=0.086 vs MiniMax M2.5; 3% bootstrap frontier probability) with 40B active parameters and 76.0 turns per task."},
- {k:"kimi-k2.5",lbl:"Kimi K2.5 (high)",s:"Kimi K2.5",ow:true,res:70.8,ciLo:66.8,ciHi:74.8,pfP:0,res500:70.8,turns:49.4,cache:90.7,hasC:true,outK:9.4,reasK:3.6,cost:0.1468,costS:0.2075,totB:1000,actB:32,tier:2,pjm:18.40,pjmLo:12.43,pjmHi:33.40,pjmInf:18.40,fi:2.55,act:18.73,actProv:"Moonshot AI",actG:497,calcIdx:11,note:"Native 4-bit 1T/32B MoE with concise 9.4k outputs and 90.7% cache hits. Lowest carbon among 30B+ active open models (18.40 g/solved, 2.55 g/solved on Finland grid)."},
- {k:"deepseek-v3.2",lbl:"DeepSeek V3.2 (high)",s:"DeepSeek V3.2",ow:true,res:70.0,ciLo:65.8,ciHi:73.8,pfP:0,res500:70.0,turns:87.4,cache:67.8,hasC:true,outK:26.9,reasK:15.9,cost:0.4483,costS:0.6410,totB:671,actB:37,tier:1,pjm:118.58,pjmLo:83.84,pjmHi:174.31,pjmInf:118.58,fi:16.43,act:71.61,actProv:"AtlasCloud",actG:277,note:"Strong accuracy (70.0%, McNemar p<0.001 vs MiniMax M2.5), but 87.4 turns, lower cache reuse (67.8%), and 15.9k reasoning tokens on 671B/37B drive 9.1× more CO2e/solved than MiniMax M2.5."},
- {k:"kimi-k2-thinking",lbl:"Kimi K2 Thinking",s:"Kimi K2 Think",ow:true,res:63.4,ciLo:59.0,ciHi:67.6,pfP:0,res500:63.4,turns:46.8,cache:0.0,hasC:false,outK:14.9,reasK:0.0,cost:0.4390,costS:0.6932,totB:1000,actB:32,tier:2,pjm:38.66,pjmLo:26.10,pjmHi:70.18,pjmInf:25.79,fi:5.36,act:39.35,actProv:"Moonshot AI",actG:497,note:"Same 1T/32B architecture as Kimi K2.5; API omitted cached_tokens telemetry. Drops from 38.7 g to 25.8 g/solved when multi-turn prefix caching is inferred."},
- {k:"minimax-m2",lbl:"MiniMax M2",s:"MiniMax M2",ow:true,res:61.0,ciLo:56.6,ciHi:65.4,pfP:0,res500:61.0,turns:74.1,cache:0.0,hasC:true,outK:37.1,reasK:26.7,cost:0.4289,costS:0.7040,totB:230,actB:10,tier:1,pjm:92.84,pjmLo:61.08,pjmHi:163.92,pjmInf:92.84,fi:12.86,act:57.11,actProv:"Novita",actG:415,note:"Same 230B/10B architecture as MiniMax M2.5, yet emits 7.1× more carbon per solved task due to 0% cache hits and 3× longer reasoning traces (note: coincides with mini-SWE-agent v1.17 -> v2.0 harness change)."},
- {k:"deepseek-v3.2-reasoner",lbl:"DeepSeek V3.2 Reasoner",s:"DS-V3.2 Reas.",ow:true,res:60.0,ciLo:55.8,ciHi:64.0,pfP:0,res500:60.0,turns:46.4,cache:96.5,hasC:true,outK:52.1,reasK:43.4,cost:0.0281,costS:0.0469,totB:671,actB:37,tier:1,pjm:136.85,pjmLo:96.75,pjmHi:201.17,pjmInf:136.85,fi:18.96,act:281.31,actProv:"DeepSeek",actG:525,calcIdx:10,trap:true,note:"Cheapest option in the entire 15-model suite ($0.047/solved, on the Cost Pareto frontier), yet emits 10.5× more CO2e than MiniMax M2.5 on H200 (27× on actual CN H800 host) due to 43.4k reasoning tokens."},
- {k:"devstral-small-2512",lbl:"Devstral Small 2 (24B)",s:"Devstral 24B",ow:true,res:56.4,ciLo:52.0,ciHi:60.8,pfP:0,res500:56.4,turns:86.9,cache:0.0,hasC:false,outK:16.2,reasK:0.0,cost:0.2383,costS:0.4232,cProxy:true,totB:24,actB:24,tier:4,pjm:63.71,pjmLo:42.01,pjmHi:107.15,pjmInf:5.84,fi:8.83,act:48.15,actProv:"Mistral",actG:277,calcIdx:2,note:"24B dense Apache-2.0 coding model. Mistral API omitted cached_tokens telemetry; toggle 'Infer omitted cache' to see it drop from 63.7 g to 5.84 g/solved onto the Pareto frontier."},
- {k:"glm-4.6",lbl:"GLM 4.6 (T=1)",s:"GLM 4.6",ow:true,res:55.4,ciLo:51.0,ciHi:59.8,pfP:0,res500:55.4,turns:49.3,cache:83.5,hasC:true,outK:8.7,reasK:0.0,cost:0.0968,costS:0.1743,totB:355,actB:32,tier:3,pjm:28.48,pjmLo:13.09,pjmHi:70.17,pjmInf:28.48,fi:3.95,act:28.99,actProv:"Z.AI",actG:497,note:"Compact 49.3-turn traces with only 8.7k output tokens, keeping energy moderate (28.5 g/solved) despite 32B active parameters."},
- {k:"devstral-2512",lbl:"Devstral 2 (123B)",s:"Devstral 123B",ow:true,res:53.8,ciLo:49.6,ciHi:58.2,pfP:0,res500:53.8,turns:75.1,cache:0.0,hasC:false,outK:16.1,reasK:0.0,cost:0.6771,costS:1.2607,cProxy:true,totB:123,actB:123,tier:4,pjm:237.39,pjmLo:155.74,pjmHi:421.00,pjmInf:58.49,fi:32.89,act:179.42,actProv:"Mistral",actG:277,note:"123B dense weights over 75.1 turns make uncached prefill expensive (237.4 g/solved; 58.5 g/solved with inferred prefix caching)."},
- {k:"claude-4.5-opus",lbl:"Claude 4.5 Opus (high)",s:"Claude 4.5 Opus",ow:false,res:76.8,ciLo:73.1,ciHi:80.2,res500:76.8,turns:32.9,cache:95.0,hasC:true,outK:9.6,reasK:2.4,cost:0.7545,costS:0.9830,note:"Closed frontier anchor. Highest resolve rate (76.8% on N=500) in just 32.9 turns, at $0.98/solved. CO2e withheld because parameter count and serving hardware are undisclosed."},
- {k:"gemini-3-flash",lbl:"Gemini 3 Flash (high)",s:"Gemini 3 Flash",ow:false,res:75.8,ciLo:72.0,ciHi:79.8,res500:75.8,turns:56.1,cache:72.4,hasC:true,outK:20.2,reasK:15.1,cost:0.3561,costS:0.4701,note:"Closed frontier anchor tying MiniMax M2.5 at 75.8% ($0.47/solved) with 15.1k reasoning tokens. CO2e withheld due to undisclosed architecture."},
- {k:"gpt-5.2",lbl:"GPT 5.2 (high)",s:"GPT 5.2",ow:false,res:72.8,ciLo:68.6,ciHi:76.6,res500:72.8,turns:35.1,cache:83.0,hasC:true,outK:13.4,reasK:9.8,cost:0.4741,costS:0.6517,note:"Closed frontier anchor resolving 72.8% in 35.1 turns ($0.65/solved). CO2e withheld due to undisclosed architecture and hardware."},
- {k:"claude-4.5-sonnet",lbl:"Claude 4.5 Sonnet (high)",s:"Claude 4.5 Sonnet",ow:false,res:71.4,ciLo:67.1,ciHi:74.9,res500:71.4,turns:48.3,cache:96.6,hasC:true,outK:14.7,reasK:3.0,cost:0.6581,costS:0.9225,note:"Closed frontier anchor with 96.6% prompt-cache hit rate ($0.92/solved). CO2e withheld due to undisclosed architecture."},
- {k:"gpt-5-mini",lbl:"GPT 5 mini",s:"GPT 5 mini",ow:false,res:56.2,ciLo:51.8,ciHi:60.3,res500:56.2,turns:20.1,cache:45.6,hasC:true,outK:4.2,reasK:1.7,cost:0.0473,costS:0.0842,note:"Fastest closed model (20.1 turns, 4.2k output tokens, $0.084/solved). CO2e withheld due to undisclosed architecture."}
+ {k:"minimax-m2.5",lbl:"MiniMax M2.5 (high)",s:"MiniMax M2.5",ow:true,hasC:true,totB:230,actB:10,calcIdx:13,note:"Sparse 10B-active MoE with 94.7% cache hit rate and tight 11.6k output budget. Sits on the open-weight Carbon Pareto frontier in 100% of 2,000 paired bootstrap resamples across all N=500 Verified tasks (SWE-bench Verified caveat applies)."},
+ {k:"glm-5",lbl:"GLM 5 (high)",s:"GLM 5",ow:true,hasC:true,totB:744,actB:40,calcIdx:12,note:(d)=>`Second-highest open resolve rate (${d.res}%, McNemar p=0.086 vs MiniMax M2.5; ${d.pfP}% bootstrap frontier probability) with 40B active parameters and ${d.turns} turns per task.`},
+ {k:"kimi-k2.5",lbl:"Kimi K2.5 (high)",s:"Kimi K2.5",ow:true,hasC:true,totB:1000,actB:32,calcIdx:11,note:(d,x,xa)=>`Native 4-bit 1T/32B MoE with concise ${d.outK}k outputs and ${d.cache}% cache hits: ${d.pjm} g/solved on H200 in US-PJM, ${d.fi} g/solved on the Finland grid.`},
+ {k:"deepseek-v3.2",lbl:"DeepSeek V3.2 (high)",s:"DeepSeek V3.2",ow:true,hasC:true,totB:671,actB:37,note:(d,x,xa)=>`Strong accuracy (${d.res}%, McNemar p<0.001 vs MiniMax M2.5), but ${d.turns} turns, lower cache reuse (${d.cache}%) and ${d.reasK}k reasoning tokens on 671B/37B drive ${x(d,"minimax-m2.5")}× the CO2e per solved task of MiniMax M2.5.`},
+ {k:"kimi-k2-thinking",lbl:"Kimi K2 Thinking",s:"Kimi K2 Think",ow:true,hasC:false,totB:1000,actB:32,note:(d,x,xa)=>`Same 1T/32B architecture as Kimi K2.5; API omitted cached_tokens telemetry. Drops from ${d.pjm} g to ${d.pjmInf} g/solved when multi-turn prefix caching is inferred.`},
+ {k:"minimax-m2",lbl:"MiniMax M2",s:"MiniMax M2",ow:true,hasC:true,totB:230,actB:10,note:(d,x,xa)=>`Same 230B/10B architecture as MiniMax M2.5, yet emits ${x(d,"minimax-m2.5")}× the carbon per solved task with ${d.cache}% cache hits and longer reasoning traces (coincides with the mini-SWE-agent v1.17 -> v2.0 harness change).`},
+ {k:"deepseek-v3.2-reasoner",lbl:"DeepSeek V3.2 Reasoner",s:"DS-V3.2 Reas.",ow:true,hasC:true,totB:671,actB:37,calcIdx:10,trap:true,note:(d,x,xa)=>`Cheapest option in the 15-model suite ($${d.costS}/solved), yet emits ${x(d,"minimax-m2.5")}× the CO2e per solved task of MiniMax M2.5 on H200 (${xa(d,"minimax-m2.5")}× on its logged CN H800 host) with ${d.reasK}k reasoning tokens.`},
+ {k:"devstral-small-2512",lbl:"Devstral Small 2 (24B)",s:"Devstral 24B",ow:true,hasC:false,totB:24,actB:24,calcIdx:2,note:(d,x,xa)=>`24B dense Apache-2.0 coding model. Mistral API omitted cached_tokens telemetry; toggle 'Infer omitted cache' to see it drop from ${d.pjm} g to ${d.pjmInf} g/solved.`},
+ {k:"glm-4.6",lbl:"GLM 4.6 (T=1)",s:"GLM 4.6",ow:true,hasC:true,totB:355,actB:32,note:(d,x,xa)=>`Compact ${d.turns}-turn traces with only ${d.outK}k output tokens keep energy moderate (${d.pjm} g/solved) despite 32B active parameters.`},
+ {k:"devstral-2512",lbl:"Devstral 2 (123B)",s:"Devstral 123B",ow:true,hasC:false,totB:123,actB:123,note:(d,x,xa)=>`123B dense weights over ${d.turns} turns make uncached prefill expensive (${d.pjm} g/solved; ${d.pjmInf} g/solved with inferred prefix caching).`},
+ {k:"claude-4.5-opus",lbl:"Claude 4.5 Opus (high)",s:"Claude 4.5 Opus",ow:false,hasC:true,note:"Closed frontier anchor. Highest resolve rate (76.8% on N=500) in just 32.9 turns, at $0.98/solved. CO2e withheld because parameter count and serving hardware are undisclosed."},
+ {k:"gemini-3-flash",lbl:"Gemini 3 Flash (high)",s:"Gemini 3 Flash",ow:false,hasC:true,note:"Closed frontier anchor tying MiniMax M2.5 at 75.8% ($0.47/solved) with 15.1k reasoning tokens. CO2e withheld due to undisclosed architecture."},
+ {k:"gpt-5.2",lbl:"GPT 5.2 (high)",s:"GPT 5.2",ow:false,hasC:true,note:"Closed frontier anchor resolving 72.8% in 35.1 turns ($0.65/solved). CO2e withheld due to undisclosed architecture and hardware."},
+ {k:"claude-4.5-sonnet",lbl:"Claude 4.5 Sonnet (high)",s:"Claude 4.5 Sonnet",ow:false,hasC:true,note:"Closed frontier anchor with 96.6% prompt-cache hit rate ($0.92/solved). CO2e withheld due to undisclosed architecture."},
+ {k:"gpt-5-mini",lbl:"GPT 5 mini",s:"GPT 5 mini",ow:false,hasC:true,note:"Fastest closed model (20.1 turns, 4.2k output tokens, $0.084/solved). CO2e withheld due to undisclosed architecture."}
 ];
 const PARETO_CASCADES=[
- {k:"c:mm-glm5",lbl:"MiniMax M2.5 -> GLM 5 (oracle)",s:"M2.5 -> GLM 5*",casc:true,res:81.0,esc:24,pjm:23.14,fi:3.21,act:23.14,costS:0.3127,dRes:8.2,dG:-35.0,nRes:78.3,nG:26.02,note:"Oracle upper bound only (gates on SWE-bench's hidden resolved flag, N=500). Under a realistic noisy verifier (TPR 0.8 / FPR 0.2, excluding verifier energy), drops to 78.3% at 26.0 g/solved (2x M2.5 alone)."},
- {k:"c:dev-mm",lbl:"Devstral 24B -> MiniMax M2.5 (oracle)",s:"Devstral 24B -> M2.5*",casc:true,res:80.4,esc:44,pjm:51.88,fi:7.19,act:51.88,costS:0.3495,dRes:4.6,dG:297.7,nRes:74.6,nG:55.41,note:"Oracle upper bound only (hidden test gate, N=500). With a realistic noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to 74.6% at 55.4 g/solved (worse than M2.5 alone on both axes)."},
- {k:"c:mm-ds",lbl:"MiniMax M2.5 -> DeepSeek V3.2 (oracle)",s:"M2.5 -> DS-V3.2*",casc:true,res:79.8,esc:24,pjm:45.00,fi:6.23,act:45.00,costS:0.2560,dRes:9.8,dG:-62.1,nRes:77.0,nG:54.64,note:"Oracle upper bound only (hidden test gate, N=500). Under a noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to 77.0% at 54.6 g/solved."},
- {k:"c:mm-kimi",lbl:"MiniMax M2.5 -> Kimi K2.5 (oracle)",s:"M2.5 -> Kimi K2.5*",casc:true,res:79.0,esc:24,pjm:18.34,fi:2.54,act:18.34,costS:0.1559,dRes:8.2,dG:-0.4,nRes:76.7,nG:19.88,note:"Oracle upper bound only (hidden test gate, N=500). Under a noisy verifier (TPR 0.8 / FPR 0.2), drops to 76.7% at 19.9 g/solved."}
+ {k:"c:mm-glm5",lbl:"MiniMax M2.5 -> GLM 5 (oracle)",s:"M2.5 -> GLM 5*",casc:true,note:(d,x,xa)=>`Oracle upper bound only (gates on SWE-bench's hidden resolved flag, N=500). Under a realistic noisy verifier (TPR 0.8 / FPR 0.2, excluding verifier energy), drops to ${d.nRes}% at ${d.nG} g/solved.`},
+ {k:"c:dev-mm",lbl:"Devstral 24B -> MiniMax M2.5 (oracle)",s:"Devstral 24B -> M2.5*",casc:true,note:(d,x,xa)=>`Oracle upper bound only (hidden test gate, N=500). With a realistic noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to ${d.nRes}% at ${d.nG} g/solved.`},
+ {k:"c:mm-ds",lbl:"MiniMax M2.5 -> DeepSeek V3.2 (oracle)",s:"M2.5 -> DS-V3.2*",casc:true,note:(d,x,xa)=>`Oracle upper bound only (hidden test gate, N=500). Under a noisy verifier (TPR 0.8 / FPR 0.2), expected accuracy falls to ${d.nRes}% at ${d.nG} g/solved.`},
+ {k:"c:mm-kimi",lbl:"MiniMax M2.5 -> Kimi K2.5 (oracle)",s:"M2.5 -> Kimi K2.5*",casc:true,note:(d,x,xa)=>`Oracle upper bound only (hidden test gate, N=500). Under a noisy verifier (TPR 0.8 / FPR 0.2), drops to ${d.nRes}% at ${d.nG} g/solved.`}
 ];
+// Numbers come from data/pareto_results.json (PARETO_NUM, generated); notes that quote them are filled in here.
+{
+ const x=(d,k)=>{const r=PARETO_NUM[k];return r&&r.pjm?(d.pjm/r.pjm).toFixed(1):"?"};
+ const xa=(d,k)=>{const r=PARETO_NUM[k];return r&&r.act?(d.act/r.act).toFixed(0):"?"};
+ for(const d of PARETO_MODELS){Object.assign(d,PARETO_NUM[d.k]||{});if(typeof d.note==="function")d.note=d.note(d,x,xa)}
+ for(const d of PARETO_CASCADES){Object.assign(d,PARETO_CASC_NUM[d.k]||{});if(typeof d.note==="function")d.note=d.note(d,x,xa)}
+}
 const PS={mode:"pjm",casc:false,err:true,inf:false,sel:"minimax-m2.5",hover:null,sort:"res",asc:false};
 function pMetricVal(d,mode,inf){
  if(mode==="cost")return d.costS;
@@ -1562,40 +1569,80 @@ $("pinsp").addEventListener("click",e=>{
 renderPareto();
 
 // --- Client-side Physical CO2e Reduction Advisor (zero uploads) ---
-const ADV_QUALITY={"minimax/minimax-m2.5":0.758,"z-ai/glm-5":0.728,"moonshotai/kimi-k2.5":0.708,"deepseek/deepseek-r1":0.700,"qwen/qwen3.5-397b-a17b":0.710,"qwen/qwen3-235b-a22b":0.660,"openai/gpt-oss-120b":0.640,"mistralai/mistral-small-3.1-24b-instruct":0.564,"z-ai/glm-4.5":0.554,"meta-llama/llama-3.1-405b-instruct":0.540,"meta-llama/llama-3.3-70b-instruct":0.520,"qwen/qwen3-32b":0.580,"qwen/qwen-2.5-72b-instruct":0.500,"google/gemma-3-27b-it":0.480,"meta-llama/llama-3.1-8b-instruct":0.300};
+// Coding scores for this exact checkpoint (or a labelled prior). Scores measured on a different
+// checkpoint (R1 from V3.2, GLM 4.5 from 4.6, Mistral Small 3.1 from Devstral Small 2) are left out.
+const ADV_QUALITY={"minimax/minimax-m2.5":0.758,"z-ai/glm-5":0.728,"moonshotai/kimi-k2.5":0.708,"qwen/qwen3.5-397b-a17b":0.710,"qwen/qwen3-235b-a22b":0.660,"openai/gpt-oss-120b":0.640,"meta-llama/llama-3.1-405b-instruct":0.540,"meta-llama/llama-3.3-70b-instruct":0.520,"qwen/qwen3-32b":0.580,"qwen/qwen-2.5-72b-instruct":0.500,"google/gemma-3-27b-it":0.480,"meta-llama/llama-3.1-8b-instruct":0.300};
 const ADV_MODEL_MAP=Object.fromEntries(MODELS.map(m=>[m[1],m]));
+// Explicit prior for a missing or unrecognised provider: global candidate grids, default PUE band and
+// GPU mix. Never a specific facility.
+const ADV_UNKNOWN={...PROV.find(p=>p.tag==="chutes"),name:"Unknown provider",tag:"unknown",conf:"unknown",pueBand:PUE_DEF,pue:PUE_DEF[1],pueSrc:"default_band",puePub:false,btm:null};
 function advFindProv(name){
  const k=String(name||"").trim().toLowerCase();
- if(!k)return PROV[0];
- return PROV.find(p=>p.name.toLowerCase()===k||p.tag.toLowerCase()===k||p.tag.split("/")[0].toLowerCase()===k||p.name.toLowerCase().startsWith(k))||PROV[PROV.length-1];
+ if(!k)return ADV_UNKNOWN;
+ const exact=PROV.find(p=>p.name.toLowerCase()===k||p.tag.toLowerCase()===k);
+ if(exact)return exact;
+ const hits=PROV.filter(p=>p.tag.split("/")[0].toLowerCase()===k||p.name.toLowerCase().startsWith(k));
+ if(hits.length===1)return hits[0];
+ if(!hits.length)return ADV_UNKNOWN;
+ // Ambiguous name (e.g. plain "Google"): provider-wide union of its regions, widest PUE band.
+ const zs=[...new Set(hits.flatMap(p=>p.zones))];
+ const band=[Math.min(...hits.map(p=>p.pueBand[0])),med(hits.map(p=>p.pueBand[1])),Math.max(...hits.map(p=>p.pueBand[2]))];
+ return{...hits[0],name:hits[0].name.split(/[·(]/)[0].trim()+" (any region)",tag:hits[0].tag.split("/")[0],zones:zs,pueBand:band,pue:band[1],conf:"inferred",btm:hits.find(p=>p.btm)?.btm||null};
 }
 function advNormSlug(s){
  let id=String(s||"").trim();
  for(const suf of[":free",":nitro",":floor",":exacto",":thinking"])if(id.endsWith(suf))id=id.slice(0,-suf.length);
- if(id==="deepseek/deepseek-r1-0528"||id==="deepseek/deepseek-v3.1"||id==="deepseek/deepseek-chat")return"deepseek/deepseek-r1";
+ // Dated R1 checkpoint is the same weights; V3.x / deepseek-chat are different models and keep their identity.
+ if(id==="deepseek/deepseek-r1-0528")return"deepseek/deepseek-r1";
  return id;
+}
+function advCsv(txt){
+ // RFC 4180: quoted fields may hold commas, doubled quotes and newlines.
+ const rows=[];let row=[],f="",q=false;
+ for(let i=0;i<txt.length;i++){
+  const ch=txt[i];
+  if(q){
+   if(ch==='"'){if(txt[i+1]==='"'){f+='"';i++}else q=false}
+   else f+=ch;
+  }else if(ch==='"')q=true;
+  else if(ch===","){row.push(f);f=""}
+  else if(ch==="\n"||ch==="\r"){if(ch==="\r"&&txt[i+1]==="\n")i++;row.push(f);f="";if(row.some(v=>v.trim()))rows.push(row);row=[]}
+  else f+=ch;
+ }
+ row.push(f);if(row.some(v=>v.trim()))rows.push(row);
+ if(rows.length<2)return[];
+ const hdr=rows[0].map(h=>h.trim());
+ return rows.slice(1).map(vals=>{const o={};hdr.forEach((h,i)=>{o[h]=(vals[i]??"").trim()});return o});
+}
+function advUnwrap(p){
+ if(Array.isArray(p))return p;
+ for(const k of["data","generations","records","items"])if(Array.isArray(p[k]))return p[k];
+ if(p.data&&typeof p.data==="object")return[p.data];
+ return[p];
 }
 function advParse(txt){
  const s=txt.trim();if(!s)return[];
  if(s[0]==="["||s[0]==="{"){
-  try{const p=JSON.parse(s);if(Array.isArray(p))return p;for(const k of["data","generations","records"])if(Array.isArray(p[k]))return p[k];return[p];}catch(e){}
-  return s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>JSON.parse(l));
+  try{return advUnwrap(JSON.parse(s));}catch(e){}
+  return s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).flatMap(l=>advUnwrap(JSON.parse(l)));
  }
- const lines=s.split(/\r?\n/).filter(l=>l.trim());
- if(lines.length<2)return[];
- const hdr=lines[0].split(",").map(h=>h.trim().replace(/^"|"$/g,""));
- return lines.slice(1).map(ln=>{
-  const vals=ln.split(",").map(v=>v.trim().replace(/^"|"$/g,""));
-  const o={};hdr.forEach((h,i)=>{o[h]=vals[i]??"";});return o;
- });
+ return advCsv(s);
 }
-function advCallCarbon(mRow,pObj,tIn,tOut,tCac,reg="single_node",idleScale=1.0,gridOverride=null){
+function advTok(r,keys,usageKey){
+ // Distinguish a missing count (null) from a measured zero.
+ for(const k of keys){if(r[k]!==undefined&&r[k]!==null&&r[k]!=="")return Math.max(0,+r[k]||0)}
+ const u=r.usage&&typeof r.usage==="object"?r.usage:null;
+ if(u&&u[usageKey]!=null)return Math.max(0,+u[usageKey]||0);
+ return null;
+}
+// Same grid calculation as the calculator: median of blended zone intensities; PUE is the provider's.
+function advGrid(pObj){return med(pObj.zones.map(z=>blendZone(z,pObj.btm)[1]))}
+function advCallCarbon(mRow,pObj,tIn,tOut,tCac,{reg="single_node",idleScale=1.0,gInt=null,batch=null}={}){
  const unc=Math.max(0,tIn-tCac),gen=predDur(mRow[3],tOut,unc,tCac,mRow[4],mRow[6]);
- const it=estimateIT(mRow,pObj,tOut,unc,tCac,gen,"auto",reg);
- const pue=gridOverride?1.14:pObj.pue;
- const gInt=gridOverride??(pObj.zones.reduce((a,z)=>a+(ZI[z]??415),0)/Math.max(1,pObj.zones.length));
+ const it=estimateIT(mRow,pObj,tOut,unc,tCac,gen,"auto",reg,batch);
+ const pue=pObj.pueBand[1],gi=gInt??advGrid(pObj);
  const eWh=pue*it.itMid*idleScale;
- return{wh:eWh,g:eWh*gInt/1000,gInt,pue};
+ return{wh:eWh,g:eWh*gi/1000,gInt:gi,pue,bMid:it.bMid};
 }
 function advDemoText(){
  const rows=[];let pr=4000;
@@ -1611,21 +1658,26 @@ function advDemoText(){
 function runAdvisor(){
  const minQ=+$("advQual").value||0.70,rCap=Math.max(500,+$("advReas").value||4000),cCap=Math.max(2000,+$("advCtx").value||16000);
  let raw=[];
- try{raw=advParse($("advInput").value);}catch(err){$("advList").innerHTML=`<p class="small" style="color:var(--claret)">Could not parse logs: ${esc(err.message)}</p>`;return;}
- const calls=[],closed=new Map();
+ try{raw=advParse($("advInput").value);}catch(err){$("advKpis").innerHTML="";$("advList").innerHTML=`<p class="small" style="color:var(--claret)">Could not parse logs: ${esc(err.message)}</p>`;return;}
+ const calls=[],closed=new Map();let missing=0;
  raw.forEach((r,idx)=>{
   const id=advNormSlug(r.model||r.model_permaslug||r.model_id||"");
   const mRow=ADV_MODEL_MAP[id];
   if(!mRow){const k=String(r.model||r.model_permaslug||"unknown");closed.set(k,(closed.get(k)||0)+1);return;}
   const pName=String(r.provider_name||r.provider||"").trim();
   const pObj=advFindProv(pName);
-  const tIn=Math.max(0,+(r.native_tokens_prompt??r.tokens_prompt??r.prompt_tokens??0)||0);
-  const tOut=Math.max(0,+(r.native_tokens_completion??r.tokens_completion??r.output_tokens??0)||0);
-  const tCac=Math.min(tIn,Math.max(0,+(r.native_tokens_cached??r.tokens_cached??r.cached_tokens??0)||0));
-  const tReas=Math.min(tOut,Math.max(0,+(r.native_tokens_reasoning??r.tokens_reasoning??r.reasoning_tokens??0)||0));
+  const u=r.usage&&typeof r.usage==="object"?r.usage:{},pd=u.prompt_tokens_details||{},cd=u.completion_tokens_details||{};
+  const tInR=advTok(r,["native_tokens_prompt","tokens_prompt","prompt_tokens","input_tokens"],"prompt_tokens");
+  const tOutR=advTok(r,["native_tokens_completion","tokens_completion","completion_tokens","output_tokens"],"completion_tokens");
+  if(tInR===null&&tOutR===null){missing++;return;}
+  const tIn=tInR??0,tOut=tOutR??0;
+  const tCac=Math.min(tIn,Math.max(0,+(r.native_tokens_cached??r.tokens_cached??r.cached_tokens??pd.cached_tokens??0)||0));
+  const tReas=Math.min(tOut,Math.max(0,+(r.native_tokens_reasoning??r.tokens_reasoning??r.reasoning_tokens??cd.reasoning_tokens??0)||0));
   const batchElig=r.batch_eligible===true||String(r.batch_eligible).toLowerCase()==="true";
   const base=advCallCarbon(mRow,pObj,tIn,tOut,tCac);
-  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:String(r.session_id||"default"),tIn,tOut,tCac,tReas,batchElig,base});
+  // Only an explicit session id groups calls; untagged calls are independent.
+  const sid=r.session_id??r.conversation_id??r.trace_id??r.thread_id;
+  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:sid?String(sid):`call-${idx}`,tIn,tOut,tCac,tReas,batchElig,base});
  });
  if(!calls.length){
   $("advKpis").innerHTML="";
@@ -1640,7 +1692,7 @@ function runAdvisor(){
   // 1. Model right-sizing
   let bestId=c.id,bestScore=c.base.g/Math.max(ADV_QUALITY[c.id]||0.5,0.05),bestG=c.base.g;
   for(const[cid,q]of qualCands){
-   const alt=advCallCarbon(ADV_MODEL_MAP[cid],c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1.0,c.base.gInt);
+   const alt=advCallCarbon(ADV_MODEL_MAP[cid],c.pObj,c.tIn,c.tOut,c.tCac);
    if(alt.g/q<bestScore){bestScore=alt.g/q;bestId=cid;bestG=alt.g;}
   }
   if(bestId!==c.id&&bestG<c.base.g*0.92){rsG+=c.base.g-bestG;rsN++;bestMap.set(c.idx,bestId);}
@@ -1658,15 +1710,16 @@ function runAdvisor(){
   }
   // 4. Async batch tier
   if(c.batchElig){
-   const alt=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1/1.11);
-   const estBat=alt.g*0.72;
-   if(estBat<c.base.g){batG+=c.base.g-estBat;batN++;}
+   // Recompute at a batch-API concurrency (Python advisor: max(256, 2B)) with no idle headroom.
+   const alt=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,{idleScale:1/1.11,batch:Math.max(256,2*c.base.bMid)});
+   if(alt.g<c.base.g){batG+=c.base.g-alt.g;batN++;}
   }
   // 5. Attributional grid shift (FI 57.5 g/kWh reference)
-  const clean=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1.0,ZI.FI||57.5);
+  const clean=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,{gInt:ZI.FI||57.5});
   if(clean.g<c.base.g)attrG+=c.base.g-clean.g;
  });
  // 2b & 3. Session cache misses and long agent tails
+ const dropped=new Set();
  const byS=new Map();calls.forEach(c=>{if(!byS.has(c.sess))byS.set(c.sess,[]);byS.get(c.sess).push(c);});
  for(const grp of byS.values()){
   for(let i=1;i<grp.length;i++){
@@ -1678,17 +1731,17 @@ function runAdvisor(){
   }
   if(grp.length>10&&grp[grp.length-1].tIn>=grp[0].tIn*1.5){
    const trim=Math.max(1,Math.round(0.25*grp.length));
-   for(const cu of grp.slice(-trim)){agG+=cu.base.g;agN++;}
+   for(const cu of grp.slice(-trim)){agG+=cu.base.g;agN++;dropped.add(cu.idx);}
   }
  }
  // Stacking-safe combined physical waterfall
  let combAfter=0;
  calls.forEach(c=>{
+  if(dropped.has(c.idx))return;   // trimmed tail turn: removed entirely in the combined scenario
   const mRow=ADV_MODEL_MAP[bestMap.get(c.idx)||c.id],nIn=tInMap.get(c.idx)??c.tIn,nOut=tOutMap.get(c.idx)??c.tOut;
   let nCac=tCacMap.get(c.idx)??c.tCac;
   if(nIn<c.tIn&&c.tIn>0)nCac=Math.min(nIn,Math.round(nIn*(Math.max(c.tCac,nCac)/c.tIn)));
-  let alt=advCallCarbon(mRow,c.pObj,nIn,nOut,Math.min(nIn,nCac),"single_node",c.batchElig?(1/1.11):1.0).g;
-  if(c.batchElig)alt*=0.72;
+  const alt=advCallCarbon(mRow,c.pObj,nIn,nOut,Math.min(nIn,nCac),c.batchElig?{idleScale:1/1.11,batch:Math.max(256,2*c.base.bMid)}:{}).g;
   combAfter+=Math.min(c.base.g,alt);
  });
  const combSaved=Math.max(0,totG-combAfter),combPct=totG>0?combSaved/totG*100:0;
@@ -1708,7 +1761,8 @@ function runAdvisor(){
   +`<div class="adv-kpi hi"><div class="k">Physical reduction</div><div class="v">-${combPct.toFixed(1)}%</div><div class="s">-${combSaved.toFixed(2)} g stacking-safe</div></div>`
   +`<div class="adv-kpi"><div class="k">Top physical lever</div><div class="v">${topPhys?"-"+(topPhys.g/totG*100).toFixed(0)+"%":"None"}</div><div class="s">${topPhys?esc(topPhys.t.split("(")[0].trim()):"Already lean"}</div></div>`
   +`<div class="adv-kpi attr"><div class="k">Grid shift (Scope 2)</div><div class="v">-${attrPct.toFixed(0)}%</div><div class="s">-${attrG.toFixed(2)} g · attributional only</div></div>`;
- const exNote=closed.size?`<p class="small mute" style="margin:10px 0 0">Excluded ${[...closed.values()].reduce((a,b)=>a+b,0)} closed/unlisted call(s) (sizes undisclosed).</p>`:"";
+ const exNote=(closed.size?`<p class="small mute" style="margin:10px 0 0">Excluded ${[...closed.values()].reduce((a,b)=>a+b,0)} call(s) on models outside the browser catalog (sizes undisclosed or not modelled here).</p>`:"")
+  +(missing?`<p class="small mute" style="margin:4px 0 0">Skipped ${missing} record(s) with no token counts.</p>`:"");
  $("advList").innerHTML=(levers.length?levers.map((l,i)=>{
   const pct=totG>0?l.g/totG*100:0;
   return`<div class="adv-item"><div class="adv-item-hd"><div><span class="adv-kind ${l.kind}">${l.kind==="phys"?"Physical":"Attributional"}</span><b>${i+1}. ${esc(l.t)}</b></div><div class="val"><b>-${l.g.toFixed(2)} g</b> <span class="mute">(-${pct.toFixed(1)}% · ${l.n} calls)</span></div></div><div class="adv-bar"><i class="${l.kind==="attr"?"attr":""}" style="width:${Math.min(100,pct).toFixed(1)}%"></i></div><div class="small mute">${esc(l.d)}</div></div>`;

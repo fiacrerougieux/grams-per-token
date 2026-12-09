@@ -238,8 +238,9 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertEqual(fp_t1.provenance["hardware_source"], "provider_default")
         self.assertIsNotNone(fp_t1.provenance["inferencex_run_id"])
         self.assertEqual(fp_t1.provenance["inferencex_scenario"], "8k/1k")
-        # Measured Tier-1 band should stay centered and tight (not a 16x bottom-heavy sweep)
-        self.assertLess(fp_t1.energy_wh_high / fp_t1.energy_wh_low, 5.0)
+        # Measured Tier-1 band: the sweep IQR widened to a 5-95% interval (audit 14); it must stay
+        # centred on the measured median and well short of a 16x bottom-heavy sweep.
+        self.assertLess(fp_t1.energy_wh_high / fp_t1.energy_wh_low, 12.0)
 
         # Tier 2: Together GB200 (scaled from B200) must never score worse than DeepInfra B200/H200
         fp_gb = tc.footprint({
@@ -702,14 +703,18 @@ class StandardsReportingTests(unittest.TestCase):
         self.assertEqual(fp.grid_factor["td_losses"], "excluded")
         self.assertTrue(all("annual" in x for x in fp.grid_factor["sources"]))
         dq = fp.data_quality
-        self.assertEqual(set(dq), {"energy", "grid", "PUE", "hardware", "model_size", "embodied"})
+        self.assertEqual(set(dq), {"energy", "grid", "location", "PUE", "hardware", "model_size", "embodied"})
         self.assertTrue(all(1 <= v <= 5 for v in dq.values()))
         self.assertEqual(dq["energy"], 2)       # Tier 1 empirical row
         self.assertEqual(dq["grid"], 3)         # all annual fallback
         self.assertEqual(dq["model_size"], 1)   # published parameters
         self.assertIn("78–93%", fp.summary())
         unknown = tc.data_quality({"grid_live_share": 0.0}, "unknown – range over default candidates")
-        self.assertEqual(unknown["grid"], 4)
+        self.assertEqual(unknown["grid"], 5)
+        # Audit 61: live data for every possible zone of an unlocated provider is not a measurement.
+        live_unloc = tc.data_quality({"grid_live_share": 1.0}, "provider table: unknown")
+        self.assertEqual(live_unloc["location"], 5)
+        self.assertEqual(live_unloc["grid"], 5)
 
     def test_infrastructure_uplift_skips_all_in_lca(self):
         h100 = tc._embodied_profile_detailed(70, 16, {"h100": 1.0})

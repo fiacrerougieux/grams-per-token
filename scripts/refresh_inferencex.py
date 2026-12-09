@@ -114,9 +114,12 @@ def _fetch(ix_model: str, scenario_param: str, precision: str) -> tuple[str, dic
             return url, json.loads(r.read())
     except urllib.error.HTTPError as e:
         print(f"  [skip] {ix_model} {scenario_param} {precision}: HTTP {e.code}", file=sys.stderr)
+        if e.code != 404:
+            FAILED.append(url)
         return url, None
     except Exception as e:
         print(f"  [warn] {ix_model} {scenario_param} {precision}: {e}", file=sys.stderr)
+        FAILED.append(url)
         return url, None
 
 
@@ -136,10 +139,18 @@ def _fetch_tdp(ix_model: str, scenario_param: str) -> tuple[str, dict | None]:
             return url, json.loads(r.read())
     except urllib.error.HTTPError as e:
         print(f"  [skip] {ix_model} {scenario_param} tdp: HTTP {e.code}", file=sys.stderr)
+        if e.code != 404:
+            FAILED.append(url)
         return url, None
     except Exception as e:
         print(f"  [warn] {ix_model} {scenario_param} tdp: {e}", file=sys.stderr)
+        FAILED.append(url)
         return url, None
+
+
+# Requests that failed (network error or non-404 HTTP status). A 404 is an authoritative "no data";
+# anything else means the snapshot would be incomplete, so main() refuses to overwrite (audit 58).
+FAILED: list[str] = []
 
 
 def collect() -> dict:
@@ -331,6 +342,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Refresh data/inferencex_power.json from InferenceX API")
     p.add_argument("--out", type=Path, default=OUT_PATH)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--allow-partial", action="store_true",
+                   help="Write even if some requests failed, keeping the previous entries for models that came back empty")
     args = p.parse_args()
     data = collect()
     if args.dry_run:
@@ -338,6 +351,17 @@ def main() -> None:
         return
     if not data["models"]:
         sys.exit("Refusing to overwrite output: 0 models fetched (check network access).")
+    if FAILED:
+        if not args.allow_partial:
+            sys.exit(f"Refusing to overwrite output: {len(FAILED)} request(s) failed, so the snapshot would be "
+                     "incomplete. Retry, or pass --allow-partial to keep previous entries for the gaps.")
+        if args.out.exists():
+            prev = json.loads(args.out.read_text())
+            for k, v in (prev.get("models") or {}).items():
+                data["models"].setdefault(k, v)
+            for k, v in (prev.get("aliases") or {}).items():
+                data["aliases"].setdefault(k, v)
+        data["_meta"]["partial_refresh_failed_requests"] = len(FAILED)
     args.out.write_text(json.dumps(data, indent=2) + "\n")
     print(f"Wrote {args.out} ({len(data['models'])} canonical models, {len(data['aliases'])} aliases)", file=sys.stderr)
 

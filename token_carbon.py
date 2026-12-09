@@ -558,17 +558,30 @@ def _combine_log_rss(mid: float, factors: list[tuple[float, float, float]]) -> t
 
     Reduces to the exact bound when only one factor has spread; prevents multiplying
     every worst-case corner simultaneously into unrealistically wide bands.
+
+    Zero endpoints are kept: a factor whose low is 0 (e.g. a carbon-free candidate) makes the
+    combined low 0, and a factor whose mid is 0 but high is positive keeps a positive high
+    (that factor's high, times the other factors' upward spread).
     """
-    if mid <= 0:
-        return (0.0, 0.0)
     s_lo = 0.0
     s_hi = 0.0
+    zero_low = False
+    abs_hi = 1.0
+    has_zero_mid = False
     for lo, m, hi in factors:
-        if m > 0 and lo > 0 and lo < m:
-            s_lo += math.log(m / lo) ** 2
-        if m > 0 and hi > m:
-            s_hi += math.log(hi / m) ** 2
-    return (mid * math.exp(-math.sqrt(s_lo)), mid * math.exp(math.sqrt(s_hi)))
+        if m > 0:
+            if lo <= 0:
+                zero_low = True
+            elif lo < m:
+                s_lo += math.log(m / lo) ** 2
+            if hi > m:
+                s_hi += math.log(hi / m) ** 2
+        else:
+            has_zero_mid = True
+            abs_hi *= max(hi, 0.0)
+    if mid <= 0:
+        return (0.0, abs_hi * math.exp(math.sqrt(s_hi)) if has_zero_mid else 0.0)
+    return (0.0 if zero_low else mid * math.exp(-math.sqrt(s_lo)), mid * math.exp(math.sqrt(s_hi)))
 
 
 def _interp_curve(curve: list[list[float]], target_tps: float) -> float:
@@ -686,10 +699,10 @@ def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None,
     ef_lo, ef_mid, ef_hi = btm_spec["ef_direct"] if is_direct else btm_spec["ef_lifecycle"]
     f_lo, f_hi = _dated_btm_f_range(btm_spec, zone, at_iso or grid_entry.get("datetime"))
     f_mid = 0.5 * (f_lo + f_hi)
-    c_lo = f_lo * ef_lo + (1.0 - f_lo) * i_grid
     c_mid = f_mid * ef_mid + (1.0 - f_mid) * i_grid
-    c_hi = f_hi * ef_hi + (1.0 - f_hi) * i_grid
-    return (min(c_lo, c_mid, c_hi), c_mid, max(c_lo, c_mid, c_hi))
+    # Bilinear in (share, factor): the extremes lie on the four corners, not only the two diagonals.
+    corners = [f * ef + (1.0 - f) * i_grid for f in (f_lo, f_hi) for ef in (ef_lo, ef_hi)]
+    return (min(*corners, c_mid), c_mid, max(*corners, c_mid))
 
 
 # --- Provider renewable contracts (accounting overlay; never the headline) ---
@@ -728,8 +741,10 @@ def contract_views(provider: str | None, zone_grid: list[tuple[str, dict]],
            "via_host": proc.get("via_host"), "hourly_cfe": None}
     valid = [(z, g) for z, g in zone_grid if g.get("carbonIntensity") is not None]
     regions = [z.split(":", 1)[1] if ":" in z else None for z, _ in valid]
-    if (proc.get("hourly_cfe") == "google" and valid
-            and all(z.startswith("gcp:") for z, _ in valid) and all(r in GOOGLE_CFE for r in regions)):
+    # Every original candidate must be a disclosed Google region with intensity data; a band over the
+    # survivors alone would drop the unresolved candidates silently.
+    all_ok = len(valid) == len(zone_grid) and all(z.startswith("gcp:") for z, _ in zone_grid)
+    if (proc.get("hourly_cfe") == "google" and valid and all_ok and all(r in GOOGLE_CFE for r in regions)):
         los, mids = [], []
         for (z, g), r in zip(valid, regions):
             lo, mid = cfe_intensity(float(g["carbonIntensity"]), GOOGLE_CFE[r])
@@ -943,11 +958,14 @@ def hw_it_to_gpu_ratio(gpu_family: str | None) -> float:
     return IT_TO_GPU_RATIO
 
 
+Z90 = 1.645  # standard-normal quantile of a 5-95% interval
+
+
 def _row_it_j(row: dict) -> tuple[float, float, float, str, float | None]:
     """Return (lo, mid, hi, basis_label, median_tps) in IT J/out-tok (no PUE, no idle).
 
-    Reads every measured row consistently at p50 with p25-p75 interquartile spread
-    (falling back to p10/p90 only if p25/p75 are absent). Where a row is GPU-only,
+    Reads every measured row at p50. The p25-p75 spread (p10/p90 if absent) is widened to a
+    5-95% interval so it combines with the other bands on the same quantile basis. Where a row is GPU-only,
     applies the per-system it_to_gpu_ratio from data/provider_hardware.json.
     """
     basis = row["basis"]
@@ -955,11 +973,18 @@ def _row_it_j(row: dict) -> tuple[float, float, float, str, float | None]:
     mult_mid = 1.0 if use_it else hw_it_to_gpu_ratio(row.get("gpu_family"))
     pref = "it_j_" if use_it else "gpu_j_"
     p50 = float(row[f"{pref}p50"]) * mult_mid
-    p25 = float(row.get(f"{pref}p25", row[f"{pref}p10"])) * mult_mid
-    p75 = float(row.get(f"{pref}p75", row[f"{pref}p90"])) * mult_mid
+    has_iqr = row.get(f"{pref}p25") is not None and row.get(f"{pref}p75") is not None
+    p_lo = float(row[f"{pref}p25"] if has_iqr else row[f"{pref}p10"]) * mult_mid
+    p_hi = float(row[f"{pref}p75"] if has_iqr else row[f"{pref}p90"]) * mult_mid
+    # Every band combined by _combine_log_rss and compared by the router is a 5-95% interval.
+    # Widen the measured quantiles to that coverage in log space (lognormal assumption):
+    # p25/p75 sit 0.6745 sigma from the median, p10/p90 sit 1.2816 sigma.
+    k = Z90 / (0.6745 if has_iqr else 1.2816)
+    lo = p50 * (min(p_lo, p50) / p50) ** k if p50 > 0 and p_lo > 0 else min(p_lo, p50)
+    hi = p50 * (max(p_hi, p50) / p50) ** k if p50 > 0 else max(p_hi, p50)
     basis_label = basis if use_it else f"gpu_measured_x{mult_mid:.2f}"
     med_tps = row.get("interactivity_tok_s_p50")
-    return (min(p25, p50), p50, max(p75, p50), basis_label, round(float(med_tps), 1) if med_tps else None)
+    return (lo, p50, hi, basis_label, round(float(med_tps), 1) if med_tps else None)
 
 
 def _streamed_speed_sensitivity_j(row: dict, streamed_tps: float | None) -> float | None:
@@ -1424,7 +1449,6 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     emb_hi_16 = ((gen_s / (b_mid * LIFETIME_S_HIGH)) * emb_prof_16["emb_kg_high"] * 1000.0 * idle_mid_f) if widen_quant else 0.0
     emb_hi = max(emb_hi_batch, emb_hi_idle, emb_hi_16)
 
-    target_scenario = "1k/1k" if (t_in_uncached + t_cached) < 4000 else "8k/1k"
     strict_prec = quant_source in {"user", "openrouter", "endpoint_tag"}
 
     tier = 5 if (hw["is_non_gpu"] or ((not is_moe) and total_b < DENSE_MIN_PARAMS_B)) else 4
@@ -1436,123 +1460,161 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     act_lo = act_mid = act_hi = prefill_act_mid = 0.0
     rss_factors: list[tuple[float, float, float]] = []
 
-    # --- Tier 1 & Tier 2: same-model empirical InferenceX lookup (single-node sweeps) ---
     canon = _canonical_ix_model(model)
     hw_table = PROVIDER_HARDWARE.get("hardware", {})
     target_fp4 = all(bool((hw_table.get(g) or {}).get("fp4_native")) for g in weights) if weights else None
-    if canon and not hw["is_non_gpu"] and serving_regime != "large_ep":
-        ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
-        ix_entry = INFERENCEX_POWER[canon]
-        rows = ix_entry.get("rows", [])
-        exact_hits: dict[str, dict] = {}
-        for g in weights:
-            hit = _pick_ix_row(rows, g, target_scenario, q_bits, strict_prec, is_moe=is_moe)
-            if hit:
-                exact_hits[g] = hit
 
-        if len(exact_hits) == len(weights):
-            tier = 1
-            energy_source = "tier1_empirical_exact"
-            bases = set()
-            for g, w in weights.items():
-                r = exact_hits[g]
-                lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
-                    r, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
-                )
-                act_lo += w * lo_g
-                act_mid += w * mid_g
-                act_hi += w * hi_g
-                prefill_act_mid += w * pre_g
-                bases.add(b_g)
-                if operating_tps is None and op_tps is not None:
-                    operating_tps = op_tps
-            energy_basis = next(iter(bases)) if len(bases) == 1 else "mixed_it_and_gpu_x1.40"
-            top_g = max(weights, key=lambda k: weights[k])
-            matched_row = {**exact_hits[top_g], "ix_model": ix_entry["ix_model"]}
-            if len(weights) == 1 and streamed_tps:
-                streamed_sens_j = _streamed_speed_sensitivity_j(exact_hits[top_g], streamed_tps)
-            rss_factors.append((act_lo, act_mid, act_hi))
-            if any("gpu_measured" in b for b in bases):
-                rss_factors.append(IT_TO_GPU_RATIO_BAND)
-        else:
+    def _empirical(scenario: str) -> dict | None:
+        """Tier 1, Tier 2 or arch-interpolated Tier 3 from InferenceX rows for one scenario."""
+        if canon and not hw["is_non_gpu"] and serving_regime != "large_ep":
+            ref_tot_b, ref_act_b = MODELS.get(canon, (total_b, active_b))
+            ix_entry = INFERENCEX_POWER[canon]
+            rows = ix_entry.get("rows", [])
+            exact_hits: dict[str, dict] = {}
+            for g in weights:
+                hit = _pick_ix_row(rows, g, scenario, q_bits, strict_prec, is_moe=is_moe)
+                if hit:
+                    exact_hits[g] = hit
+            if len(exact_hits) == len(weights):
+                lo = mid = hi = pre = 0.0
+                bases = set()
+                op = None
+                for g, w in weights.items():
+                    lo_g, mid_g, hi_g, pre_g, b_g, op_tps = _transfer_empirical_row(
+                        exact_hits[g], ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
+                        t_out, t_in_uncached, t_cached, gen_s, 1.0, routing=routing, batch=b_mid,
+                        kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
+                    )
+                    lo += w * lo_g
+                    mid += w * mid_g
+                    hi += w * hi_g
+                    pre += w * pre_g
+                    bases.add(b_g)
+                    if op is None and op_tps is not None:
+                        op = op_tps
+                top_g = max(weights, key=lambda k: weights[k])
+                extra = [IT_TO_GPU_RATIO_BAND] if any("gpu_measured" in b for b in bases) else []
+                return {
+                    "tier": 1, "source": "tier1_empirical_exact",
+                    "basis": next(iter(bases)) if len(bases) == 1 else "mixed_it_and_gpu_x1.40",
+                    "row": {**exact_hits[top_g], "ix_model": ix_entry["ix_model"]},
+                    "streamed": (_streamed_speed_sensitivity_j(exact_hits[top_g], streamed_tps)
+                                 if len(weights) == 1 and streamed_tps else None),
+                    "band": (lo, mid, hi), "pre": pre, "op": op, "extra": extra,
+                }
             src_row = _pick_ix_row(
-                rows, None, target_scenario, q_bits, strict_prec,
+                rows, None, scenario, q_bits, strict_prec,
                 target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=is_moe,
             )
             if not src_row and strict_prec:
                 src_row = _pick_ix_row(
-                    rows, None, target_scenario, q_bits, False,
+                    rows, None, scenario, q_bits, False,
                     target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=is_moe,
                 )
             if src_row and src_row["gpu_family"] in hw_table:
-                tier = 2
-                energy_source = "tier2_empirical_scaled"
                 src_q = QUANT_TO_BITS.get(src_row["precision"], q_bits)
-                src_m_lo, src_m_mid, src_m_hi = _hw_mult(src_row["gpu_family"], is_moe, quant_bits=src_q)
-                r_mid = hw_mid / src_m_mid
-                act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
+                src_m = _hw_mult(src_row["gpu_family"], is_moe, quant_bits=src_q)
+                lo, mid, hi, pre, basis, op = _transfer_empirical_row(
                     src_row, ref_tot_b, ref_act_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, r_mid, routing=routing, batch=b_mid,
+                    t_out, t_in_uncached, t_cached, gen_s, hw_mid / src_m[1], routing=routing, batch=b_mid,
                     kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
                 )
-                matched_row = {**src_row, "ix_model": ix_entry["ix_model"]}
-                rss_factors.append((act_lo, act_mid, act_hi))
-                rss_factors.append((hw_lo, hw_mid, hw_hi))
-                rss_factors.append((src_m_lo, src_m_mid, src_m_hi))
-                if "gpu_measured" in energy_basis:
-                    rss_factors.append(IT_TO_GPU_RATIO_BAND)
+                extra = [(hw_lo, hw_mid, hw_hi), src_m]
+                if "gpu_measured" in basis:
+                    extra.append(IT_TO_GPU_RATIO_BAND)
+                return {
+                    "tier": 2, "source": "tier2_empirical_scaled", "basis": basis,
+                    "row": {**src_row, "ix_model": ix_entry["ix_model"]}, "streamed": None,
+                    "band": (lo, mid, hi), "pre": pre, "op": op, "extra": extra,
+                }
+        # Unmeasured MoE without verified routing config: interpolate from the nearest same-arch anchor.
+        if (user_sized or hw["is_non_gpu"] or not is_moe or use_routing_moe
+                or serving_regime == "large_ep"):
+            return None
+        arch = model_arch(model, total_b, active_b)
+        arch_anchors = []
+        for anc_m, anc_entry in INFERENCEX_POWER.items():
+            if anc_m not in MODELS:
+                continue
+            a_tot, a_act = MODELS[anc_m]
+            if model_arch(anc_m, a_tot, a_act) != arch:
+                continue
+            anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), scenario, q_bits, False, is_moe=True)
+            if not anc_row:
+                anc_row = _pick_ix_row(
+                    anc_entry.get("rows", []), None, scenario, q_bits, False,
+                    target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
+                )
+            if anc_row and anc_row["gpu_family"] in hw_table:
+                dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
+                arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
+        if not arch_anchors:
+            return None
+        arch_anchors.sort(key=lambda x: x[0])
+        _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
+        param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
+        anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
+        src_m = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
+        lo, mid, hi, pre, basis, op = _transfer_empirical_row(
+            anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
+            t_out, t_in_uncached, t_cached, gen_s, param_scale * (hw_mid / src_m[1]), routing=routing, batch=b_mid,
+            kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
+        )
+        extra = [(0.75, 1.00, 1.35), (hw_lo, hw_mid, hw_hi)]  # cross-model interpolation uncertainty
+        if "gpu_measured" in basis:
+            extra.append(IT_TO_GPU_RATIO_BAND)
+        return {
+            "tier": 3, "source": "tier3_arch_interpolated", "basis": basis,
+            "row": {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}, "streamed": None,
+            "band": (lo, mid, hi), "pre": pre, "op": op, "extra": extra,
+        }
 
-    # --- Tier 3: unmeasured MoE routing-aware physics (or arch interpolation fallback) ---
-    if tier >= 4 and not user_sized and not hw["is_non_gpu"] and is_moe:
-        if use_routing_moe:
-            # Verified HF config.json MoE routing architecture: evaluate directly with the
-            # jointly calibrated routing-aware physics (avoids inheriting mismatched-interactivity
-            # sweep bias from a different InferenceX model; halves unseen ML.ENERGY MoE error).
-            tier = 3
-            energy_source = (
-                "tier3_moe_routing_large_ep" if serving_regime == "large_ep" else "tier3_moe_routing_physics"
-            )
-            energy_basis = "parametric_it"
-        elif serving_regime != "large_ep":
-            arch = model_arch(model, total_b, active_b)
-            arch_anchors = []
-            for anc_m, anc_entry in INFERENCEX_POWER.items():
-                if anc_m not in MODELS:
-                    continue
-                a_tot, a_act = MODELS[anc_m]
-                if model_arch(anc_m, a_tot, a_act) != arch:
-                    continue
-                anc_row = _pick_ix_row(anc_entry.get("rows", []), next(iter(weights)), target_scenario, q_bits, False, is_moe=True)
-                if not anc_row:
-                    anc_row = _pick_ix_row(
-                        anc_entry.get("rows", []), None, target_scenario, q_bits, False,
-                        target_hw_mid=hw_mid, target_fp4=target_fp4, is_moe=True,
-                    )
-                if anc_row and anc_row["gpu_family"] in hw_table:
-                    dist = abs(math.log(max(active_b, 0.5) / max(a_act, 0.5))) + 0.5 * abs(math.log(total_b / a_tot))
-                    arch_anchors.append((dist, anc_m, anc_entry["ix_model"], a_tot, a_act, anc_row))
-            if arch_anchors:
-                arch_anchors.sort(key=lambda x: x[0])
-                _, anc_m, anc_ix, a_tot, a_act, anc_row = arch_anchors[0]
-                tier = 3
-                energy_source = "tier3_arch_interpolated"
-                param_scale = 0.7 * (active_b / a_act) + 0.3 * (total_b / a_tot)
-                anc_q = QUANT_TO_BITS.get(anc_row["precision"], q_bits)
-                src_m_lo, src_m_mid, src_m_hi = _hw_mult(anc_row["gpu_family"], True, quant_bits=anc_q)
-                scale_mid = param_scale * (hw_mid / src_m_mid)
-                act_lo, act_mid, act_hi, prefill_act_mid, energy_basis, operating_tps = _transfer_empirical_row(
-                    anc_row, total_b, active_b, total_b, active_b, l_star, l_kv,
-                    t_out, t_in_uncached, t_cached, gen_s, scale_mid, routing=routing, batch=b_mid,
-                    kv_bytes_per_tok=kv_bytes, kv_local=kv_local,
-                )
-                matched_row = {**anc_row, "ix_model": f"{anc_ix} (arch proxy)"}
-                rss_factors.append((act_lo, act_mid, act_hi))
-                rss_factors.append((0.75, 1.00, 1.35))  # cross-model interpolation uncertainty
-                rss_factors.append((hw_lo, hw_mid, hw_hi))
-                if "gpu_measured" in energy_basis:
-                    rss_factors.append(IT_TO_GPU_RATIO_BAND)
+    # InferenceX measures two input lengths (1k and 8k). Blend the two transfers log-linearly in
+    # input length between them, so the estimate is continuous in prompt length (no curve switch).
+    n_in = t_in_uncached + t_cached
+    w8 = min(1.0, max(0.0, math.log(max(n_in, 1) / 1000.0) / math.log(8.0)))
+    emp_1k = _empirical("1k/1k")
+    emp_8k = _empirical("8k/1k")
+    if emp_1k and emp_8k and emp_1k["tier"] == emp_8k["tier"]:
+        emp = emp_8k if w8 >= 0.5 else emp_1k
+        # Both transfers share the same physics shape in input length, so their ratio is a level
+        # difference between the two measurements. If the 8k sweep sits below the 1k sweep, a blend
+        # would make extra input look like it saves energy: use one level (their mean) for both.
+        wb = w8 if emp_8k["band"][1] >= emp_1k["band"][1] else 0.5
+
+        def _blend(a: float, b: float) -> float:
+            return (1.0 - wb) * a + wb * b
+
+        band = tuple(_blend(a, b) for a, b in zip(emp_1k["band"], emp_8k["band"]))
+        pre_b = _blend(emp_1k["pre"], emp_8k["pre"])
+        emp = {**emp, "band": band, "pre": pre_b, "scenario_weight_8k": round(wb, 4)}
+    else:
+        candidates = [e for e in (emp_1k, emp_8k) if e]
+        emp = min(candidates, key=lambda e: e["tier"]) if candidates else None
+    if emp:
+        tier = emp["tier"]
+        energy_source = emp["source"]
+        energy_basis = emp["basis"]
+        matched_row = emp["row"]
+        if "scenario_weight_8k" in emp:
+            matched_row = {**matched_row, "scenario_weight_8k": emp["scenario_weight_8k"]}
+        operating_tps = emp["op"]
+        streamed_sens_j = emp["streamed"]
+        act_lo, act_mid, act_hi = emp["band"]
+        prefill_act_mid = emp["pre"]
+        rss_factors.append((act_lo, act_mid, act_hi))
+        rss_factors.extend(emp["extra"])
+
+    # --- Tier 3: unmeasured MoE with verified routing config -> routing-aware physics ---
+    if tier >= 4 and not user_sized and not hw["is_non_gpu"] and is_moe and use_routing_moe:
+        # Verified HF config.json MoE routing architecture: evaluate directly with the
+        # jointly calibrated routing-aware physics (avoids inheriting mismatched-interactivity
+        # sweep bias from a different InferenceX model; halves unseen ML.ENERGY MoE error).
+        tier = 3
+        energy_source = (
+            "tier3_moe_routing_large_ep" if serving_regime == "large_ep" else "tier3_moe_routing_physics"
+        )
+        energy_basis = "parametric_it"
 
     # --- Tier 3 (routing physics) / Tier 4 / Tier 5 parametric evaluation ---
     idle_mid = IDLE_OVERHEAD_MID if apply_idle else 1.0
@@ -1671,8 +1733,9 @@ class Footprint:
     usage_g_high: float = 0.0             # dirtiest zone, high energy band
     usage_g_mid: float = 0.0
     embodied_g: float = 0.0
-    g_per_out_token_mid: float = 0.0
-    g_per_out_token_low: float = 0.0
+    # None when the call produced no output tokens (prefill-only or cancelled): no per-output metric.
+    g_per_out_token_mid: float | None = 0.0
+    g_per_out_token_low: float | None = 0.0
     g_per_out_token_high: float = 0.0
     location_confidence: str = "unknown"
     notes: list[str] = field(default_factory=list)
@@ -1748,8 +1811,10 @@ class Footprint:
                 f"  energy {self.energy_wh*1000:.2f} mWh{e_rng}  |  grid gCO2e/kWh: {z}\n"
                 f"  usage, location-based {self.usage_g_low*1000:.3f}–{self.usage_g_high*1000:.3f} mg (mid {self.usage_g_mid*1000:.3f})"
                 f"  + embodied {self.embodied_g*1000:.3f} mg\n"
-                f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
-                f" (mid {self.g_per_out_token_mid*1e6:.2f})  [location: {self.location_confidence}]\n"
+                + (f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
+                   f" (mid {self.g_per_out_token_mid*1e6:.2f})"
+                   if self.g_per_out_token_mid is not None else "  no output tokens: per-output-token figure not defined")
+                + f"  [location: {self.location_confidence}]\n"
                 f"{cov}{split_line}{gf_line}{dq_line}{prov_line}{ix_line}"
                 + "".join(f"\n  note: {n}" for n in self.notes))
 
@@ -1766,9 +1831,19 @@ def data_quality(provenance: dict, location_confidence: str) -> dict[str, int]:
     report; they describe the inputs, they do not change the range.
     """
     live = provenance.get("grid_live_share", 0.0)
-    grid_q = 1 if live >= 1.0 else (2 if live >= 0.5 else 3)
-    if location_confidence.startswith("unknown"):
-        grid_q += 1
+    freshness_q = 1 if live >= 1.0 else (2 if live >= 0.5 else 3)
+    lc = location_confidence.lower()
+    if lc == "user-specified" or "pinned" in lc:
+        loc_q = 1
+    elif "unknown" in lc:
+        loc_q = 5
+    elif "region" in lc:
+        loc_q = 2
+    else:
+        loc_q = 3
+    # A live reading for a zone the request may not have used is not a measurement of this case:
+    # the grid score is the worse of data freshness and location certainty.
+    grid_q = max(freshness_q, loc_q)
     pue_src = str(provenance.get("pue_source", "default_band"))
     hw_src = str(provenance.get("hardware_source", ""))
     if hw_src in {"user", "provider_model_override"}:
@@ -1783,6 +1858,7 @@ def data_quality(provenance: dict, location_confidence: str) -> dict[str, int]:
     return {
         "energy": _DQ_TIER.get(provenance.get("energy_tier"), 4),
         "grid": min(grid_q, 5),
+        "location": loc_q,
         "PUE": 3 if pue_src.startswith("class:") else _DQ_PUE.get(pue_src, 4),
         "hardware": hw_q,
         "model_size": size_q,
@@ -1803,8 +1879,8 @@ def _grid_factor_provenance(valid_grid: list[dict]) -> dict:
             name, year = parts[1], (parts[2] if len(parts) > 2 else "?")
             srcs.add(f"{name} {year} annual")
         else:
-            year = (g.get("datetime") or "")[:4] or "?"
-            srcs.add(f"{src.split()[0]} {year} live")
+            status = "forecast" if ("forecast" in src.lower() or g.get("is_forecast")) else "actual"
+            srcs.add(f"{src} {status} at {g.get('datetime') or '?'}")
     return {
         "basis": next(iter(bases)) if len(bases) == 1 else "mixed lifecycle/direct",
         "sources": sorted(srcs),
@@ -1836,12 +1912,25 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         total_b, default_active = MODELS[model]
         active_b = active_b or default_active
     active_b = active_b or total_b
-    t_in = gen.get("native_tokens_prompt") or gen.get("tokens_prompt") or 0
-    t_out = gen.get("native_tokens_completion") or gen.get("tokens_completion") or 0
-    p_det = (usage or {}).get("prompt_tokens_details") or {}
+    usage = usage or {}
+
+    def _first(*vals):
+        for v in vals:
+            if v is not None:
+                return int(v)
+        return 0
+
+    # Generation metadata first; the chat response's usage block when the metadata lacks counts.
+    t_in = _first(gen.get("native_tokens_prompt"), gen.get("tokens_prompt"), usage.get("prompt_tokens"))
+    t_out = _first(gen.get("native_tokens_completion"), gen.get("tokens_completion"), usage.get("completion_tokens"))
+    p_det = usage.get("prompt_tokens_details") or {}
+    c_det = usage.get("completion_tokens_details") or {}
     t_cached = gen.get("native_tokens_cached")
     if t_cached is None:
         t_cached = p_det.get("cached_tokens") or 0
+    if t_cached > t_in:
+        notes.append(f"cached tokens ({t_cached}) exceed prompt tokens ({t_in}); capped at the prompt length")
+        t_cached = t_in
     t_cache_write = p_det.get("cache_write_tokens") or 0
     t_in_uncached = max(0, t_in - t_cached)
 
@@ -1891,9 +1980,12 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         gen_s = pred_s
     elif is_streamed and gen_ms > 0 and t_out >= 16:
         streamed_tps = t_out / (gen_ms / 1000.0)
-    t_reason = min(int(gen.get("native_tokens_reasoning") or 0), t_out)
-    if gen.get("native_tokens_reasoning"):
-        notes.append(f"{gen['native_tokens_reasoning']} reasoning tokens reported (verified included in native_tokens_completion)")
+    raw_reason = gen.get("native_tokens_reasoning")
+    if raw_reason is None:
+        raw_reason = c_det.get("reasoning_tokens")
+    t_reason = min(int(raw_reason or 0), t_out)
+    if raw_reason:
+        notes.append(f"{raw_reason} reasoning tokens reported (included in completion tokens)")
 
     if zones:
         conf = "user-specified"
@@ -1980,7 +2072,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         (e_req_low, e_req, e_req_high),
         (i_lo, i_mid, i_hi),
     ])
-    denom = max(t_out, 1)
+    denom = t_out if t_out > 0 else None
 
     if is_unlisted_model:
         notes.append("closed/unlisted model: parameter counts are user-estimated (widened -35%/+55% size band via log-RSS)")
@@ -2022,9 +2114,12 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         notes.append(
             f"opt-in speculative decoding ({est['speculative_mode']}): {est['speculative_mult']:.2f}x decode multiplier at B={est['batch']} (arXiv:2610.40287)"
         )
+    infra_s = ("racks/network/building +25–40%" if est["embodied_infra_kg"] > 0
+               else "facility already inside the hardware LCA, no infrastructure uplift")
     notes.append(
         f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized embodied (GPUs, host, "
-        f"racks/network/building +25–40%; excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
+        f"{infra_s}; {est['embodied_lifetime_years']:g}-year life; excludes training & water); idle headroom 1.00–1.11x "
+        f"(high never stacks 1.25x on low-batch), PUE {pue_source}"
     )
 
     cviews = None if conf == "user-specified" else contract_views(
@@ -2105,9 +2200,9 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
 
     return Footprint(
         model, provider, t_in, t_out, e_req, grid_vals, lo, hi, mid, est["embodied_g_mid"],
-        (mid + est["embodied_g_mid"]) / denom,
-        (lo + est["embodied_g_low"]) / denom,
-        (hi + est["embodied_g_high"]) / denom,
+        (mid + est["embodied_g_mid"]) / denom if denom else None,
+        (lo + est["embodied_g_low"]) / denom if denom else None,
+        (hi + est["embodied_g_high"]) / denom if denom else None,
         conf, notes,
         tokens_in_uncached=t_in_uncached,
         tokens_in_cached=t_cached,
@@ -2143,6 +2238,14 @@ def _pinned_tag(provider_pref: dict | None) -> str | None:
 
 
 # ----------------------------------------------------------------------------
+class FootprintError(RuntimeError):
+    """Estimation failed after a successful paid call; .response holds the chat response."""
+
+    def __init__(self, msg: str, response: dict):
+        super().__init__(msg)
+        self.response = response
+
+
 class CarbonOpenRouter:
     """Drop-in-ish wrapper: chat() returns (response, Footprint)."""
 
@@ -2170,14 +2273,36 @@ class CarbonOpenRouter:
              quantization: str | None = None, hardware: str | None = None,
              serving_regime: str = "single_node", batch: int | None = None,
              speculative: str | None = None, **kw):
+        """Send one chat completion and estimate its footprint.
+
+        Inputs the estimator can check locally are validated before the paid call. If estimation
+        still fails afterwards, the response is kept: the error is raised as FootprintError
+        carrying .response.
+        """
+        if kw.get("stream"):
+            raise ValueError("stream=True is not supported by chat(): it parses one JSON response. "
+                             "Stream with your own client and pass the generation record to footprint().")
+        if hardware is not None:
+            hw_specs = PROVIDER_HARDWARE.get("hardware", {})
+            if hardware.lower() not in hw_specs:
+                raise ValueError(f"Unknown hardware {hardware!r}; expected one of {sorted(hw_specs)}")
+        canon = resolve_model_id(model)
+        if canon not in MODELS and total_b is None:
+            raise ValueError(f"No parameter count for {model!r}; pass total_b= and active_b= before calling.")
+        if serving_regime not in SERVING_REGIME_BATCH:
+            raise ValueError(f"Unknown serving_regime {serving_regime!r}")
         resp = _http(f"{OPENROUTER}/chat/completions", self._h(), {"model": model, "messages": messages, **kw})
-        gen = self.generation(resp["id"])
-        tag = _pinned_tag(kw.get("provider"))
-        return resp, footprint(gen, total_b, active_b, zones, self.pue,
-                               endpoint_tag=tag, quantization=quantization,
-                               usage=resp.get("usage"), hardware=hardware,
-                               serving_regime=serving_regime, batch=batch,
-                               speculative=speculative)
+        try:
+            gen = self.generation(resp["id"])
+            tag = _pinned_tag(kw.get("provider"))
+            fp = footprint(gen, total_b, active_b, zones, self.pue,
+                           endpoint_tag=tag, quantization=quantization,
+                           usage=resp.get("usage"), hardware=hardware,
+                           serving_regime=serving_regime, batch=batch,
+                           speculative=speculative)
+        except Exception as e:
+            raise FootprintError(f"request succeeded but the footprint could not be estimated: {e}", resp) from e
+        return resp, fp
 
 
 if __name__ == "__main__":

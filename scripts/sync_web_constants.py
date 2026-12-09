@@ -361,6 +361,11 @@ def build_generated_block() -> str:
         ["unknown", conf_counts["unknown"], "var(--claret)"],
     ]
     lines.append(f"const CONF={_js(conf_js)};")
+
+    # 8. SWE-bench Pareto study results: one versioned file feeds the site, report and advisor (audit 4)
+    pr_path = HTML_PATH.parent.parent / "data" / "pareto_results.json"
+    pr = json.loads(pr_path.read_text())
+    lines.append(f"const PARETO_NUM={_js(pr['models'])},PARETO_CASC_NUM={_js(pr['cascades'])};")
     lines.append(END_MARKER)
     return "\n".join(lines)
 

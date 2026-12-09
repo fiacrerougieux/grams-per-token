@@ -117,8 +117,10 @@ class EndpointScore:
 def fetch_endpoints(model: str, host: str = "https://openrouter.ai", timeout: int = 30) -> list[dict]:
     """Fetch public endpoint list for a model from OpenRouter."""
     host = host.rstrip("/")
-    base_model = tc.resolve_model_id(model)
-    url = f"{host}/api/v1/models/{base_model}/endpoints"
+    # Keep the requested variant (e.g. ':free'): its endpoints and prices differ from the base model.
+    # Normalisation to the base ID is only for the local energy lookup.
+    requested = (model or "").strip()
+    url = f"{host}/api/v1/models/{requested}/endpoints"
     req = urllib.request.Request(url, headers={"User-Agent": "grams-per-token/0.3"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read())
@@ -198,7 +200,8 @@ def _evaluate_feasibility(s: EndpointScore, *,
             violations.append("uptime_unreported")
             penalty += 100.0
         else:
-            obs_up = s.uptime_30m * 100.0 if (0.0 < s.uptime_30m <= 1.0) else float(s.uptime_30m)
+            # Upstream observations are always on OpenRouter's 0-100 scale (0.9 means 0.9%, not 90%).
+            obs_up = float(s.uptime_30m)
             if obs_up < req_up:
                 violations.append(f"uptime {obs_up:.1f}% < {req_up:.1f}%")
                 penalty += (req_up - obs_up) / max(req_up, 1.0)
@@ -247,11 +250,13 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     blended_highs: list[float] = []
     btm_blended = False
     seen_resolved: set[str] = set()
+    unique_valid: list[dict] = []
     for g in valid:
         if g["zone"] in seen_resolved:
             continue
         seen_resolved.add(g["zone"])
-        z_lo, z_mid, z_hi = tc.blend_zone_intensity(g, btm_spec)
+        unique_valid.append(g)
+        z_lo, z_mid, z_hi = tc.blend_zone_intensity(g, btm_spec, at_iso)
         blended_lows.append(z_lo)
         blended_mids.append(z_mid)
         blended_highs.append(z_hi)
@@ -260,9 +265,11 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
 
     # Pinned only if every candidate resolves to one zone *and* has data; otherwise a
     # multi-region provider with gaps would masquerade as a single verified location.
+    # Coverage counts unique attempted zones: aliases resolving to one zone count once, and zones
+    # without data stay in the denominator.
     all_zones = {g["zone"] for g in grid_vals}
-    missing_n = len(grid_vals) - len(valid)
-    live_n = sum(1 for g in valid if not g["source"].startswith("fallback"))
+    missing_n = len(all_zones - seen_resolved)
+    live_n = sum(1 for g in unique_valid if not g["source"].startswith("fallback"))
     pricing = ep.get("pricing") or {}
     prompt_price = _parse_price(pricing.get("prompt"))
     completion_price = _parse_price(pricing.get("completion"))
@@ -386,7 +393,7 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         provider_name=provider,
         tag=tag,
         quantization=quant,
-        zones=valid,
+        zones=unique_valid,
         intensity_low=i_lo,
         intensity_mid=i_mid,
         intensity_high=i_hi,
@@ -395,14 +402,14 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
         pinned=len(all_zones) == 1 and missing_n == 0,
         missing_zones=missing_n,
         live_zones=live_n,
-        total_zones=len(valid),
+        total_zones=len(all_zones),
         prompt_price=prompt_price,
         completion_price=completion_price,
         pue=pue_mid,
         pue_low=pue_lo,
         pue_high=pue_hi,
         pue_source=pue_src,
-        live_share=round(live_n / len(valid), 3),
+        live_share=round(live_n / len(all_zones), 3),
         btm_power=tc.provider_btm(provider),
         btm_blended=btm_blended,
         model=resolved_model,
@@ -723,25 +730,34 @@ def confidence_tie_set(scores: list[EndpointScore], *, threshold: float = 0.85) 
       - threshold: probability cutoff (default 0.85)
       - best_tag: scores[0].tag
       - min_prob_lower: lowest P(best < alt) across alternatives (1.0 if single endpoint)
-      - tie_tags: list of tags in the indistinguishable tie-set (always includes best_tag)
+      - tie_tags: list of tags in the indistinguishable tie-set (always includes best_tag); an
+        alternative is a tie only when 1 - threshold < P(best < alt) < threshold (two-sided)
+      - defeated_by: alternatives confidently lower than scores[0] (P(best < alt) <= 1 - threshold)
+      - single_candidate: True when only one endpoint survived (no comparison was made;
+        min_prob_lower is then None)
       - interval_overlaps_all: True if scores[0]'s full [low, high] band overlaps every alternative
     """
     if not scores:
         return {"abstain": False, "threshold": threshold, "best_tag": None,
-                "min_prob_lower": 1.0, "tie_tags": [], "interval_overlaps_all": False}
+                "min_prob_lower": None, "tie_tags": [], "defeated_by": [],
+                "single_candidate": False, "interval_overlaps_all": False}
     best = scores[0]
     if len(scores) == 1:
         return {"abstain": False, "threshold": threshold, "best_tag": best.tag,
-                "min_prob_lower": 1.0, "tie_tags": [best.tag], "interval_overlaps_all": False}
+                "min_prob_lower": None, "tie_tags": [best.tag], "defeated_by": [],
+                "single_candidate": True, "interval_overlaps_all": False}
     use_carbon = all(s.carbon_g_mid is not None for s in scores)
     tie_tags = [best.tag]
+    defeated_by: list[str] = []
     min_p = 1.0
     overlaps_all = True
     for alt in scores[1:]:
         p = paired_prob_lower(best, alt)
         if p < min_p:
             min_p = p
-        if p < threshold:
+        if p <= 1.0 - threshold:
+            defeated_by.append(alt.tag)
+        elif p < threshold:
             tie_tags.append(alt.tag)
         if use_carbon:
             ov = (best.carbon_g_high >= alt.carbon_g_low) and (alt.carbon_g_high >= best.carbon_g_low)
@@ -751,11 +767,13 @@ def confidence_tie_set(scores: list[EndpointScore], *, threshold: float = 0.85) 
         if not ov:
             overlaps_all = False
     return {
-        "abstain": len(tie_tags) > 1,
+        "abstain": len(tie_tags) > 1 or bool(defeated_by),
         "threshold": threshold,
         "best_tag": best.tag,
         "min_prob_lower": round(min_p, 3),
         "tie_tags": tie_tags,
+        "defeated_by": defeated_by,
+        "single_candidate": False,
         "interval_overlaps_all": overlaps_all,
     }
 
@@ -824,7 +842,11 @@ def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> 
             blind_entry = {
                 "tag": "carbon_blind_equal_weight",
                 "n_endpoints": len(scores),
-                "disagrees_with_carbon": len(scores) > 1,
+                # Evidence, not a count: a uniform carbon-blind pick disagrees only when its expected
+                # carbon exceeds the carbon pick's by more than 1%; identical endpoints agree.
+                "disagrees_with_carbon": mean_mid > fc_win.carbon_g_mid * 1.01,
+                "selection_prob_carbon_equivalent": round(
+                    sum(1 for m in mids if m <= fc_win.carbon_g_mid * 1.01) / len(mids), 3),
                 "carbon_g_mid": mean_mid,
                 "carbon_g_high": mean_hi,
                 "task_cost_usd": mean_cost,
@@ -978,7 +1000,14 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
         if b_parts:
             lines.append("Baselines (location-based attribution, not guaranteed abatement): " + " | ".join(b_parts))
     tie = confidence_tie_set(scores)
-    if tie["abstain"]:
+    if tie["single_candidate"]:
+        lines.append(f"Only one candidate survived the filters; no comparison was made. Provider filter: {json.dumps(best.provider_preference())}")
+    elif tie["defeated_by"]:
+        lines.append(
+            f"First-listed endpoint is not the carbon winner under this sort: {', '.join(tie['defeated_by'][:4])} "
+            f"is lower at P>={tie['threshold']:.0%}. Re-rank by carbon for a carbon recommendation."
+        )
+    elif tie["abstain"]:
         shown = ", ".join(tie["tie_tags"][:4]) + (f", +{len(tie['tie_tags']) - 4} more" if len(tie["tie_tags"]) > 4 else "")
         lines.append(
             f"Abstention: no confident carbon winner under current provider disclosure "
@@ -1009,8 +1038,14 @@ class ModelRouteScore:
     carbon_g_per_resolved_mid: float | None
     carbon_g_per_resolved_high: float | None
     cost_usd_per_resolved: float | None
+    # Delta vs the baseline in attributed gCO2e per resolved task (energy, grid and quality all move it).
     physical_saved_g_vs_baseline: float | None = None
     physical_saved_pct_vs_baseline: float | None = None
+    # Decomposition of that delta: energy per resolved task (physical) and the rest (grid/PUE attribution).
+    energy_saved_wh_per_resolved_vs_baseline: float | None = None
+    saving_decomposition: dict | None = None
+    slo_feasible: bool = True
+    slo_penalty: float = 0.0
 
 
 def fetch_openrouter_benchmarks(host: str = "https://openrouter.ai", timeout: int = 30) -> dict:
@@ -1090,8 +1125,17 @@ def rank_models_by_quality(
     min_uptime: float | None = None,
     speculative: str | None = None,
     baseline_model: str | None = None,
+    current_model: str | None = None,
 ) -> dict:
-    """Rank (model, provider) pairs by gCO2e per resolved task subject to a quality floor."""
+    """Rank (model, provider) pairs by gCO2e per resolved task subject to a quality floor.
+
+    Feasibility: a route must meet the quality floor and every SLO gate (latency, throughput,
+    uptime). Only when no model-endpoint pair meets every gate does a minimum-violation fallback
+    across all pairs apply, flagged as slo_fallback.
+
+    Prompt cache: current_provider and cached_tokens describe a cache held by current_model.
+    Any other model starts cold (different weights and tokenizer), so it is charged full prefill.
+    """
     import advisor as _adv
 
     if task not in _adv.DEFAULT_MIN_QUALITY:
@@ -1101,10 +1145,14 @@ def rank_models_by_quality(
     q_lookup: dict[str, tuple[float, str]] = {}
     for m, spec in _adv.QUALITY_BENCHMARKS.items():
         if task in spec:
-            q_lookup[m] = (float(spec[task]), str(spec.get("source", "vendored")))
+            q_lookup[m] = (float(spec[task]), f"{_adv.quality_evidence(m, task)}: {spec.get('source', 'vendored')}")
     if quality_scores:
         for m, q in quality_scores.items():
-            q_lookup[tc.resolve_model_id(m)] = (float(q), "user_eval")
+            qf = float(q)
+            if not math.isfinite(qf) or qf < 0.0 or qf > 1.0:
+                raise ValueError(f"Quality score for {m!r} must be a success probability in [0, 1], got {q!r}")
+            q_lookup[tc.resolve_model_id(m)] = (qf, "user_eval")
+    cur_canon = tc.resolve_model_id(current_model) if current_model else None
 
     hostname = urllib.parse.urlparse(host).hostname or ""
     data_region = HOST_DATA_REGION.get(hostname)
@@ -1120,10 +1168,13 @@ def rank_models_by_quality(
             skipped.append(f"{raw_m} (no {task} quality score; pass --quality-map)")
             continue
         q_val, q_src = q_lookup[canon]
+        if q_val <= 0.0:
+            skipped.append(f"{raw_m} (quality score 0: no expected solves)")
+            continue
         if endpoints_by_model is not None:
             eps = endpoints_by_model.get(raw_m) or endpoints_by_model.get(canon) or []
         else:
-            eps = fetch_endpoints(canon, host=host)
+            eps = fetch_endpoints(raw_m, host=host)
         if not eps:
             skipped.append(f"{raw_m} (no active endpoints)")
             continue
@@ -1131,16 +1182,24 @@ def rank_models_by_quality(
             eps, at_iso=at_iso, data_region=data_region, strategy=strategy,
             pinned_only=pinned_only, min_confidence=min_confidence, model=canon,
             prompt_tokens=prompt_tokens, output_tokens=output_tokens,
-            cached_tokens=cached_tokens, include_embodied=include_embodied,
+            # The incumbent's cache belongs to one model; a different model reads none of it.
+            cached_tokens=(cached_tokens if (cur_canon is None or canon == cur_canon) else 0),
+            include_embodied=include_embodied,
             rank_by="carbon", serving_regime=serving_regime, batch=batch,
-            current_provider=current_provider, max_latency_ms=max_latency_ms,
+            current_provider=(current_provider if (cur_canon is None or canon == cur_canon) else None),
+            max_latency_ms=max_latency_ms,
             min_tps=min_tps, min_uptime=min_uptime, speculative=speculative,
         )
         if not ranked:
             skipped.append(f"{raw_m} (no endpoints passed filters)")
             continue
         best_ep = ranked[0]
-        q_safe = max(q_val, 0.01)
+        q_safe = q_val
+        slo_pen = 0.0
+        if not best_ep.feasible:
+            _, _, slo_pen = _evaluate_feasibility(
+                best_ep, max_latency_ms=max_latency_ms, min_tps=min_tps, min_uptime=min_uptime,
+            )
         g_lo = (best_ep.carbon_g_low / q_safe) if best_ep.carbon_g_low is not None else None
         g_mid = (best_ep.carbon_g_mid / q_safe) if best_ep.carbon_g_mid is not None else None
         g_hi = (best_ep.carbon_g_high / q_safe) if best_ep.carbon_g_high is not None else None
@@ -1155,6 +1214,8 @@ def rank_models_by_quality(
             carbon_g_per_resolved_mid=g_mid,
             carbon_g_per_resolved_high=g_hi,
             cost_usd_per_resolved=c_res,
+            slo_feasible=best_ep.feasible,
+            slo_penalty=slo_pen,
         ))
 
     if not routes:
@@ -1165,6 +1226,8 @@ def rank_models_by_quality(
             "quality_fallback": False,
             "routes": [],
             "baseline_model": baseline_model,
+            "baseline_source": None,
+            "slo_fallback": False,
             "cascade": None,
             "skipped": skipped,
         }
@@ -1176,31 +1239,57 @@ def rank_models_by_quality(
             return r.carbon_g_per_resolved_mid if r.carbon_g_per_resolved_mid is not None else float("inf")
         return r.carbon_g_per_resolved_high if r.carbon_g_per_resolved_high is not None else float("inf")
 
-    feasible = [r for r in routes if r.meets_quality_floor]
-    quality_fallback = not feasible
+    # Feasibility is joint over every model-endpoint pair: quality floor AND all SLO gates.
+    q_ok = [r for r in routes if r.meets_quality_floor]
+    feasible = [r for r in q_ok if r.slo_feasible]
+    slo_fallback = bool(q_ok) and not feasible
+    quality_fallback = not q_ok
     if feasible:
         feasible.sort(key=lambda r: (_metric(r), r.model))
+        rest = [r for r in routes if r not in feasible]
+        rest.sort(key=lambda r: (not r.meets_quality_floor, round(r.slo_penalty, 6), -r.quality_score, _metric(r)))
+        ordered = feasible + rest
+    elif q_ok:
+        # No pair meets every SLO gate: minimum violation first across all quality-feasible pairs.
+        q_ok.sort(key=lambda r: (round(r.slo_penalty, 6), _metric(r), r.model))
         below = sorted([r for r in routes if not r.meets_quality_floor], key=lambda r: (-r.quality_score, _metric(r)))
-        ordered = feasible + below
+        ordered = q_ok + below
     else:
         ordered = sorted(routes, key=lambda r: (-r.quality_score, _metric(r)))
 
-    # Reference baseline: explicit --baseline-model, else highest-carbon feasible candidate.
+    # Reference baseline: explicit --baseline-model (reported unavailable if it was not scored),
+    # else the highest-carbon feasible candidate, labelled as such.
     ref: ModelRouteScore | None = None
+    baseline_source: str | None = None
     if baseline_model:
         b_canon = tc.resolve_model_id(baseline_model)
         ref = next((r for r in ordered if r.model == b_canon), None)
-    if ref is None:
-        pool = feasible if feasible else ordered
+        baseline_source = "user" if ref is not None else "unavailable"
+    else:
+        pool = feasible or q_ok or ordered
         ref = max(pool, key=lambda r: r.carbon_g_per_resolved_mid or 0.0)
+        baseline_source = "highest_carbon_feasible"
 
     if ref and ref.carbon_g_per_resolved_mid and ref.carbon_g_per_resolved_mid > 0:
         ref_g = ref.carbon_g_per_resolved_mid
+        ref_ep = ref.endpoint
+        ref_wh = (ref_ep.energy_wh_mid / ref.quality_score) if ref_ep.energy_wh_mid is not None else None
         for r in ordered:
             if r.carbon_g_per_resolved_mid is not None:
                 dg = ref_g - r.carbon_g_per_resolved_mid
                 r.physical_saved_g_vs_baseline = round(dg, 6)
                 r.physical_saved_pct_vs_baseline = round(dg / ref_g * 100.0, 1)
+                wh = (r.endpoint.energy_wh_mid / r.quality_score) if r.endpoint.energy_wh_mid is not None else None
+                if ref_wh is not None and wh is not None and ref_wh > 0:
+                    # Split the gram delta: energy at the baseline's intensity, the rest is grid/PUE attribution.
+                    g_per_wh_ref = ref_g / ref_wh
+                    energy_part = (ref_wh - wh) * g_per_wh_ref
+                    r.energy_saved_wh_per_resolved_vs_baseline = round(ref_wh - wh, 6)
+                    r.saving_decomposition = {
+                        "denominator": "per resolved task (attempt / quality score)",
+                        "energy_g": round(energy_part, 6),
+                        "grid_and_pue_g": round(dg - energy_part, 6),
+                    }
 
     # Optional 2-stage cascade check: lowest-carbon model vs highest-quality model (when distinct).
     casc: dict | None = None
@@ -1215,8 +1304,10 @@ def rank_models_by_quality(
         "min_quality": q_floor,
         "strategy": strategy,
         "quality_fallback": quality_fallback,
+        "slo_fallback": slo_fallback,
+        "baseline_source": baseline_source,
         "routes": ordered,
-        "baseline_model": ref.model if ref else None,
+        "baseline_model": ref.model if ref else baseline_model,
         "cascade": casc,
         "skipped": skipped,
     }
@@ -1241,7 +1332,7 @@ def format_quality_table(res: dict) -> str:
         c_sol = f"{r.carbon_g_per_resolved_mid*1000:.1f}" if r.carbon_g_per_resolved_mid is not None else "-"
         vs_b = f"{-r.physical_saved_pct_vs_baseline:+.1f}%" if r.physical_saved_pct_vs_baseline is not None else "-"
         hw = f"{(ep.hardware_class or '-')[:8]} T{ep.energy_tier or '?'}"
-        fl = "PASS" if r.meets_quality_floor else "below"
+        fl = ("PASS" if r.slo_feasible else "PASS, SLO miss") if r.meets_quality_floor else "below"
         lines.append(
             f"{r.model[:32]:32s} {ep.tag[:22]:22s} {r.quality_score:5.1%}  {c_call:10s} {c_sol:11s} {vs_b:9s} {hw:12s} {fl}"
         )
@@ -1253,10 +1344,22 @@ def format_quality_table(res: dict) -> str:
             f"Quality fallback: no candidate cleared {res['min_quality']:.2f}; picking highest quality ({best.model}, {best.quality_score:.1%})."
         )
     else:
+        if res.get("slo_fallback"):
+            lines.append(
+                f"SLO fallback: no model-endpoint pair met every latency/throughput/uptime gate; "
+                f"showing the smallest violation first ({', '.join(best.endpoint.feasibility_violations)})."
+            )
         vs_s = ""
-        if res.get("baseline_model") and res["baseline_model"] != best.model and best.physical_saved_pct_vs_baseline is not None:
-            vs_s = f" ({best.physical_saved_pct_vs_baseline:.1f}% lower gCO2e/resolved than {res['baseline_model']})"
-        lines.append(f"Winner: {best.model} via {best.endpoint.tag} ({best.quality_score:.1%} quality{vs_s}).")
+        if res.get("baseline_source") == "unavailable":
+            lines.append(f"Baseline {res['baseline_model']} was not scored (unknown, misspelled or filtered out); no saving is reported.")
+        elif res.get("baseline_model") and res["baseline_model"] != best.model and best.physical_saved_pct_vs_baseline is not None:
+            label = "chosen baseline" if res.get("baseline_source") == "user" else "highest-carbon feasible route"
+            vs_s = f" ({best.physical_saved_pct_vs_baseline:.1f}% lower attributed gCO2e/resolved than {res['baseline_model']}, {label}"
+            dec = best.saving_decomposition
+            if dec:
+                vs_s += f"; energy {dec['energy_g']*1000:+.1f} mg, grid/PUE {dec['grid_and_pue_g']*1000:+.1f} mg"
+            vs_s += ")"
+        lines.append(f"{'Pick' if res.get('slo_fallback') else 'Winner'}: {best.model} via {best.endpoint.tag} ({best.quality_score:.1%} quality{vs_s}).")
     lines.append(
         f"OpenRouter request target: {json.dumps({'model': best.model, 'provider': best.endpoint.provider_preference()})}"
     )
@@ -1276,11 +1379,12 @@ def format_quality_table(res: dict) -> str:
 # Decision ledger & historical settlement (Lever 6: prove real savings)
 # ----------------------------------------------------------------------------
 def _endpoint_snapshot(ep: EndpointScore, quality: float | None = None) -> dict:
+    zones = list(dict.fromkeys(z["zone"] for z in ep.zones if z.get("zone")))
     return {
         "model": ep.model,
         "provider_name": ep.provider_name,
         "tag": ep.tag,
-        "zones": [z["zone"] for z in ep.zones if z.get("zone")],
+        "zones": zones,
         "hardware_class": ep.hardware_class,
         "quantization": ep.quantization,
         "pue_mid": ep.pue,
@@ -1288,6 +1392,7 @@ def _endpoint_snapshot(ep: EndpointScore, quality: float | None = None) -> dict:
         "energy_wh_mid": ep.energy_wh_mid,
         "energy_wh_high": ep.energy_wh_high,
         "intensity_mid": ep.intensity_mid,
+        "embodied_g": ep.embodied_g,
         "carbon_g_low": ep.carbon_g_low,
         "carbon_g_mid": ep.carbon_g_mid,
         "carbon_g_high": ep.carbon_g_high,
@@ -1314,6 +1419,16 @@ def _decompose_savings(chosen_wh: float, chosen_i: float, base_wh: float, base_i
     }
 
 
+def _side_divisor(side: dict, metric: str) -> float:
+    """Per-resolved-task metric divides by the side's quality score; per-attempt divides by 1."""
+    if metric == "per_resolved":
+        q = side.get("quality_score")
+        if q is None or q <= 0:
+            return float("nan")
+        return float(q)
+    return 1.0
+
+
 def log_decision(
     path: str | Path,
     chosen: EndpointScore,
@@ -1328,8 +1443,21 @@ def log_decision(
     chosen_quality: float | None = None,
     baseline_quality: float | None = None,
     notes: list[str] | None = None,
+    include_embodied: bool = False,
+    metric: str | None = None,
+    execution: dict | None = None,
 ) -> dict:
-    """Append a settleable routing decision to a JSONL ledger."""
+    """Append a routing decision to a JSONL ledger.
+
+    A decision is a forecast. It becomes a realised claim only with execution evidence:
+    pass `execution` with at least {"request_id", "success"} and, when known, observed
+    usage {"prompt_tokens", "completion_tokens"} and the serving provider.
+
+    metric: 'per_resolved' (energy and carbon divided by each side's quality score, as
+    multi-model routing ranks) or 'per_attempt'. Defaults to per_resolved when both
+    quality scores are given. include_embodied records the accounting boundary that
+    dispatch used, so settlement replays the same quantity.
+    """
     ts = at_iso or datetime.now(timezone.utc).isoformat()
     chosen_snap = _endpoint_snapshot(chosen, quality=chosen_quality)
     if baseline is not None:
@@ -1338,12 +1466,12 @@ def log_decision(
         base_snap = dict(baseline_dict)
     else:
         base_snap = dict(chosen_snap)
+    if metric is None:
+        metric = "per_resolved" if (chosen_quality is not None and baseline_quality is not None) else "per_attempt"
+    if metric not in {"per_resolved", "per_attempt"}:
+        raise ValueError(f"Unknown metric {metric!r}")
 
-    c_wh = float(chosen_snap.get("energy_wh_mid") or 0.0)
-    c_i = float(chosen_snap.get("intensity_mid") or 0.0)
-    b_wh = float(base_snap.get("energy_wh_mid") or c_wh)
-    b_i = float(base_snap.get("intensity_mid") or c_i)
-
+    settleable = chosen_snap.get("energy_wh_mid") is not None and base_snap.get("energy_wh_mid") is not None
     rec = {
         "ledger_version": DECISION_LEDGER_VERSION,
         "timestamp_utc": ts,
@@ -1353,11 +1481,24 @@ def log_decision(
         "cached_tokens": cached_tokens,
         "serving_regime": chosen.serving_regime,
         "batch": chosen.batch,
+        "metric": metric,
+        "include_embodied": bool(include_embodied),
+        "settleable": settleable,
         "chosen": chosen_snap,
         "baseline": base_snap,
-        "dispatch_delta": _decompose_savings(c_wh, c_i, b_wh, b_i),
+        "execution": dict(execution) if execution else None,
         "notes": list(notes or []),
     }
+    if settleable:
+        c_div = _side_divisor(chosen_snap, metric)
+        b_div = _side_divisor(base_snap, metric)
+        rec["dispatch_delta"] = _decompose_savings(
+            float(chosen_snap["energy_wh_mid"]) / c_div, float(chosen_snap.get("intensity_mid") or 0.0),
+            float(base_snap["energy_wh_mid"]) / b_div, float(base_snap.get("intensity_mid") or 0.0),
+        )
+    else:
+        rec["dispatch_delta"] = None
+        rec["notes"].append("energy unavailable for one side: not settleable for carbon")
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as f:
@@ -1366,13 +1507,17 @@ def log_decision(
 
 
 def _settle_side_intensity(side: dict, at_iso: str | None, *, live_grid: bool) -> tuple[float, int, int]:
-    """Query historical (or offline fallback) grid intensity for a logged chosen/baseline side."""
-    zones = side.get("zones") or []
+    """Grid intensity for a logged side at its decision time: (median over unique zones, live, attempted).
+
+    Zones are de-duplicated (older ledgers stored resolved aliases twice). Zones without data stay
+    in the attempted count, so coverage is successes over attempts.
+    """
+    zones = list(dict.fromkeys(side.get("zones") or []))
     prov = side.get("provider_name")
     btm_spec = tc.provider_btm_spec(prov)
-    mids: list[float] = []
-    live_n = 0
-    total_n = 0
+    mids: dict[str, float] = {}
+    live: set[str] = set()
+    attempted: set[str] = set()
     for z in zones:
         if live_grid:
             g = tc.grid_intensity(z, at_iso)
@@ -1387,20 +1532,27 @@ def _settle_side_intensity(side: dict, at_iso: str | None, *, live_grid: bool) -
                  "source": f"fallback-{ann['source']}-{ann['year']}"}
                 if ann else {"zone": rz, "carbonIntensity": None, "basis": None, "source": "fallback-missing"}
             )
-        if g.get("carbonIntensity") is None:
+        key = g.get("zone") or z
+        attempted.add(key)
+        if g.get("carbonIntensity") is None or key in mids:
             continue
-        total_n += 1
         if not str(g.get("source") or "").startswith("fallback"):
-            live_n += 1
-        _, mid_i, _ = tc.blend_zone_intensity(g, btm_spec)
-        mids.append(mid_i)
+            live.add(key)
+        _, mid_i, _ = tc.blend_zone_intensity(g, btm_spec, at_iso)
+        mids[key] = mid_i
     if not mids:
-        return float(side.get("intensity_mid") or 0.0), 0, 0
-    return statistics.median(mids), live_n, total_n
+        return float(side.get("intensity_mid") or 0.0), 0, len(attempted)
+    return statistics.median(mids.values()), len(live), len(attempted)
 
 
 def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
-    """Replay historical realised grid intensity against a decision JSONL ledger."""
+    """Replay a decision ledger against the grid at each decision's time.
+
+    Each record is replayed in the metric and boundary it was dispatched with (per resolved task or
+    per attempt; operational only or plus embodied). Records without an energy estimate are not
+    settled. Without execution evidence the result is a replay of forecast savings, not a realised
+    saving: realised claims need a dispatched request with a success flag.
+    """
     p = Path(path)
     entries: list[dict] = []
     for line in p.read_text(encoding="utf-8").splitlines():
@@ -1410,32 +1562,51 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
 
     disp_c_g = disp_b_g = 0.0
     set_c_g = set_b_g = 0.0
-    set_phys_g = set_attr_g = set_phys_wh = 0.0
-    tot_live_z = tot_z = 0
+    set_phys_g = set_attr_g = set_phys_wh = set_emb_g = 0.0
+    live_z = att_z = 0
     settled_live_decisions = 0
+    n_unsettleable = 0
+    n_executed = n_settled = 0
     rows: list[dict] = []
 
     for rec in entries:
         ts = rec.get("timestamp_utc")
         chosen = rec["chosen"]
         base = rec["baseline"]
-        c_wh = float(chosen.get("energy_wh_mid") or 0.0)
-        b_wh = float(base.get("energy_wh_mid") or c_wh)
+        if chosen.get("energy_wh_mid") is None or base.get("energy_wh_mid") is None:
+            n_unsettleable += 1
+            continue
+        metric = rec.get("metric") or "per_attempt"
+        c_div = _side_divisor(chosen, metric)
+        b_div = _side_divisor(base, metric)
+        if not (c_div > 0 and b_div > 0):
+            n_unsettleable += 1
+            continue
+        n_settled += 1
+        ex = rec.get("execution") or {}
+        executed = bool(ex.get("request_id")) and ex.get("success") is True
+        n_executed += int(executed)
+        with_emb = bool(rec.get("include_embodied"))
+        c_wh = float(chosen["energy_wh_mid"]) / c_div
+        b_wh = float(base["energy_wh_mid"]) / b_div
+        c_emb = (float(chosen.get("embodied_g") or 0.0) / c_div) if with_emb else 0.0
+        b_emb = (float(base.get("embodied_g") or 0.0) / b_div) if with_emb else 0.0
         c_disp_i = float(chosen.get("intensity_mid") or 0.0)
-        b_disp_i = float(base.get("intensity_mid") or c_disp_i)
+        b_disp_i = float(base.get("intensity_mid") or 0.0)
 
-        c_set_i, c_live, c_tot = _settle_side_intensity(chosen, ts, live_grid=live_grid)
-        b_set_i, b_live, b_tot = _settle_side_intensity(base, ts, live_grid=live_grid)
-        tot_live_z += c_live + b_live
-        tot_z += c_tot + b_tot
+        c_set_i, c_live, c_att = _settle_side_intensity(chosen, ts, live_grid=live_grid)
+        b_set_i, b_live, b_att = _settle_side_intensity(base, ts, live_grid=live_grid)
+        live_z += c_live + b_live
+        att_z += c_att + b_att
         if c_live > 0 or b_live > 0:
             settled_live_decisions += 1
 
-        dc_g = c_wh * c_disp_i / 1000.0
-        db_g = b_wh * b_disp_i / 1000.0
-        sc_g = c_wh * c_set_i / 1000.0
-        sb_g = b_wh * b_set_i / 1000.0
+        dc_g = c_wh * c_disp_i / 1000.0 + c_emb
+        db_g = b_wh * b_disp_i / 1000.0 + b_emb
+        sc_g = c_wh * c_set_i / 1000.0 + c_emb
+        sb_g = b_wh * b_set_i / 1000.0 + b_emb
         dec = _decompose_savings(c_wh, c_set_i, b_wh, b_set_i)
+        dec["embodied_g"] = round(b_emb - c_emb, 6)
 
         disp_c_g += dc_g
         disp_b_g += db_g
@@ -1444,8 +1615,12 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         set_phys_g += dec["physical_carbon_saved_g"]
         set_attr_g += dec["attributional_grid_shift_g"]
         set_phys_wh += dec["physical_energy_saved_wh"]
+        set_emb_g += dec["embodied_g"]
         rows.append({
             "timestamp_utc": ts,
+            "metric": metric,
+            "include_embodied": with_emb,
+            "executed": executed,
             "chosen_model": chosen.get("model"),
             "chosen_tag": chosen.get("tag"),
             "baseline_model": base.get("model"),
@@ -1455,7 +1630,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             "settled_baseline_g": round(sb_g, 6),
             "settled_delta": dec,
             "live_zones": c_live + b_live,
-            "total_zones": c_tot + b_tot,
+            "attempted_zones": c_att + b_att,
         })
 
     drift_g = set_c_g - disp_c_g
@@ -1463,11 +1638,23 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     phys_pct = (set_phys_g / set_b_g * 100.0) if set_b_g > 0 else 0.0
     attr_pct = (set_attr_g / set_b_g * 100.0) if set_b_g > 0 else 0.0
     tot_saved_g = set_b_g - set_c_g
+    if n_settled and n_executed == n_settled:
+        claim_basis = "realised"
+    elif n_executed:
+        claim_basis = "mixed"
+    else:
+        claim_basis = "forecast_replay"
     return {
         "ledger_path": str(p),
         "n_decisions": len(entries),
+        "n_settled": n_settled,
+        "n_unsettleable": n_unsettleable,
+        "n_executed": n_executed,
+        "claim_basis": claim_basis,
         "n_settled_live": settled_live_decisions,
-        "live_zone_share": round(tot_live_z / tot_z, 3) if tot_z else 0.0,
+        "live_zones": live_z,
+        "attempted_zones": att_z,
+        "live_zone_share": round(live_z / att_z, 3) if att_z else 0.0,
         "dispatch_chosen_g": round(disp_c_g, 6),
         "settled_chosen_g": round(set_c_g, 6),
         "dispatch_baseline_g": round(disp_b_g, 6),
@@ -1480,6 +1667,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         "settled_physical_saved_pct": round(phys_pct, 2),
         "settled_attributional_grid_g": round(set_attr_g, 6),
         "settled_attributional_grid_pct": round(attr_pct, 2),
+        "settled_embodied_g": round(set_emb_g, 6),
         "decisions": rows,
     }
 
@@ -1487,15 +1675,27 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
 def format_settlement(rep: dict) -> str:
     if rep["n_decisions"] == 0:
         return f"No decisions found in {rep['ledger_path']}."
+    basis = {
+        "realised": "realised (every settled decision has a dispatched, successful request)",
+        "mixed": f"mixed ({rep['n_executed']}/{rep['n_settled']} decisions executed; the rest are forecasts)",
+        "forecast_replay": "forecast replay: no execution evidence, so nothing below is a realised saving",
+    }[rep["claim_basis"]]
+    energy_tag = "[energy cut]" if rep["claim_basis"] == "realised" else "[forecast energy difference]"
     lines = [
         f"Historical Settlement Report ({rep['n_decisions']} decisions from {rep['ledger_path']})",
-        f"  Historical grid coverage : {rep['n_settled_live']}/{rep['n_decisions']} decisions live ({rep['live_zone_share']*100:.0f}% zone lookups live)",
+        f"  Claim basis              : {basis}",
+        f"  Settled                  : {rep['n_settled']}/{rep['n_decisions']} decisions"
+        + (f" ({rep['n_unsettleable']} without an energy estimate, not settled)" if rep["n_unsettleable"] else ""),
+        f"  Historical grid coverage : {rep['n_settled_live']}/{rep['n_settled']} decisions live "
+        f"({rep['live_zones']}/{rep['attempted_zones']} unique zone lookups live)",
         f"  Chosen total CO2e        : {rep['settled_chosen_g']:.4f} g settled vs {rep['dispatch_chosen_g']:.4f} g at dispatch (drift {rep['forecast_drift_g']:+.4f} g / {rep['forecast_drift_pct']:+.1f}%)",
         f"  Baseline total CO2e      : {rep['settled_baseline_g']:.4f} g settled vs {rep['dispatch_baseline_g']:.4f} g at dispatch",
-        f"  Physical load savings    : {rep['settled_physical_saved_g']:+.4f} g ({rep['settled_physical_saved_pct']:+.1f}%, {rep['settled_physical_saved_wh']:+.3f} Wh) [directly verifiable energy cut]",
+        f"  Physical load difference : {rep['settled_physical_saved_g']:+.4f} g ({rep['settled_physical_saved_pct']:+.1f}%, {rep['settled_physical_saved_wh']:+.3f} Wh) {energy_tag}",
         f"  Attributional grid shift : {rep['settled_attributional_grid_g']:+.4f} g ({rep['settled_attributional_grid_pct']:+.1f}%) [Scope 2 demand signal; subject to capacity backfill]",
-        f"  Combined settled delta   : {rep['settled_total_delta_g']:+.4f} g",
     ]
+    if rep.get("settled_embodied_g"):
+        lines.append(f"  Embodied difference      : {rep['settled_embodied_g']:+.4f} g")
+    lines.append(f"  Combined settled delta   : {rep['settled_total_delta_g']:+.4f} g")
     return "\n".join(lines)
 
 
@@ -1586,6 +1786,9 @@ if __name__ == "__main__":
                 task=a.task,
                 chosen_quality=best_r.quality_score,
                 baseline_quality=base_r.quality_score,
+                include_embodied=a.include_embodied,
+                metric="per_resolved",
+                notes=["forecast: no request was dispatched by router.py; attach execution evidence to settle as realised"],
             )
         if a.json:
             payload = {**q_res, "routes": [asdict(r) for r in q_res["routes"]]}
@@ -1623,7 +1826,10 @@ if __name__ == "__main__":
             prompt_tokens=a.in_tokens,
             output_tokens=a.out_tokens,
             cached_tokens=a.cached_tokens,
-            notes=["single-model routing baseline: median active endpoint"],
+            include_embodied=a.include_embodied,
+            metric="per_attempt",
+            notes=["single-model routing baseline: median active endpoint",
+                   "forecast: no request was dispatched by router.py; attach execution evidence to settle as realised"],
         )
     if a.json:
         if a.compare_baselines:
