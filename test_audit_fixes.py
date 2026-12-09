@@ -151,5 +151,59 @@ class GasBlendTests(unittest.TestCase):
         self.assertAlmostEqual(hi, 800.0)
 
 
+
+FAKE_DCS = {"aws-eu-west-1": {"zoneKey": "IE"}, "aws-us-east-1": {"zoneKey": "US-MIDA-PJM"},
+            "gcp-europe-west1": {"zoneKey": "BE"}}
+
+
+@mock.patch("grid.intensity", return_value=None)
+@mock.patch("grid.data_centers", return_value=FAKE_DCS)
+class FootprintAuditTests(unittest.TestCase):
+    BASE = {"model": "deepseek/deepseek-r1", "provider_name": "DeepInfra", "generation_time": 20000}
+
+    def test_zero_output_has_no_per_output_metric(self, *_):
+        """Finding 33."""
+        fp = tc.footprint({**self.BASE, "native_tokens_prompt": 2000, "native_tokens_completion": 0})
+        self.assertIsNone(fp.g_per_out_token_mid)
+        self.assertIn("no output tokens", fp.summary())
+
+    def test_cached_capped_and_usage_fallbacks(self, *_):
+        """Findings 34 and 62."""
+        fp = tc.footprint({**self.BASE, "native_tokens_prompt": 100, "native_tokens_cached": 200,
+                           "native_tokens_completion": 100})
+        self.assertEqual(fp.tokens_in_cached, 100)
+        usage = {"prompt_tokens": 100, "completion_tokens": 100,
+                 "completion_tokens_details": {"reasoning_tokens": 80}}
+        fp2 = tc.footprint(dict(self.BASE), usage=usage)
+        self.assertEqual(fp2.tokens_out, 100)
+        self.assertEqual(fp2.tokens_reasoning, 80)
+        self.assertGreater(fp2.token_split_g["reasoning"], 0)
+
+    def test_tpu_note_has_no_uplift(self, *_):
+        """Finding 64: an all-in TPU LCA gets no infrastructure uplift, and the note says so."""
+        fp = tc.footprint({"model": "openai/gpt-oss-120b", "provider_name": "Google", "native_tokens_prompt": 1500,
+                           "native_tokens_completion": 500, "generation_time": 12000},
+                          endpoint_tag="google-vertex/europe", hardware="tpu_v6e")
+        self.assertEqual(fp.provenance["embodied_infra_kg"], 0)
+        note = " ".join(fp.notes)
+        self.assertIn("no infrastructure uplift", note)
+        self.assertIn(f"{fp.provenance['embodied_lifetime_years']:g}-year life", note)
+
+
+class ChatWrapperTests(unittest.TestCase):
+    def test_rejects_before_dispatch(self):
+        """Findings 35 and 36: nothing is sent when the call could not be estimated or parsed."""
+        c = tc.CarbonOpenRouter.__new__(tc.CarbonOpenRouter)
+        c.key, c.pue = "x", None
+        with mock.patch.object(tc, "_http") as http:
+            with self.assertRaises(ValueError):
+                c.chat("meta-llama/llama-3.1-8b-instruct", [], stream=True)
+            with self.assertRaises(ValueError):
+                c.chat("meta-llama/llama-3.1-8b-instruct", [], hardware="h1000")
+            with self.assertRaises(ValueError):
+                c.chat("openai/gpt-5", [])
+            http.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

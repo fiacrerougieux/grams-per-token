@@ -558,17 +558,30 @@ def _combine_log_rss(mid: float, factors: list[tuple[float, float, float]]) -> t
 
     Reduces to the exact bound when only one factor has spread; prevents multiplying
     every worst-case corner simultaneously into unrealistically wide bands.
+
+    Zero endpoints are kept: a factor whose low is 0 (e.g. a carbon-free candidate) makes the
+    combined low 0, and a factor whose mid is 0 but high is positive keeps a positive high
+    (that factor's high, times the other factors' upward spread).
     """
-    if mid <= 0:
-        return (0.0, 0.0)
     s_lo = 0.0
     s_hi = 0.0
+    zero_low = False
+    abs_hi = 1.0
+    has_zero_mid = False
     for lo, m, hi in factors:
-        if m > 0 and lo > 0 and lo < m:
-            s_lo += math.log(m / lo) ** 2
-        if m > 0 and hi > m:
-            s_hi += math.log(hi / m) ** 2
-    return (mid * math.exp(-math.sqrt(s_lo)), mid * math.exp(math.sqrt(s_hi)))
+        if m > 0:
+            if lo <= 0:
+                zero_low = True
+            elif lo < m:
+                s_lo += math.log(m / lo) ** 2
+            if hi > m:
+                s_hi += math.log(hi / m) ** 2
+        else:
+            has_zero_mid = True
+            abs_hi *= max(hi, 0.0)
+    if mid <= 0:
+        return (0.0, abs_hi * math.exp(math.sqrt(s_hi)) if has_zero_mid else 0.0)
+    return (0.0 if zero_low else mid * math.exp(-math.sqrt(s_lo)), mid * math.exp(math.sqrt(s_hi)))
 
 
 def _interp_curve(curve: list[list[float]], target_tps: float) -> float:
@@ -728,8 +741,10 @@ def contract_views(provider: str | None, zone_grid: list[tuple[str, dict]],
            "via_host": proc.get("via_host"), "hourly_cfe": None}
     valid = [(z, g) for z, g in zone_grid if g.get("carbonIntensity") is not None]
     regions = [z.split(":", 1)[1] if ":" in z else None for z, _ in valid]
-    if (proc.get("hourly_cfe") == "google" and valid
-            and all(z.startswith("gcp:") for z, _ in valid) and all(r in GOOGLE_CFE for r in regions)):
+    # Every original candidate must be a disclosed Google region with intensity data; a band over the
+    # survivors alone would drop the unresolved candidates silently.
+    all_ok = len(valid) == len(zone_grid) and all(z.startswith("gcp:") for z, _ in zone_grid)
+    if (proc.get("hourly_cfe") == "google" and valid and all_ok and all(r in GOOGLE_CFE for r in regions)):
         los, mids = [], []
         for (z, g), r in zip(valid, regions):
             lo, mid = cfe_intensity(float(g["carbonIntensity"]), GOOGLE_CFE[r])
@@ -1718,8 +1733,9 @@ class Footprint:
     usage_g_high: float = 0.0             # dirtiest zone, high energy band
     usage_g_mid: float = 0.0
     embodied_g: float = 0.0
-    g_per_out_token_mid: float = 0.0
-    g_per_out_token_low: float = 0.0
+    # None when the call produced no output tokens (prefill-only or cancelled): no per-output metric.
+    g_per_out_token_mid: float | None = 0.0
+    g_per_out_token_low: float | None = 0.0
     g_per_out_token_high: float = 0.0
     location_confidence: str = "unknown"
     notes: list[str] = field(default_factory=list)
@@ -1795,8 +1811,10 @@ class Footprint:
                 f"  energy {self.energy_wh*1000:.2f} mWh{e_rng}  |  grid gCO2e/kWh: {z}\n"
                 f"  usage, location-based {self.usage_g_low*1000:.3f}–{self.usage_g_high*1000:.3f} mg (mid {self.usage_g_mid*1000:.3f})"
                 f"  + embodied {self.embodied_g*1000:.3f} mg\n"
-                f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
-                f" (mid {self.g_per_out_token_mid*1e6:.2f})  [location: {self.location_confidence}]\n"
+                + (f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
+                   f" (mid {self.g_per_out_token_mid*1e6:.2f})"
+                   if self.g_per_out_token_mid is not None else "  no output tokens: per-output-token figure not defined")
+                + f"  [location: {self.location_confidence}]\n"
                 f"{cov}{split_line}{gf_line}{dq_line}{prov_line}{ix_line}"
                 + "".join(f"\n  note: {n}" for n in self.notes))
 
@@ -1813,9 +1831,19 @@ def data_quality(provenance: dict, location_confidence: str) -> dict[str, int]:
     report; they describe the inputs, they do not change the range.
     """
     live = provenance.get("grid_live_share", 0.0)
-    grid_q = 1 if live >= 1.0 else (2 if live >= 0.5 else 3)
-    if location_confidence.startswith("unknown"):
-        grid_q += 1
+    freshness_q = 1 if live >= 1.0 else (2 if live >= 0.5 else 3)
+    lc = location_confidence.lower()
+    if lc == "user-specified" or "pinned" in lc:
+        loc_q = 1
+    elif "unknown" in lc:
+        loc_q = 5
+    elif "region" in lc:
+        loc_q = 2
+    else:
+        loc_q = 3
+    # A live reading for a zone the request may not have used is not a measurement of this case:
+    # the grid score is the worse of data freshness and location certainty.
+    grid_q = max(freshness_q, loc_q)
     pue_src = str(provenance.get("pue_source", "default_band"))
     hw_src = str(provenance.get("hardware_source", ""))
     if hw_src in {"user", "provider_model_override"}:
@@ -1830,6 +1858,7 @@ def data_quality(provenance: dict, location_confidence: str) -> dict[str, int]:
     return {
         "energy": _DQ_TIER.get(provenance.get("energy_tier"), 4),
         "grid": min(grid_q, 5),
+        "location": loc_q,
         "PUE": 3 if pue_src.startswith("class:") else _DQ_PUE.get(pue_src, 4),
         "hardware": hw_q,
         "model_size": size_q,
@@ -1850,8 +1879,8 @@ def _grid_factor_provenance(valid_grid: list[dict]) -> dict:
             name, year = parts[1], (parts[2] if len(parts) > 2 else "?")
             srcs.add(f"{name} {year} annual")
         else:
-            year = (g.get("datetime") or "")[:4] or "?"
-            srcs.add(f"{src.split()[0]} {year} live")
+            status = "forecast" if ("forecast" in src.lower() or g.get("is_forecast")) else "actual"
+            srcs.add(f"{src} {status} at {g.get('datetime') or '?'}")
     return {
         "basis": next(iter(bases)) if len(bases) == 1 else "mixed lifecycle/direct",
         "sources": sorted(srcs),
@@ -1883,12 +1912,25 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         total_b, default_active = MODELS[model]
         active_b = active_b or default_active
     active_b = active_b or total_b
-    t_in = gen.get("native_tokens_prompt") or gen.get("tokens_prompt") or 0
-    t_out = gen.get("native_tokens_completion") or gen.get("tokens_completion") or 0
-    p_det = (usage or {}).get("prompt_tokens_details") or {}
+    usage = usage or {}
+
+    def _first(*vals):
+        for v in vals:
+            if v is not None:
+                return int(v)
+        return 0
+
+    # Generation metadata first; the chat response's usage block when the metadata lacks counts.
+    t_in = _first(gen.get("native_tokens_prompt"), gen.get("tokens_prompt"), usage.get("prompt_tokens"))
+    t_out = _first(gen.get("native_tokens_completion"), gen.get("tokens_completion"), usage.get("completion_tokens"))
+    p_det = usage.get("prompt_tokens_details") or {}
+    c_det = usage.get("completion_tokens_details") or {}
     t_cached = gen.get("native_tokens_cached")
     if t_cached is None:
         t_cached = p_det.get("cached_tokens") or 0
+    if t_cached > t_in:
+        notes.append(f"cached tokens ({t_cached}) exceed prompt tokens ({t_in}); capped at the prompt length")
+        t_cached = t_in
     t_cache_write = p_det.get("cache_write_tokens") or 0
     t_in_uncached = max(0, t_in - t_cached)
 
@@ -1938,9 +1980,12 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         gen_s = pred_s
     elif is_streamed and gen_ms > 0 and t_out >= 16:
         streamed_tps = t_out / (gen_ms / 1000.0)
-    t_reason = min(int(gen.get("native_tokens_reasoning") or 0), t_out)
-    if gen.get("native_tokens_reasoning"):
-        notes.append(f"{gen['native_tokens_reasoning']} reasoning tokens reported (verified included in native_tokens_completion)")
+    raw_reason = gen.get("native_tokens_reasoning")
+    if raw_reason is None:
+        raw_reason = c_det.get("reasoning_tokens")
+    t_reason = min(int(raw_reason or 0), t_out)
+    if raw_reason:
+        notes.append(f"{raw_reason} reasoning tokens reported (included in completion tokens)")
 
     if zones:
         conf = "user-specified"
@@ -2027,7 +2072,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         (e_req_low, e_req, e_req_high),
         (i_lo, i_mid, i_hi),
     ])
-    denom = max(t_out, 1)
+    denom = t_out if t_out > 0 else None
 
     if is_unlisted_model:
         notes.append("closed/unlisted model: parameter counts are user-estimated (widened -35%/+55% size band via log-RSS)")
@@ -2069,9 +2114,12 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         notes.append(
             f"opt-in speculative decoding ({est['speculative_mode']}): {est['speculative_mult']:.2f}x decode multiplier at B={est['batch']} (arXiv:2610.40287)"
         )
+    infra_s = ("racks/network/building +25–40%" if est["embodied_infra_kg"] > 0
+               else "facility already inside the hardware LCA, no infrastructure uplift")
     notes.append(
         f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized embodied (GPUs, host, "
-        f"racks/network/building +25–40%; excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
+        f"{infra_s}; {est['embodied_lifetime_years']:g}-year life; excludes training & water); idle headroom 1.00–1.11x "
+        f"(high never stacks 1.25x on low-batch), PUE {pue_source}"
     )
 
     cviews = None if conf == "user-specified" else contract_views(
@@ -2152,9 +2200,9 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
 
     return Footprint(
         model, provider, t_in, t_out, e_req, grid_vals, lo, hi, mid, est["embodied_g_mid"],
-        (mid + est["embodied_g_mid"]) / denom,
-        (lo + est["embodied_g_low"]) / denom,
-        (hi + est["embodied_g_high"]) / denom,
+        (mid + est["embodied_g_mid"]) / denom if denom else None,
+        (lo + est["embodied_g_low"]) / denom if denom else None,
+        (hi + est["embodied_g_high"]) / denom if denom else None,
         conf, notes,
         tokens_in_uncached=t_in_uncached,
         tokens_in_cached=t_cached,
@@ -2190,6 +2238,14 @@ def _pinned_tag(provider_pref: dict | None) -> str | None:
 
 
 # ----------------------------------------------------------------------------
+class FootprintError(RuntimeError):
+    """Estimation failed after a successful paid call; .response holds the chat response."""
+
+    def __init__(self, msg: str, response: dict):
+        super().__init__(msg)
+        self.response = response
+
+
 class CarbonOpenRouter:
     """Drop-in-ish wrapper: chat() returns (response, Footprint)."""
 
@@ -2217,14 +2273,36 @@ class CarbonOpenRouter:
              quantization: str | None = None, hardware: str | None = None,
              serving_regime: str = "single_node", batch: int | None = None,
              speculative: str | None = None, **kw):
+        """Send one chat completion and estimate its footprint.
+
+        Inputs the estimator can check locally are validated before the paid call. If estimation
+        still fails afterwards, the response is kept: the error is raised as FootprintError
+        carrying .response.
+        """
+        if kw.get("stream"):
+            raise ValueError("stream=True is not supported by chat(): it parses one JSON response. "
+                             "Stream with your own client and pass the generation record to footprint().")
+        if hardware is not None:
+            hw_specs = PROVIDER_HARDWARE.get("hardware", {})
+            if hardware.lower() not in hw_specs:
+                raise ValueError(f"Unknown hardware {hardware!r}; expected one of {sorted(hw_specs)}")
+        canon = resolve_model_id(model)
+        if canon not in MODELS and total_b is None:
+            raise ValueError(f"No parameter count for {model!r}; pass total_b= and active_b= before calling.")
+        if serving_regime not in SERVING_REGIME_BATCH:
+            raise ValueError(f"Unknown serving_regime {serving_regime!r}")
         resp = _http(f"{OPENROUTER}/chat/completions", self._h(), {"model": model, "messages": messages, **kw})
-        gen = self.generation(resp["id"])
-        tag = _pinned_tag(kw.get("provider"))
-        return resp, footprint(gen, total_b, active_b, zones, self.pue,
-                               endpoint_tag=tag, quantization=quantization,
-                               usage=resp.get("usage"), hardware=hardware,
-                               serving_regime=serving_regime, batch=batch,
-                               speculative=speculative)
+        try:
+            gen = self.generation(resp["id"])
+            tag = _pinned_tag(kw.get("provider"))
+            fp = footprint(gen, total_b, active_b, zones, self.pue,
+                           endpoint_tag=tag, quantization=quantization,
+                           usage=resp.get("usage"), hardware=hardware,
+                           serving_regime=serving_regime, batch=batch,
+                           speculative=speculative)
+        except Exception as e:
+            raise FootprintError(f"request succeeded but the footprint could not be estimated: {e}", resp) from e
+        return resp, fp
 
 
 if __name__ == "__main__":
