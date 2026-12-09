@@ -910,8 +910,10 @@ function combineLogRss(mid,factors){
 }
 function rowItJ(r){
  const useIt=r[3]==="it",mult=useIt?1:((HW[r[0]]&&HW[r[0]].itRatio)||IT_RATIO[1]);
- const p25=r[4]*mult,p50=r[5]*mult,p75=r[6]*mult;
- return[Math.min(p25,p50),p50,Math.max(p75,p50),useIt?"it_modeled":("gpu_measured_x"+mult.toFixed(2))];
+ const p25=r[4]*mult,p50=r[5]*mult,p75=r[6]*mult,k=1.645/0.6745;
+ // p25-p75 widened to a 5-95% interval (lognormal) so every band shares one quantile basis.
+ const lo=p50>0&&p25>0?p50*Math.pow(Math.min(p25,p50)/p50,k):Math.min(p25,p50),hi=p50>0?p50*Math.pow(Math.max(p75,p50)/p50,k):Math.max(p75,p50);
+ return[lo,p50,hi,useIt?"it_modeled":("gpu_measured_x"+mult.toFixed(2))];
 }
 function pickRow(rows,gpu,scen,qBits,targetHwMid=null,targetFp4=null,isMoe=true){
  let c=gpu?rows.filter(r=>r[0]===gpu):rows;

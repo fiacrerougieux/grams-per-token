@@ -943,11 +943,14 @@ def hw_it_to_gpu_ratio(gpu_family: str | None) -> float:
     return IT_TO_GPU_RATIO
 
 
+Z90 = 1.645  # standard-normal quantile of a 5-95% interval
+
+
 def _row_it_j(row: dict) -> tuple[float, float, float, str, float | None]:
     """Return (lo, mid, hi, basis_label, median_tps) in IT J/out-tok (no PUE, no idle).
 
-    Reads every measured row consistently at p50 with p25-p75 interquartile spread
-    (falling back to p10/p90 only if p25/p75 are absent). Where a row is GPU-only,
+    Reads every measured row at p50. The p25-p75 spread (p10/p90 if absent) is widened to a
+    5-95% interval so it combines with the other bands on the same quantile basis. Where a row is GPU-only,
     applies the per-system it_to_gpu_ratio from data/provider_hardware.json.
     """
     basis = row["basis"]
@@ -955,11 +958,18 @@ def _row_it_j(row: dict) -> tuple[float, float, float, str, float | None]:
     mult_mid = 1.0 if use_it else hw_it_to_gpu_ratio(row.get("gpu_family"))
     pref = "it_j_" if use_it else "gpu_j_"
     p50 = float(row[f"{pref}p50"]) * mult_mid
-    p25 = float(row.get(f"{pref}p25", row[f"{pref}p10"])) * mult_mid
-    p75 = float(row.get(f"{pref}p75", row[f"{pref}p90"])) * mult_mid
+    has_iqr = row.get(f"{pref}p25") is not None and row.get(f"{pref}p75") is not None
+    p_lo = float(row[f"{pref}p25"] if has_iqr else row[f"{pref}p10"]) * mult_mid
+    p_hi = float(row[f"{pref}p75"] if has_iqr else row[f"{pref}p90"]) * mult_mid
+    # Every band combined by _combine_log_rss and compared by the router is a 5-95% interval.
+    # Widen the measured quantiles to that coverage in log space (lognormal assumption):
+    # p25/p75 sit 0.6745 sigma from the median, p10/p90 sit 1.2816 sigma.
+    k = Z90 / (0.6745 if has_iqr else 1.2816)
+    lo = p50 * (min(p_lo, p50) / p50) ** k if p50 > 0 and p_lo > 0 else min(p_lo, p50)
+    hi = p50 * (max(p_hi, p50) / p50) ** k if p50 > 0 else max(p_hi, p50)
     basis_label = basis if use_it else f"gpu_measured_x{mult_mid:.2f}"
     med_tps = row.get("interactivity_tok_s_p50")
-    return (min(p25, p50), p50, max(p75, p50), basis_label, round(float(med_tps), 1) if med_tps else None)
+    return (lo, p50, hi, basis_label, round(float(med_tps), 1) if med_tps else None)
 
 
 def _streamed_speed_sensitivity_j(row: dict, streamed_tps: float | None) -> float | None:

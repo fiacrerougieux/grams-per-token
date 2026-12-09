@@ -842,7 +842,11 @@ def compare_policies(scores: list[EndpointScore], *, strategy: str = "high") -> 
             blind_entry = {
                 "tag": "carbon_blind_equal_weight",
                 "n_endpoints": len(scores),
-                "disagrees_with_carbon": len(scores) > 1,
+                # Evidence, not a count: a uniform carbon-blind pick disagrees only when its expected
+                # carbon exceeds the carbon pick's by more than 1%; identical endpoints agree.
+                "disagrees_with_carbon": mean_mid > fc_win.carbon_g_mid * 1.01,
+                "selection_prob_carbon_equivalent": round(
+                    sum(1 for m in mids if m <= fc_win.carbon_g_mid * 1.01) / len(mids), 3),
                 "carbon_g_mid": mean_mid,
                 "carbon_g_high": mean_hi,
                 "task_cost_usd": mean_cost,
