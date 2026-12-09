@@ -76,7 +76,7 @@ security add-generic-password -s eia-api-key -a "$USER" -w
 | Item | Included | Notes |
 |---|---|---|
 | Operational electricity (GPU, host, idle, PUE) | Yes | Measured InferenceX sweeps where available; ML.ENERGY v3 two-term decode + additive model-config KV decode law (`KV_BETA_J_PER_GB * K_KV * L_bar`) + routing-aware MoE coverage + FLOP prefill otherwise; optional `--speculative {mtp,eagle}` and `--regime {single_node,interactive,single_stream,agentic_single_stream,large_ep}`; independent factors combined via log-space RSS |
-| Hardware embodied emissions | Yes | Hardware-specific GPU (NVIDIA ISO 14067 PCFs) + host chassis manufacturing amortized over 5 years (4-6 yr band) with fleet idle allocation (`embodied_g`) |
+| Hardware embodied emissions | Yes | Hardware-specific GPU (NVIDIA ISO 14067 PCFs) + host chassis manufacturing, plus 25–40% for racks, networking and the data-centre building (`INFRA_EMBODIED_UPLIFT_BAND`, arXiv:2608.06733; not added where a hardware LCA already includes them, as for Google TPUs), amortized over 5 years (4-6 yr band) with fleet idle allocation (`embodied_g`) |
 | Reasoning / chain-of-thought tokens | Yes | Included in OpenRouter's `native_tokens_completion` count; noted when `native_tokens_reasoning` is reported |
 | Model training amortization | No | Not attributed per inference call |
 | Datacenter cooling water (WUE) | No | Rarely disclosed at site level |
@@ -92,23 +92,25 @@ No standard yet defines how to calculate grams CO2e per token of LLM inference, 
 |---|---|
 | **E** energy | GPU energy (`estimate_it_energy()`, `energy()`) × host overhead `IT_TO_GPU_RATIO` (1.40, band 1.30–1.50) × idle and reserved capacity `IDLE_OVERHEAD_MID` (1.11; SCI counts provisioned, not only busy, hardware) × facility PUE (`provider_pue_band()`) |
 | **I** intensity | Location-based, average, lifecycle grid intensity (`grid.intensity()`), blended with reported on-site gas (`blend_zone_intensity()`) |
-| **M** embodied | NVIDIA ISO 14067 GPU footprints (`GPU_EMBODIED_KG`) plus host chassis (`SERVER_EMBODIED_KG`), amortised over 4–6 years by generation time (`embodied_g`) |
-| **R** functional unit | Per request, per output token (`g_per_out_token_*`) and per task |
+| **M** embodied | NVIDIA ISO 14067 GPU footprints (`GPU_EMBODIED_KG`) plus host chassis (`SERVER_EMBODIED_KG`), times 1.25–1.40 for racks, networking and building (`INFRA_EMBODIED_UPLIFT_BAND`), amortised over 4–6 years by generation time (`embodied_g`) |
+| **R** functional unit | Per request, per output token (`g_per_out_token_*`), per million input and output tokens (`g_per_mtok`), and per task |
 
 As SCI requires, PPAs, renewable certificates and offsets never enter the estimate; they appear only in the separate provider-contracts view.
 
 **ITU-T L.1801 (02/2026), identical to ETSI ES 204 135.** The estimate claims *partial compliance*. Compliance statement:
 
 - *Functional unit:* one request (prompt tokens, cached prompt tokens, generated tokens including reasoning), also reported per output token and per task.
-- *System boundary:* use stage (inference electricity, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs and servers.
+- *System boundary:* use stage (inference electricity, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.
+- *Allocation:* each request's grams are split across prompt, cached prompt, visible output and reasoning tokens in proportion to modelled energy (`token_split_g`): prefill to prompt tokens, cache reads to cached tokens, decode to generated tokens, divided between output and reasoning by token count. The same split gives grams per million input and output tokens (`g_per_mtok`), the unit company AI-use reports use. On the ML.ENERGY dense tier some prompt work is folded into decode, so there the split leans toward output.
 - *Data:* secondary and modelled data (ML.ENERGY, InferenceX and MLPerf measurements; provider-published PUE; public grid data), listed in [Data and reports](#data-and-reports). No operator-measured kWh.
-- *Emission factors:* location-based average lifecycle factors. Sources and vintages are listed in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
-- *Uncertainty and sensitivity:* low/mid/high bands combine independent factor ranges in log space. On held-out measurements they cover 78–93% of cases. See [`reports/Model validation.md`](./reports/Model%20validation.md) §5 (coverage) and §6 (component shares and sensitivity).
+- *Emission factors:* location-based average lifecycle factors. Each footprint records the basis, source and year of the factors it used (`grid_factor`); full lists are in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
+- *Data quality:* each input is scored from 1 (measured for this case) to 5 (rough default) in `data_quality`: energy (by tier), grid (live or annual, location known or not), PUE, hardware, model size and embodied. The scores are judgements, loosely after the ecoinvent pedigree matrix, and do not change the range.
+- *Uncertainty and sensitivity:* low/mid/high bands combine independent factor ranges in log space. On held-out measurements the energy range covers 78–93% of cases (`RANGE_COVERAGE`), and the CLI and calculator print this beside every result. See [`reports/Model validation.md`](./reports/Model%20validation.md) §5 (coverage) and §6 (component shares and sensitivity).
 - *Justified exceptions:*
   - Energy is modelled, not measured, because providers do not publish per-request energy.
   - Factors are location-based rather than market-based. A user holds no certificates for their own load, and under the GHG Protocol a provider's certificates count only for the provider.
   - Training is excluded and not reported separately, because model developers do not publish training energy per model.
-  - Not included: end-of-life, network transmission, end-user devices, cooling water, and grid transmission and distribution losses.
+  - Not included: end-of-life, network transmission, end-user devices, cooling water, and grid transmission and distribution losses (`grid_factor["td_losses"] == "excluded"`).
 
 **Data-centre and electricity accounting.**
 - PUE follows ISO/IEC 30134-2's definition. Provider figures are used as published, without checking their measurement category.

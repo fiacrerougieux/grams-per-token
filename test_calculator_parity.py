@@ -97,6 +97,8 @@ const out = CASES.map(c => {
     e_lo: meterLo, e_mid: meter, e_hi: meterHi,
     g_lo: useLo, g_mid: useMid, g_hi: useHi,
     emb_mid: e.emb / 1000,
+    split: (() => { const t = tokenSplit(e, useMid + e.emb / 1000, c.uncached_in + c.cached_in, c.out_tokens);
+      return [t.unc, t.cac, t.gen]; })(),
     cv: (() => { const cv = contractView(p, {meter, meterLo, meterHi});
       return cv ? {m: cv.m, h: cv.h ? [cv.h.gLo / 1000, cv.h.gMid / 1000, cv.h.gHi / 1000] : null} : null; })(),
   };
@@ -138,6 +140,15 @@ console.log(JSON.stringify(out));
                             rel, tol,
                             f"{c['name']} {key}: JS={jr[key]:.6f} vs PY={py_val:.6f} (rel={rel*100:.2f}% > {tol*100:.1f}%)",
                         )
+
+                    # Token-type split (energy-share allocation of operational + embodied grams).
+                    ts = fp.token_split_g
+                    for js_v, py_v, lbl in zip(jr["split"],
+                                               (ts["input_uncached"], ts["input_cached"], ts["output"] + ts["reasoning"]),
+                                               ("input_uncached", "input_cached", "generated")):
+                        if py_v < 1e-12 and js_v < 1e-12:
+                            continue
+                        self.assertLessEqual(abs(js_v - py_v) / max(py_v, 1e-12), tol, f"{c['name']} split {lbl}: JS={js_v} PY={py_v}")
 
                     # Provider-contracts overlay: same matching type, same hourly-CFE band where one exists.
                     cv = fp.contract_views

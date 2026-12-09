@@ -138,7 +138,8 @@ def build_generated_block() -> str:
     lines.append(
         f"const A={tc.ALPHA},BE={tc.BETA},G={tc.GAMMA},"
         f"LIFE={tc.LIFETIME_S},LIFE_LO={tc.LIFETIME_S_LOW},LIFE_HI={tc.LIFETIME_S_HIGH},"
-        f"SRV_EMB_KG={tc.SERVER_EMBODIED_KG},GPU_EMB_KG={tc.GPU_EMBODIED_KG};"
+        f"SRV_EMB_KG={tc.SERVER_EMBODIED_KG},GPU_EMB_KG={tc.GPU_EMBODIED_KG},"
+        f"INFRA_UP={_js(list(tc.INFRA_EMBODIED_UPLIFT_BAND))},COVERAGE={_js(list(tc.RANGE_COVERAGE))};"
     )
     lines.append(
         f"const D_AW={tc.DENSE_A_W_J_PER_GB},D_C={tc.DENSE_C_J_PER_B_TOK_H100},"
@@ -200,6 +201,7 @@ def build_generated_block() -> str:
             "gpuEmbKg": sp["gpu_embodied_kg"],
             "srvEmbKg": sp["server_embodied_kg"],
             "lifeYr": sp.get("lifetime_years", tc.LIFETIME_YEARS_BAND[1]),
+            "allIn": bool(sp.get("embodied_includes_host_and_dc")),
             "fp4": bool(sp["fp4_native"]),
             "moe": sp["mult_moe"],
             "dense": sp["mult_dense"],

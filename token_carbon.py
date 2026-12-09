@@ -113,6 +113,13 @@ PROVIDER_LIFETIME_YEARS: dict[str, float] = {
     "Google AI Studio": 6.0,
 }
 LIFETIME_S = 5 * 365 * 24 * 3600
+# Racks, networking and data-centre building on top of GPU + host chassis embodied carbon
+# (arXiv:2608.06733 corporate AI framework: +25-40%). Not applied where the hardware LCA already
+# includes host and data centre (Google TPU cradle-to-grave, `embodied_includes_host_and_dc`).
+INFRA_EMBODIED_UPLIFT_BAND = (1.25, 1.325, 1.40)
+# Share of validation cases whose measured energy fell inside the modelled low-high energy range
+# (reports/Model validation.md §5: ML.ENERGY dense B200 78.4%, H100 92.2%, InferenceX MoE 93.3%).
+RANGE_COVERAGE = (0.78, 0.93)
 LIFETIME_S_LOW = 6 * 365 * 24 * 3600   # 6 yr -> lower embodied/s
 LIFETIME_S_HIGH = 4 * 365 * 24 * 3600  # 4 yr -> higher embodied/s
 
@@ -1101,11 +1108,13 @@ def _embodied_profile_detailed(
         if band and len(band) == 3:
             mem_req = MEM_OVERHEAD * total_b * quant_bits / 8.0
             slots = 2 ** math.ceil(math.log2(max(1, math.ceil(mem_req / GPU_MEM_GB))))
+            u_lo, u_mid, u_hi = INFRA_EMBODIED_UPLIFT_BAND
             return {
                 "gpus": float(slots),
-                "emb_kg_low": slots * float(band[0]),
-                "emb_kg_mid": slots * float(band[1]),
-                "emb_kg_high": slots * float(band[2]),
+                "emb_kg_low": slots * float(band[0]) * u_lo,
+                "emb_kg_mid": slots * float(band[1]) * u_mid,
+                "emb_kg_high": slots * float(band[2]) * u_hi,
+                "infra_kg_mid": slots * float(band[1]) * (u_mid - 1.0),
                 "lifetime_years": LIFETIME_YEARS_BAND[1],
                 "embodied_basis": prof.get("embodied_status", "unreported_proxy"),
             }
@@ -1114,6 +1123,7 @@ def _embodied_profile_detailed(
     mem_req = MEM_OVERHEAD * total_b * quant_bits / 8.0
     avg_gpus = 0.0
     emb_kg = 0.0
+    infra_base_kg = 0.0
     bases: set[str] = set()
     hw_life_yrs: list[float] = []
     for g, wt in w_map.items():
@@ -1125,6 +1135,8 @@ def _embodied_profile_detailed(
         gpus_g = 2 ** math.ceil(math.log2(max(1, math.ceil(mem_req / mem_gb))))
         avg_gpus += wt * gpus_g
         emb_kg += wt * ((gpus_g / 8.0) * srv_kg + gpus_g * gpu_kg)
+        if not spec.get("embodied_includes_host_and_dc"):
+            infra_base_kg += wt * ((gpus_g / 8.0) * srv_kg + gpus_g * gpu_kg)
         bases.add(str(spec.get("embodied_basis", "primary_pcf")))
         if spec.get("lifetime_years"):
             hw_life_yrs.append(float(spec["lifetime_years"]))
@@ -1134,11 +1146,13 @@ def _embodied_profile_detailed(
         life_yr = PROVIDER_LIFETIME_YEARS[provider]
     else:
         life_yr = LIFETIME_YEARS_BAND[1]
+    u_lo, u_mid, u_hi = INFRA_EMBODIED_UPLIFT_BAND
     return {
         "gpus": avg_gpus,
-        "emb_kg_low": emb_kg,
-        "emb_kg_mid": emb_kg,
-        "emb_kg_high": emb_kg,
+        "emb_kg_low": emb_kg + infra_base_kg * (u_lo - 1.0),
+        "emb_kg_mid": emb_kg + infra_base_kg * (u_mid - 1.0),
+        "emb_kg_high": emb_kg + infra_base_kg * (u_hi - 1.0),
+        "infra_kg_mid": infra_base_kg * (u_mid - 1.0),
         "lifetime_years": life_yr,
         "embodied_basis": next(iter(bases)) if len(bases) == 1 else "mixed_" + "+".join(sorted(bases)),
     }
@@ -1166,7 +1180,8 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
            lifetime_s: float = LIFETIME_S,
            kv_bytes_per_tok: float | None = None,
            kv_local_bytes_per_tok: float = 0.0,
-           kv_window: float = 0.0) -> Energy:
+           kv_window: float = 0.0,
+           infra_uplift: float = INFRA_EMBODIED_UPLIFT_BAND[1]) -> Energy:
     """H100 baseline energy: two-term dense/MoE decode + additive KV law + FLOP prefill + host."""
     u = max(0, uncached_in_tokens)
     c = max(0, cached_in_tokens)
@@ -1234,7 +1249,7 @@ def energy(total_b: float, active_b: float, out_tokens: int, gen_time_s: float,
     else:
         e_rest = (gen_time_s / 3600) * SERVER_NON_GPU_W * (gpus / 8) / batch
         e_server = (e_rest + e_gpu_total) * idle_overhead
-    embodied_kg = (gpus / 8) * server_embodied_kg + gpus * gpu_embodied_kg
+    embodied_kg = ((gpus / 8) * server_embodied_kg + gpus * gpu_embodied_kg) * infra_uplift
     emb_g = gen_time_s / (batch * lifetime_s) * embodied_kg * 1000 * idle_overhead
     return Energy(
         gpus, active_b, gen_time_s, e_gpu_total, e_server, emb_g, quant_bits,
@@ -1610,11 +1625,14 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
         "it_wh_mid": it_mid,
         "it_wh_high": it_hi,
         "prefill_it_wh": prefill_it_mid,
+        "cache_read_share_of_prefill": (e_mid_h100.cache_read_wh / e_mid_h100.prefill_wh
+                                        if e_mid_h100.prefill_wh > 0 else 0.0),
         "embodied_g_low": emb_lo,
         "embodied_g_mid": emb_mid,
         "embodied_g_high": emb_hi,
         "hw_gpus": round(hw_gpus, 2),
         "embodied_kg": round(hw_emb_kg, 1),
+        "embodied_infra_kg": round(emb_prof.get("infra_kg_mid", 0.0), 1),
         "embodied_basis": emb_prof["embodied_basis"],
         "embodied_lifetime_years": emb_prof["lifetime_years"],
         "energy_tier": tier,
@@ -1670,6 +1688,11 @@ class Footprint:
     idle_overhead: float = IDLE_OVERHEAD_MID
     provenance: dict = field(default_factory=dict)
     contract_views: dict | None = None    # provider renewable claims (accounting overlay; never changes usage_g_*)
+    tokens_reasoning: int = 0
+    token_split_g: dict = field(default_factory=dict)   # mid grams by token type (energy-share allocation)
+    g_per_mtok: dict = field(default_factory=dict)      # {"input"|"output": (low, mid, high)} gCO2e per million tokens
+    grid_factor: dict = field(default_factory=dict)     # emission-factor provenance (basis, sources, years, losses)
+    data_quality: dict = field(default_factory=dict)    # 1 (measured for this case) .. 5 (rough default) per input
 
     def summary(self) -> str:
         z = ", ".join(f"{x['zone']}={x['carbonIntensity']:.0f} ({x['source'].split()[0]})" for x in self.zones
@@ -1700,14 +1723,94 @@ class Footprint:
             prov_line = (f"\n  provenance: grid {pr.get('grid_live_zones', 0)}/{pr.get('grid_total_zones', 0)} "
                          f"live ({pct}%), PUE {pr.get('pue_source')}, quant {pr.get('quant_source')} ({q_tag}), "
                          f"hw {hw_s}, energy T{pr.get('energy_tier', '?')}:{pr.get('energy_source')}{ix_ref}")
+        split_line = ""
+        if self.token_split_g:
+            ts = self.token_split_g
+            parts = [("prompt", ts.get("input_uncached", 0.0)), ("cached prompt", ts.get("input_cached", 0.0)),
+                     ("output", ts.get("output", 0.0)), ("reasoning", ts.get("reasoning", 0.0))]
+            split_line = ("\n  by token type (mid): "
+                          + ", ".join(f"{k} {v*1000:.3f} mg" for k, v in parts if v > 0 or k == "output"))
+            mt = [f"{k} {v[0]:.2f}–{v[2]:.2f} g (mid {v[1]:.2f})" for k, v in self.g_per_mtok.items() if v]
+            if mt:
+                split_line += "\n  per million tokens: " + ", ".join(mt)
+        gf_line = ""
+        if self.grid_factor:
+            gf = self.grid_factor
+            gf_line = (f"\n  grid factor: {gf['basis']}, location-based, "
+                       f"{', '.join(gf['sources'])}; grid transmission losses {gf['td_losses']}")
+        dq_line = ""
+        if self.data_quality:
+            dq_line = ("\n  data quality (1 measured – 5 rough default): "
+                       + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in self.data_quality.items()))
+        cov = (f"  [energy range held the measured value in {RANGE_COVERAGE[0]*100:.0f}–{RANGE_COVERAGE[1]*100:.0f}% "
+               f"of validation cases]")
         return (f"{self.model}{est_tag} via {self.provider}: {self.tokens_out} out / {self.tokens_in} in{cache_s} tokens\n"
                 f"  energy {self.energy_wh*1000:.2f} mWh{e_rng}  |  grid gCO2e/kWh: {z}\n"
                 f"  usage, location-based {self.usage_g_low*1000:.3f}–{self.usage_g_high*1000:.3f} mg (mid {self.usage_g_mid*1000:.3f})"
                 f"  + embodied {self.embodied_g*1000:.3f} mg\n"
                 f"  ≈ {self.g_per_out_token_low*1e6:.2f}–{self.g_per_out_token_high*1e6:.2f} µgCO2e/out-token"
-                f" (mid {self.g_per_out_token_mid*1e6:.2f})  [location: {self.location_confidence}]"
-                f"{prov_line}{ix_line}"
+                f" (mid {self.g_per_out_token_mid*1e6:.2f})  [location: {self.location_confidence}]\n"
+                f"{cov}{split_line}{gf_line}{dq_line}{prov_line}{ix_line}"
                 + "".join(f"\n  note: {n}" for n in self.notes))
+
+
+_DQ_PUE = {"published_region": 1, "published": 2, "facility_scoped": 2, "user": 2, "default_band": 4}
+_DQ_TIER = {1: 2, 2: 2, 3: 3, 4: 3, 5: 4}
+_DQ_EMBODIED = {"primary_pcf": 2, "primary_lca_all_in": 2, "component_extrapolated": 3, "unreported_proxy": 4}
+
+
+def data_quality(provenance: dict, location_confidence: str) -> dict[str, int]:
+    """Judgement scores per input, 1 = measured for this case .. 5 = rough default.
+
+    Loosely after the ecoinvent pedigree matrix and the data-quality indicators ITU-T L.1801 asks to
+    report; they describe the inputs, they do not change the range.
+    """
+    live = provenance.get("grid_live_share", 0.0)
+    grid_q = 1 if live >= 1.0 else (2 if live >= 0.5 else 3)
+    if location_confidence.startswith("unknown"):
+        grid_q += 1
+    pue_src = str(provenance.get("pue_source", "default_band"))
+    hw_src = str(provenance.get("hardware_source", ""))
+    if hw_src in {"user", "provider_model_override"}:
+        hw_q = 2
+    elif hw_src == "provider_default":
+        hw_q = 3
+    else:
+        hw_q = 4
+    emb_basis = str(provenance.get("embodied_basis", ""))
+    emb_q = max((_DQ_EMBODIED.get(b, 3) for b in emb_basis.removeprefix("mixed_").split("+")), default=3)
+    size_q = {"published": 1, "user_override": 2}.get(provenance.get("model_size_source", ""), 4)
+    return {
+        "energy": _DQ_TIER.get(provenance.get("energy_tier"), 4),
+        "grid": min(grid_q, 5),
+        "PUE": 3 if pue_src.startswith("class:") else _DQ_PUE.get(pue_src, 4),
+        "hardware": hw_q,
+        "model_size": size_q,
+        "embodied": emb_q,
+    }
+
+
+def _grid_factor_provenance(valid_grid: list[dict]) -> dict:
+    """Basis, source and year of the emission factors behind a footprint."""
+    bases: set[str] = set()
+    srcs: set[str] = set()
+    for g in valid_grid:
+        b = g.get("basis") or ""
+        bases.add("direct" if ("direct" in b and "lifecycle" not in b) else "lifecycle")
+        src = str(g.get("source") or "unknown")
+        if src.startswith("fallback-"):
+            parts = src.split("-")
+            name, year = parts[1], (parts[2] if len(parts) > 2 else "?")
+            srcs.add(f"{name} {year} annual")
+        else:
+            year = (g.get("datetime") or "")[:4] or "?"
+            srcs.add(f"{src.split()[0]} {year} live")
+    return {
+        "basis": next(iter(bases)) if len(bases) == 1 else "mixed lifecycle/direct",
+        "sources": sorted(srcs),
+        "accounting": "location-based",
+        "td_losses": "excluded",
+    }
 
 
 def footprint(gen: dict, total_b: float | None = None, active_b: float | None = None,
@@ -1788,6 +1891,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         gen_s = pred_s
     elif is_streamed and gen_ms > 0 and t_out >= 16:
         streamed_tps = t_out / (gen_ms / 1000.0)
+    t_reason = min(int(gen.get("native_tokens_reasoning") or 0), t_out)
     if gen.get("native_tokens_reasoning"):
         notes.append(f"{gen['native_tokens_reasoning']} reasoning tokens reported (verified included in native_tokens_completion)")
 
@@ -1919,8 +2023,8 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
             f"opt-in speculative decoding ({est['speculative_mode']}): {est['speculative_mult']:.2f}x decode multiplier at B={est['batch']} (arXiv:2610.40287)"
         )
     notes.append(
-        f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized server embodied "
-        f"(excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
+        f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized embodied (GPUs, host, "
+        f"racks/network/building +25–40%; excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
     )
 
     cviews = None if conf == "user-specified" else contract_views(
@@ -1963,7 +2067,40 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         "uncertainty_method": "log_rss",
         "btm_blended": bool(btm_applied_zones),
         "has_empirical_benchmark": est["inferencex_row"] is not None,
-        "lca_scope": "inference_operational_and_server_embodied",
+        "embodied_infra_kg": est["embodied_infra_kg"],
+        "range_coverage": RANGE_COVERAGE,
+        "lca_scope": "inference_operational_and_infrastructure_embodied",
+    }
+
+    # Split by token type: allocate operational + embodied grams in proportion to modelled energy
+    # (prefill to prompt tokens, cache reads to cached prompt tokens, decode to generated tokens,
+    # generated split between visible output and reasoning by token count). The ML.ENERGY dense tier
+    # folds ~0.75 prompt tokens per output token into decode, so there the split leans toward output.
+    pre_share = min(1.0, max(0.0, est["prefill_it_wh"] / est["it_wh_mid"])) if est["it_wh_mid"] > 0 else 0.0
+    cr_share = est["cache_read_share_of_prefill"]
+    out_share = 1.0 - pre_share
+    tot_mid = mid + est["embodied_g_mid"]
+    tot_lo = lo + est["embodied_g_low"]
+    tot_hi = hi + est["embodied_g_high"]
+    reason_frac = (t_reason / t_out) if t_out else 0.0
+    token_split = {
+        "input_uncached": tot_mid * pre_share * (1.0 - cr_share),
+        "input_cached": tot_mid * pre_share * cr_share,
+        "output": tot_mid * out_share * (1.0 - reason_frac),
+        "reasoning": tot_mid * out_share * reason_frac,
+    }
+    f_lo = tot_lo / tot_mid if tot_mid > 0 else 1.0
+    f_hi = tot_hi / tot_mid if tot_mid > 0 else 1.0
+
+    def _per_mtok(g_mid: float, n: int):
+        if n <= 0:
+            return None
+        v = g_mid / n * 1e6
+        return (v * f_lo, v, v * f_hi)
+
+    g_per_mtok = {
+        "input": _per_mtok(token_split["input_uncached"] + token_split["input_cached"], t_in),
+        "output": _per_mtok(token_split["output"] + token_split["reasoning"], t_out),
     }
 
     return Footprint(
@@ -1984,6 +2121,11 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         idle_overhead=IDLE_OVERHEAD_MID,
         provenance=provenance,
         contract_views=cviews,
+        tokens_reasoning=t_reason,
+        token_split_g=token_split,
+        g_per_mtok=g_per_mtok,
+        grid_factor=_grid_factor_provenance(valid_grid),
+        data_quality=data_quality(provenance, conf),
     )
 
 

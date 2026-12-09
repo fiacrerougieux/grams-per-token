@@ -354,11 +354,12 @@ footer{font-size:13px;color:var(--mute)}
   <div class="route" id="route" aria-live="polite"></div>
   <div class="strip">
    <div style="padding-bottom:28px"><div class="small mute" id="striplab" style="margin-bottom:6px"></div><div class="axis" id="axis"></div></div>
-   <div class="result"><div class="big" id="big"></div><div class="sub" id="bigsub"></div></div>
+   <div class="result"><div class="big" id="big"></div><div class="sub" id="bigsub"></div><div class="sub" id="bigcov"></div></div>
   </div>
   <ul class="notes" id="notes"></ul>
+  <p class="small mute" id="split" style="max-width:none"></p>
   <div class="contracts" id="contracts" aria-live="polite"></div>
-  <p class="small mute" style="margin-top:12px;max-width:none">Uses annual zone averages from <code>data/annual_intensity.json</code> (harmonised lifecycle basis). The Python CLI fetches live grid data when API keys are set.</p>
+  <p class="small mute" style="margin-top:12px;max-width:none">Grid factors are location-based annual averages on a lifecycle basis, from <code>data/annual_intensity.json</code>: Ember 2024–25, US EPA eGRID 2023, Canada NIR 2024 and Australia NGA 2025, with the last three converted to lifecycle using IPCC 2014 factors. Grid transmission and distribution losses are not added. The Python CLI fetches live grid data when API keys are set and scores each input's data quality from 1 to 5.</p>
   <div class="cmp-wrap" id="compare">
    <div class="cmp-head">
     <div>
@@ -622,7 +623,7 @@ footer{font-size:13px;color:var(--mute)}
     <tbody>
      <tr><td>E energy</td><td>GPU energy × host 1.40 × idle and reserved capacity 1.11 × PUE</td></tr>
      <tr><td>I intensity</td><td>Location-based, average, lifecycle grid intensity, blended with on-site gas</td></tr>
-     <tr><td>M embodied</td><td>NVIDIA ISO 14067 GPU footprints + host chassis, over 4–6 years</td></tr>
+     <tr><td>M embodied</td><td>NVIDIA ISO 14067 GPU footprints + host chassis, plus 25–40% for racks, networking and building, over 4–6 years</td></tr>
      <tr><td>R unit</td><td>Per request, per output token and per task</td></tr>
     </tbody>
    </table></div>
@@ -633,9 +634,11 @@ footer{font-size:13px;color:var(--mute)}
    <p>Partial compliance with ITU-T L.1801 (02/2026), which is identical to ETSI ES 204 135.</p>
    <ul class="gaps" style="columns:1">
     <li><b>Functional unit:</b>One request: prompt, cached prompt and generated tokens (reasoning included).</li>
-    <li><b>Boundary:</b>Use stage (GPU, host, idle capacity, facility overhead) plus cradle-to-gate GPU and server manufacturing.</li>
+    <li><b>Boundary:</b>Use stage (GPU, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.</li>
+    <li><b>Allocation:</b>Results are split across prompt, cached prompt and generated tokens in proportion to modelled energy, and also given per million input and output tokens.</li>
     <li><b>Data:</b>Secondary and modelled (ML.ENERGY, InferenceX, MLPerf, provider PUEs, public grid data). No operator-measured kWh.</li>
-    <li><b>Uncertainty:</b>Bands cover 78–93% of held-out measurements (<a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Model%20validation.md">validation</a> §5–6).</li>
+    <li><b>Uncertainty:</b>Energy bands cover 78–93% of held-out measurements (<a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Model%20validation.md">validation</a> §5–6).</li>
+    <li><b>Data quality:</b>Each input (energy, grid, PUE, hardware, model size, embodied) is scored 1–5 in the Python output; grid factors state basis, source and year.</li>
     <li><b>Exceptions:</b>Energy is modelled, because providers publish no per-request energy. Factors are location-based, because users hold no certificates for their own load. Training, end-of-life, network, end-user devices, water, and grid transmission and distribution losses are excluded.</li>
    </ul>
    <p class="small mute">Not claimed: a conformant SCI score, full L.1801 compliance, ISO 14067 conformance or certification. Background: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/AI%20inference%20carbon%20standards.md">AI inference carbon standards</a>.</p>
@@ -681,7 +684,7 @@ python3 token_carbon.py "Explain PUE" \
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // >>> BEGIN GENERATED CONSTANTS (scripts/sync_web_constants.py) >>>
-const A=1.17e-06,BE=-0.0112,G=4.05e-05,LIFE=157680000,LIFE_LO=189216000,LIFE_HI=126144000,SRV_EMB_KG=5700,GPU_EMB_KG=164;
+const A=1.17e-06,BE=-0.0112,G=4.05e-05,LIFE=157680000,LIFE_LO=189216000,LIFE_HI=126144000,SRV_EMB_KG=5700,GPU_EMB_KG=164,INFRA_UP=[1.25,1.325,1.4],COVERAGE=[0.78,0.93];
 const D_AW=0.203,D_C=0.00566,D_MIN_B=7.0,ML_REF_CTX=500.0,ML_FOLD_IN=0.75,KAPPA_MOE=3.5,KV_BETA=0.22;
 const D_B_BAND=[16,256],D_FIT=[0.75,1.0,1.35],KAPPA_BAND=[0.7,1.0,1.45],FP4_PEN=[1.0,1.0,1.0];
 const REGIMES={"single_node":[64,[16,256]],"interactive":[8,[2,32]],"single_stream":[1,[1,4]],"agentic_single_stream":[1,[1,2]]},AGENTIC_HOST=[1.21,1.5,2.14],UNSHARED_LOAD=[0.65,1.0,1.6];
@@ -695,20 +698,20 @@ const DIRECT_Z=new Set([]);
 const CLOUD={"aws:us-east-1":"US-MIDA-PJM","aws:us-east-2":"US-MIDA-PJM","aws:us-west-2":"US-NW-PACW","aws:eu-west-1":"IE","gcp:us-central1":"US-MIDW-MISO","gcp:us-east5":"US-MIDA-PJM","gcp:europe-west1":"BE","azure:swedencentral":"SE-SE3","azure:eastus":"US-MIDA-PJM","azure:eastus2":"US-MIDA-PJM"};
 const GR={"US":["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","US-SE-SOCO","US-NY-NYIS","US-NE-ISNE","US-CENT-SWPP"],"GLOBAL":["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","IE","DE","SE-SE3","FR","GB","SG"]};
 const HW={
- h100:{"lbl":"NVIDIA H100","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[1.0,1.0,1.0],"dense":[1.0,1.0,1.0]},
- h800:{"lbl":"NVIDIA H800","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.95,1.0,1.15],"dense":[0.95,1.0,1.1]},
- h200:{"lbl":"NVIDIA H200","memGb":141,"itRatio":1.51,"gpuEmbKg":237,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.65,0.67,0.9],"dense":[0.8,0.85,0.95]},
- b200:{"lbl":"NVIDIA B200","memGb":180,"itRatio":1.37,"gpuEmbKg":284,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.3,0.45,0.65],"dense":[0.45,0.62,0.75]},
- b300:{"lbl":"NVIDIA B300","memGb":288,"itRatio":1.4,"gpuEmbKg":352,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.24,0.43,0.6],"dense":[0.4,0.56,0.7]},
- gb200:{"lbl":"NVIDIA GB200","memGb":188,"itRatio":1.32,"gpuEmbKg":320,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.2,0.45,0.65],"dense":[0.35,0.55,0.7]},
- gb300:{"lbl":"NVIDIA GB300","memGb":288,"itRatio":1.32,"gpuEmbKg":385,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.18,0.4,0.6],"dense":[0.32,0.52,0.68]},
- mi355x:{"lbl":"AMD MI355X","memGb":288,"itRatio":1.33,"gpuEmbKg":352,"srvEmbKg":5700,"lifeYr":5.0,"fp4":true,"moe":[0.45,0.6,0.85],"dense":[0.55,0.72,0.9]},
- mi300x:{"lbl":"AMD MI300X","memGb":192,"itRatio":1.33,"gpuEmbKg":277,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
- mi325x:{"lbl":"AMD MI325X","memGb":256,"itRatio":1.29,"gpuEmbKg":327,"srvEmbKg":5700,"lifeYr":5.0,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
- tpu_v4:{"lbl":"Google TPU v4","memGb":32,"itRatio":1.3,"gpuEmbKg":693,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.85,1.15,1.6],"dense":[0.8,1.05,1.45]},
- tpu_v5e:{"lbl":"Google TPU v5e","memGb":16,"itRatio":1.3,"gpuEmbKg":402,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.65,0.9,1.3],"dense":[0.6,0.85,1.2]},
- tpu_v5p:{"lbl":"Google TPU v5p","memGb":95,"itRatio":1.3,"gpuEmbKg":1101,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.55,0.8,1.15],"dense":[0.55,0.78,1.1]},
- tpu_v6e:{"lbl":"Google TPU v6e","memGb":32,"itRatio":1.3,"gpuEmbKg":692,"srvEmbKg":0,"lifeYr":6.0,"fp4":false,"moe":[0.35,0.55,0.85],"dense":[0.4,0.58,0.85]}
+ h100:{"lbl":"NVIDIA H100","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":false,"moe":[1.0,1.0,1.0],"dense":[1.0,1.0,1.0]},
+ h800:{"lbl":"NVIDIA H800","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":false,"moe":[0.95,1.0,1.15],"dense":[0.95,1.0,1.1]},
+ h200:{"lbl":"NVIDIA H200","memGb":141,"itRatio":1.51,"gpuEmbKg":237,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":false,"moe":[0.65,0.67,0.9],"dense":[0.8,0.85,0.95]},
+ b200:{"lbl":"NVIDIA B200","memGb":180,"itRatio":1.37,"gpuEmbKg":284,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":true,"moe":[0.3,0.45,0.65],"dense":[0.45,0.62,0.75]},
+ b300:{"lbl":"NVIDIA B300","memGb":288,"itRatio":1.4,"gpuEmbKg":352,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":true,"moe":[0.24,0.43,0.6],"dense":[0.4,0.56,0.7]},
+ gb200:{"lbl":"NVIDIA GB200","memGb":188,"itRatio":1.32,"gpuEmbKg":320,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":true,"moe":[0.2,0.45,0.65],"dense":[0.35,0.55,0.7]},
+ gb300:{"lbl":"NVIDIA GB300","memGb":288,"itRatio":1.32,"gpuEmbKg":385,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":true,"moe":[0.18,0.4,0.6],"dense":[0.32,0.52,0.68]},
+ mi355x:{"lbl":"AMD MI355X","memGb":288,"itRatio":1.33,"gpuEmbKg":352,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":true,"moe":[0.45,0.6,0.85],"dense":[0.55,0.72,0.9]},
+ mi300x:{"lbl":"AMD MI300X","memGb":192,"itRatio":1.33,"gpuEmbKg":277,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
+ mi325x:{"lbl":"AMD MI325X","memGb":256,"itRatio":1.29,"gpuEmbKg":327,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":false,"moe":[0.9,1.2,1.5],"dense":[0.9,1.15,1.4]},
+ tpu_v4:{"lbl":"Google TPU v4","memGb":32,"itRatio":1.3,"gpuEmbKg":693,"srvEmbKg":0,"lifeYr":6.0,"allIn":true,"fp4":false,"moe":[0.85,1.15,1.6],"dense":[0.8,1.05,1.45]},
+ tpu_v5e:{"lbl":"Google TPU v5e","memGb":16,"itRatio":1.3,"gpuEmbKg":402,"srvEmbKg":0,"lifeYr":6.0,"allIn":true,"fp4":false,"moe":[0.65,0.9,1.3],"dense":[0.6,0.85,1.2]},
+ tpu_v5p:{"lbl":"Google TPU v5p","memGb":95,"itRatio":1.3,"gpuEmbKg":1101,"srvEmbKg":0,"lifeYr":6.0,"allIn":true,"fp4":false,"moe":[0.55,0.8,1.15],"dense":[0.55,0.78,1.1]},
+ tpu_v6e:{"lbl":"Google TPU v6e","memGb":32,"itRatio":1.3,"gpuEmbKg":692,"srvEmbKg":0,"lifeYr":6.0,"allIn":true,"fp4":false,"moe":[0.35,0.55,0.85],"dense":[0.4,0.58,0.85]}
 };
 const NON_GPU_BANDS={"groq":[0.8,2.5,10.0],"cerebras":[0.9,2.5,8.0],"sambanova":[0.6,1.4,5.0],"tenstorrent":[1.2,2.0,3.8]},NON_GPU_EMB={"groq":[600,1800,5000],"cerebras":[800,2400,6000],"sambanova":[500,1100,2500],"tenstorrent":[450,950,2000]},PROV_LIFE={"amazon bedrock":5.0,"claude platform on aws":5.0,"coreweave":6.0,"google":6.0,"google ai studio":6.0};
 // [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing, kvLocal=[bytesPerTok,window]|null]
@@ -858,25 +861,26 @@ function physH100(m,out,u,c,gen,b,mfu=0.50,cr=0.05,qBits=m[4],useEco=false,rMode
  }else{
   preComp=elin*u*cmP;
  }
- const pre=preComp+elin*cr*c;
+ const preCache=elin*cr*c,pre=preComp+preCache;
  const gpu=dec+pre;
  const server=(useMlDen||useRtMoe)?(gpu*IT_RATIO[1]):(gpu+gen/3600*1200*(g/8)/b);
  const rest=server-gpu;
- return{g,dec,pre,gpu,rest,server,cmP,cmD,emb:gen/(b*LIFE)*((g/8)*SRV_EMB_KG+g*GPU_EMB_KG)*1e6};
+ return{g,dec,pre,preCache,gpu,rest,server,cmP,cmD,emb:gen/(b*LIFE)*((g/8)*SRV_EMB_KG+g*GPU_EMB_KG)*INFRA_UP[1]*1e6};
 }
 function hwEmbProfile(tot,qb,weights,p=null,isNonGpu=false){
  const memReq=1.2*tot*qb/8;
  if(isNonGpu&&p&&NON_GPU_EMB[p.tag]){
   const b=NON_GPU_EMB[p.tag],slots=2**Math.ceil(Math.log2(Math.max(1,Math.ceil(memReq/80))));
-  return[slots,slots*b[1],slots*b[0],slots*b[2],5.0];
+  return[slots,slots*b[1]*INFRA_UP[1],slots*b[0]*INFRA_UP[0],slots*b[2]*INFRA_UP[2],5.0];
  }
- let avgG=0,embKg=0;const lifeYrs=[];
+ let avgG=0,embKg=0,infKg=0;const lifeYrs=[];
  for(const[g,wt]of Object.entries(weights||{h100:1})){
   const sp=HW[g]||{};
   const memGb=sp.memGb||80,gKg=sp.gpuEmbKg??GPU_EMB_KG,sKg=sp.srvEmbKg??SRV_EMB_KG;
   const gpus=2**Math.ceil(Math.log2(Math.max(1,Math.ceil(memReq/memGb))));
   avgG+=wt*gpus;
   embKg+=wt*((gpus/8)*sKg+gpus*gKg);
+  if(!sp.allIn)infKg+=wt*((gpus/8)*sKg+gpus*gKg);
   if(sp.lifeYr&&sp.lifeYr!==5)lifeYrs.push(sp.lifeYr);
  }
  let lifeYr=5.0;
@@ -887,7 +891,12 @@ function hwEmbProfile(tot,qb,weights,p=null,isNonGpu=false){
   else if(tLow.startsWith("google-vertex"))lifeYr=PROV_LIFE["google"]||6.0;
   else if(PROV_LIFE[pLow])lifeYr=PROV_LIFE[pLow];
  }
- return[avgG,embKg,embKg,embKg,lifeYr];
+ return[avgG,embKg+infKg*(INFRA_UP[1]-1),embKg+infKg*(INFRA_UP[0]-1),embKg+infKg*(INFRA_UP[2]-1),lifeYr];
+}
+function tokenSplit(e,tot,inTok,outTok){
+ const pre=Math.min(1,Math.max(0,e.preFrac)),out=1-pre;
+ const unc=tot*pre*(1-e.crShare),cac=tot*pre*e.crShare,gen=tot*out;
+ return{unc,cac,gen,inMt:inTok>0?(unc+cac)/inTok*1e6:null,outMt:outTok>0?gen/outTok*1e6:null};
 }
 function combineLogRss(mid,factors){
  if(mid<=0)return[0,0];
@@ -964,7 +973,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
  const scen=(u+c)<4000?"1k/1k":"8k/1k";
  const rows=IX_ROWS[m[1]];
  const ks=Object.keys(hw.w),targetFp4=ks.length?ks.every(g=>HW[g]&&HW[g].fp4):null;
- let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,useParam=false,lo=0,md=0,hi=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
+ let tier=(hw.nonGpu||((!isMoe)&&m[2]<D_MIN_B))?5:4,useParam=false,lo=0,md=0,hi=0,pm=0,preShare=pMid.server>0?pMid.pre/pMid.server:0,ixHit=null;
  const rss=[];
  if(rows&&!hw.nonGpu){
   const hits={};
@@ -980,6 +989,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
     const[j25,j50,j75,bl]=rowItJ(r);
     if(bl.includes("gpu"))hasGpu=true;
     lo+=wt*(j25*oR/3600)*tr;md+=wt*(j50*oR/3600)*tr;hi+=wt*(j75*oR/3600)*tr;
+    pm+=wt*(j50*oR/3600)*tr*(eA.gpu>0?eA.pre/eA.gpu:0);
    }
    ixHit=hits[ks[0]];
    rss.push([lo,md,hi]);
@@ -995,6 +1005,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
     const tr=eR.server>0?eA.server/eR.server:out/oR;
     const[j25,j50,j75,bl]=rowItJ(sr);
     lo=(j25*oR/3600)*tr*rM;md=(j50*oR/3600)*tr*rM;hi=(j75*oR/3600)*tr*rM;
+    pm=md*(eA.gpu>0?eA.pre/eA.gpu:0);
     rss.push([lo,md,hi],mb,sm);
     if(bl.includes("gpu"))rss.push(IT_RATIO);
    }
@@ -1025,6 +1036,7 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
     const tr=eR.server>0?eA.server/eR.server:out/oR;
     const[j25,j50,j75,bl]=rowItJ(ar);
     lo=(j25*oR/3600)*tr*sM;md=(j50*oR/3600)*tr*sM;hi=(j75*oR/3600)*tr*sM;
+    pm=md*(eA.gpu>0?eA.pre/eA.gpu:0);
     rss.push([lo,md,hi],[0.75,1.00,1.35],mb);
     if(bl.includes("gpu"))rss.push(IT_RATIO);
    }
@@ -1052,7 +1064,8 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
  [itLo,itHi]=combineLogRss(itMid,rss);
  itLo=Math.min(itLo,itMid);itHi=Math.max(itHi,itMid);
  const activeMid=itMid/IDLE[1];
- return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,emb:embMid,embLo,embHi,ixHit};
+ return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,emb:embMid,embLo,embHi,ixHit,crShare:pMid.pre>0?pMid.preCache/pMid.pre:0,
+  preFrac:(tier>=4||useParam)?(pMid.gpu>0?pMid.pre/pMid.gpu:0):(md>0?pm/md:0)};
 }
 const S={m:10,p:9,hw:"auto",reg:"single_node",out:500,inp:1500,cac:0,tps:40};
 $("model").innerHTML=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
@@ -1096,6 +1109,9 @@ function render(){
  $("axis").innerHTML=(r.hi>r.lo?`<div class="rng" style="left:${X(r.lo)}%;width:${X(r.hi)-X(r.lo)}%"></div>`:"")+Object.entries(ZI).map(([z,v])=>`<div class="d${cand.has(z)?" on":""}" style="left:${X(v)}%" title="${esc(z)} ${v} g/kWh"></div>`).join("")+shown.map((z,i)=>`<div class="lab" style="left:${clampX(z.md)}%;bottom:${14+(close&&i?18:0)}px">${esc(z.z)} ${Math.round(z.md)}</div>`).join("")+[0,200,400,600].map(t=>`<div class="tick" style="left:${X(t)}%">${t}</div>`).join("");
  $("big").textContent=`${sig(lo)}–${sig(hi)} mg`;
  $("bigsub").textContent=`mid ${sig(mid)} mg (${sig(mid/S.out*1000,2)} µgCO2e/out-tok) · energy ${sig(r.meterLo*1000)}–${sig(r.meterHi*1000)} mWh`;
+ $("bigcov").textContent=`The energy range held the measured value in ${Math.round(COVERAGE[0]*100)}–${Math.round(COVERAGE[1]*100)}% of validation cases`;
+ {const t=tokenSplit(e,mid,S.inp+S.cac,S.out);
+  $("split").textContent=`By token type (mid): prompt ${sig(t.unc)} mg${S.cac?` · cached prompt ${sig(t.cac)} mg`:""} · generated ${sig(t.gen)} mg. Per million tokens: input ${t.inMt==null?"–":sig(t.inMt/1000)+" g"}, output ${sig(t.outMt/1000)} g. Reasoning tokens count as generated.`;}
  const notes=[];
  if(p.chip)notes.push(`${p.name} uses ${p.chip}; no audited batched J/tok curve exists (evidenced ${e.mb[0].toFixed(2)}–${e.mb[2].toFixed(2)}× H100 proxy, mid ${e.mb[1].toFixed(2)}×)`);
  if(r.zs.some(z=>z.blended))notes.push(`${p.name}: on-site gas blend applied to affected zones (${Math.round(p.btm.f[0]*100)}–${Math.round(p.btm.f[1]*100)}% BTM)`);
@@ -1117,7 +1133,7 @@ function render(){
  $("models").innerHTML=rows.map(x=>`<div class="row pick${x.i==S.m?" sel":""}" data-m="${x.i}"><span class="n">${esc(x.mm[0])}<small>${x.mm[2]}B / ${x.mm[3]}B active · ${x.mm[4]}b</small></span><span><div class="gpus">${"<i></i>".repeat(x.g)}${"<i class=q></i>".repeat(Math.max(0,x.g16-x.g))}</div><div class="hb" style="width:${(x.wh/wmax*100).toFixed(1)}%"></div></span><span class="val">${sig(x.wh,2)}</span></div>`).join("");
  const bars=[["Low (busy, 1.00× idle)",e.itLo,r.meterLo,p.pueBand[0],lo,0],["Mid (typical, 1.11× idle)",e.itMid,r.meter,p.pueBand[1],mid,e.idleAdd],["High (upper bound)",e.itHi,r.meterHi,p.pueBand[2],hi,e.itHi-e.itHi/IDLE[1]]];const smax=r.meterHi;
  $("stacks").innerHTML=bars.map(([l,it,mt,pu,co2,idl])=>{const rawSum=pu*it||1,sc=mt/rawSum,act=(it-idl)*sc,pre=act*(e.activeMid>0?e.preMid/e.activeMid:0),dec=act-pre,idlS=idl*sc,pueS=(pu-1)*it*sc;const parts=[[dec,"var(--teal)"],[pre,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],[idlS,"color-mix(in srgb,var(--claret) 45%,var(--bg))"],[pueS,"var(--rule)"]];return`<div style="margin:10px 0 4px;font-size:13.5px;display:flex;justify-content:space-between;gap:12px"><span>${l}</span><b style="white-space:nowrap">${sig(mt*1000)} mWh · ${sig(co2)} mg</b></div><div class="stack" style="width:${(mt/smax*100).toFixed(1)}%">${parts.map(([v,c])=>`<span style="width:${(v/mt*100).toFixed(2)}%;background:${c}"></span>`).join("")}</div>`}).join("");
- $("emb").textContent=`Embodied (${sig(e.hwGpus,2)} × ${e.hw.cls} GPUs + host chassis, 5 yr life, 1.11× idle): ${sig(e.emb,2)} mg at B=${e.bMid} (band ${sig(e.embLo,2)}–${sig(e.embHi,2)} mg over 4–6 yr).`;
+ $("emb").textContent=`Embodied (${sig(e.hwGpus,2)} × ${e.hw.cls} GPUs + host chassis + racks, networking and building ×${INFRA_UP[0]}–${INFRA_UP[2]}, 5 yr life, 1.11× idle): ${sig(e.emb,2)} mg at B=${e.bMid} (band ${sig(e.embLo,2)}–${sig(e.embHi,2)} mg over 4–6 yr).`;
  $("zonecap").textContent=`Claret = ${p.name} candidates.`;
  for(const el of $("rank").children)el.classList.toggle("sel",+el.dataset.p===S.p);
 }

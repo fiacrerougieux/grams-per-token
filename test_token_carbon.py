@@ -289,7 +289,7 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertEqual(fp_t4.provenance["grid_live_zones"], 0)
         self.assertEqual(fp_t4.provenance["grid_total_zones"], 1)
         self.assertEqual(fp_t4.provenance["grid_live_share"], 0.0)
-        self.assertEqual(fp_t4.provenance["lca_scope"], "inference_operational_and_server_embodied")
+        self.assertEqual(fp_t4.provenance["lca_scope"], "inference_operational_and_infrastructure_embodied")
 
         # Tier 5: Non-GPU providers -> vendor-specific evidenced H100 proxy bands
         expected_bands = {
@@ -669,6 +669,56 @@ class ProviderContractsTests(unittest.TestCase):
     def test_user_zones_get_no_provider_overlay(self, *_):
         fp = tc.footprint(self.GEN, zones=["gcp:europe-west1"])
         self.assertIsNone(fp.contract_views)
+
+
+class StandardsReportingTests(unittest.TestCase):
+    """Token-type split, per-MTok figures, grid-factor provenance, data quality and infrastructure embodied."""
+    GEN = {"model": "deepseek/deepseek-r1", "provider_name": "DeepInfra", "native_tokens_prompt": 3000,
+           "native_tokens_cached": 2000, "native_tokens_completion": 2000, "native_tokens_reasoning": 1500,
+           "generation_time": 40000}
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_token_split_sums_to_headline_and_per_mtok(self, *_):
+        fp = tc.footprint(self.GEN)
+        ts = fp.token_split_g
+        self.assertAlmostEqual(sum(ts.values()), fp.usage_g_mid + fp.embodied_g, places=12)
+        self.assertTrue(all(v > 0 for v in ts.values()))
+        self.assertAlmostEqual(ts["reasoning"] / (ts["output"] + ts["reasoning"]), 1500 / 2000, places=9)
+        lo, mid, hi = fp.g_per_mtok["output"]
+        self.assertAlmostEqual(mid, (ts["output"] + ts["reasoning"]) / 2000 * 1e6, places=6)
+        self.assertLess(lo, mid)
+        self.assertLess(mid, hi)
+        self.assertAlmostEqual(fp.g_per_mtok["input"][1], (ts["input_uncached"] + ts["input_cached"]) / 3000 * 1e6, places=6)
+        # Generated tokens cost far more per token than prompt tokens.
+        self.assertGreater(fp.g_per_mtok["output"][1], 10 * fp.g_per_mtok["input"][1])
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_grid_provenance_and_data_quality(self, *_):
+        fp = tc.footprint(self.GEN)
+        self.assertEqual(fp.grid_factor["basis"], "lifecycle")
+        self.assertEqual(fp.grid_factor["accounting"], "location-based")
+        self.assertEqual(fp.grid_factor["td_losses"], "excluded")
+        self.assertTrue(all("annual" in x for x in fp.grid_factor["sources"]))
+        dq = fp.data_quality
+        self.assertEqual(set(dq), {"energy", "grid", "PUE", "hardware", "model_size", "embodied"})
+        self.assertTrue(all(1 <= v <= 5 for v in dq.values()))
+        self.assertEqual(dq["energy"], 2)       # Tier 1 empirical row
+        self.assertEqual(dq["grid"], 3)         # all annual fallback
+        self.assertEqual(dq["model_size"], 1)   # published parameters
+        self.assertIn("78–93%", fp.summary())
+        unknown = tc.data_quality({"grid_live_share": 0.0}, "unknown – range over default candidates")
+        self.assertEqual(unknown["grid"], 4)
+
+    def test_infrastructure_uplift_skips_all_in_lca(self):
+        h100 = tc._embodied_profile_detailed(70, 16, {"h100": 1.0})
+        base = h100["emb_kg_mid"] / tc.INFRA_EMBODIED_UPLIFT_BAND[1]
+        self.assertAlmostEqual(h100["emb_kg_low"], base * tc.INFRA_EMBODIED_UPLIFT_BAND[0], places=6)
+        self.assertAlmostEqual(h100["emb_kg_high"], base * tc.INFRA_EMBODIED_UPLIFT_BAND[2], places=6)
+        tpu = tc._embodied_profile_detailed(70, 16, {"tpu_v5e": 1.0})
+        self.assertEqual(tpu["emb_kg_low"], tpu["emb_kg_high"])   # Google LCA already covers host + DC
+        self.assertEqual(tpu["infra_kg_mid"], 0.0)
 
 
 if __name__ == "__main__":
