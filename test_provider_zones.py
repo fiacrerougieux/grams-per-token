@@ -50,6 +50,34 @@ class ProviderZones(unittest.TestCase):
                     with self.subTest(provider=name, zone=z):
                         self.assertIn(grid.resolve_zone(z), KNOWN)
 
+
+    def test_procurement_blocks_well_formed(self):
+        n = 0
+        for name, e in tc.PROVIDER_ZONES.items():
+            pr = e.get("procurement")
+            if not pr:
+                continue
+            n += 1
+            with self.subTest(provider=name):
+                self.assertIn(pr["matching"], {"hourly", "annual", "none", "unknown"})
+                self.assertTrue(pr["claim"])
+                self.assertTrue(pr["source"].startswith("https://"))
+                self.assertIsInstance(pr["report_year"], int)
+                self.assertIsInstance(pr["instruments"], list)
+                if pr.get("via_host"):
+                    self.assertIn(pr["via_host"], tc.PROVIDER_ZONES)
+                if pr.get("hourly_cfe"):
+                    self.assertEqual(pr["hourly_cfe"], "google")
+        self.assertGreaterEqual(n, 10)
+
+    def test_google_regions_used_have_cfe(self):
+        for name in ("Google",):
+            e = tc.PROVIDER_ZONES[name]
+            for zs in all_zone_lists(e):
+                for z in zs:
+                    if z.startswith("gcp:"):
+                        self.assertIn(z.split(":", 1)[1], tc.GOOGLE_CFE, z)
+
     def test_lookup_order_and_multisegment_tags(self):
         self.assertEqual(tc.provider_zones("Amazon Bedrock", "amazon-bedrock/eu-west-1")[0], ["aws:eu-west-1"])
         self.assertEqual(tc.provider_zones("Amazon Bedrock", None, "europe")[0], ["aws:eu-west-1"])

@@ -341,6 +341,13 @@ _ANNUAL_DB = json.loads((DATA / "annual_intensity.json").read_text())
 ANNUAL_INTENSITY: dict[str, dict] = _ANNUAL_DB["zones"]
 FALLBACK_INTENSITY: dict[str, float] = {z: e["intensity"] for z, e in ANNUAL_INTENSITY.items()}
 
+# Google hourly carbon-free energy share per Cloud region (contracts view only, never the headline).
+_CFE_PATH = DATA / "google_cfe.json"
+_CFE_DB = json.loads(_CFE_PATH.read_text()) if _CFE_PATH.exists() else {"_meta": {}, "regions": {}}
+GOOGLE_CFE: dict[str, float] = _CFE_DB["regions"]
+GOOGLE_CFE_YEAR: int | None = _CFE_DB["_meta"].get("year")
+EF_GAS_LIFECYCLE = grid.FACTORS["lifecycle"]["gas"]   # floor for the intensity of a grid's non-clean generation
+
 _IX_PATH = DATA / "inferencex_power.json"
 _IX_DB = json.loads(_IX_PATH.read_text()) if _IX_PATH.exists() else {}
 INFERENCEX_POWER: dict[str, dict] = _IX_DB.get("models", {})
@@ -670,6 +677,78 @@ def blend_zone_intensity(grid_entry: dict, btm_spec: dict | None,
     c_mid = f_mid * ef_mid + (1.0 - f_mid) * i_grid
     c_hi = f_hi * ef_hi + (1.0 - f_hi) * i_grid
     return (min(c_lo, c_mid, c_hi), c_mid, max(c_lo, c_mid, c_hi))
+
+
+# --- Provider renewable contracts (accounting overlay; never the headline) ---
+def provider_procurement(provider: str | None) -> dict | None:
+    """Renewable-contract disclosure block from provider_zones.json, if any."""
+    e = PROVIDER_ZONES.get(provider or "")
+    return (e or {}).get("procurement")
+
+
+def cfe_intensity(i_lb: float, cfe: float) -> tuple[float, float]:
+    """(low, mid) gCO2e/kWh for load hourly-matched at carbon-free share `cfe` on a grid of physical intensity `i_lb`.
+
+    low = (1 - cfe) * i_lb: Cloud Carbon Footprint's form, a lower bound because `cfe` already counts the
+    grid's own clean share. mid = (1 - cfe) * I_nonclean with I_nonclean floored at lifecycle gas
+    (unmatched hours are served by fossil plants), capped at the physical value.
+    """
+    c = min(1.0, max(0.0, cfe))
+    lo = (1.0 - c) * i_lb
+    mid = min(i_lb, (1.0 - c) * max(i_lb, EF_GAS_LIFECYCLE))
+    return (lo, max(lo, mid))
+
+
+def contract_views(provider: str | None, zone_grid: list[tuple[str, dict]],
+                   energy_wh: tuple[float, float, float], btm_spec: dict | None = None,
+                   at_iso: str | None = None) -> dict | None:
+    """What the provider's renewable contracts would claim for this load. Accounting only.
+
+    zone_grid: (raw candidate zone, grid entry) pairs. The hourly-CFE band is numeric only when every
+    candidate is a Google Cloud region with a published CFE share; other providers get their claim as text.
+    """
+    proc = provider_procurement(provider)
+    if not proc:
+        return None
+    out = {"matching": proc.get("matching"), "claim": proc.get("claim"), "source": proc.get("source"),
+           "report_year": proc.get("report_year"), "unbundled_recs": proc.get("unbundled_recs"),
+           "via_host": proc.get("via_host"), "hourly_cfe": None}
+    valid = [(z, g) for z, g in zone_grid if g.get("carbonIntensity") is not None]
+    regions = [z.split(":", 1)[1] if ":" in z else None for z, _ in valid]
+    if (proc.get("hourly_cfe") == "google" and valid
+            and all(z.startswith("gcp:") for z, _ in valid) and all(r in GOOGLE_CFE for r in regions)):
+        los, mids = [], []
+        for (z, g), r in zip(valid, regions):
+            lo, mid = cfe_intensity(float(g["carbonIntensity"]), GOOGLE_CFE[r])
+            los.append(blend_zone_intensity({**g, "carbonIntensity": lo}, btm_spec, at_iso)[0])
+            mids.append(blend_zone_intensity({**g, "carbonIntensity": mid}, btm_spec, at_iso)[1])
+        i_lo, i_mid, i_hi = min(los), statistics.median(mids), max(mids)
+        e_lo, e_mid, e_hi = energy_wh
+        g_mid = i_mid * e_mid / 1000
+        g_lo, g_hi = _combine_log_rss(g_mid, [(e_lo, e_mid, e_hi), (i_lo, i_mid, i_hi)])
+        out["hourly_cfe"] = {
+            "g_low": g_lo, "g_mid": g_mid, "g_high": g_hi,
+            "intensity": (i_lo, i_mid, i_hi),
+            "cfe": {r: GOOGLE_CFE[r] for r in regions},
+            "year": GOOGLE_CFE_YEAR,
+            "source": "https://github.com/GoogleCloudPlatform/region-carbon-info",
+        }
+    return out
+
+
+def contract_line(cv: dict | None) -> str | None:
+    """One labelled line for the CLI; the physical estimate is never replaced."""
+    if not cv:
+        return None
+    yr = f"{cv['report_year']} report" if cv.get("report_year") else "undated"
+    if cv.get("hourly_cfe"):
+        h = cv["hourly_cfe"]
+        cfe = ", ".join(f"{r} {c:.0%}" for r, c in h["cfe"].items())
+        return (f"provider contracts (claim, not physical): hourly-matched {h['g_low']*1000:.3f}–{h['g_high']*1000:.3f} mg "
+                f"(mid {h['g_mid']*1000:.3f}); Google CFE {cfe} ({h['year']}), incrementality not tested")
+    if cv.get("matching") in ("none", "unknown"):
+        return f"provider contracts: {cv['claim']} (as of {cv.get('report_year') or 'unknown'})"
+    return f"provider contracts (claim, not physical): {cv['claim']} ({cv['matching']} matching; {yr})"
 
 
 def _expand(zones: list[str]) -> list[str]:
@@ -1584,6 +1663,7 @@ class Footprint:
     pue_band: tuple[float, float, float] = DEFAULT_PUE_BAND
     idle_overhead: float = IDLE_OVERHEAD_MID
     provenance: dict = field(default_factory=dict)
+    contract_views: dict | None = None    # provider renewable claims (accounting overlay; never changes usage_g_*)
 
     def summary(self) -> str:
         z = ", ".join(f"{x['zone']}={x['carbonIntensity']:.0f} ({x['source'].split()[0]})" for x in self.zones
@@ -1837,6 +1917,9 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         f"(excludes training & water); idle headroom 1.00–1.11x (high never stacks 1.25x on low-batch), PUE {pue_source}"
     )
 
+    cviews = None if conf == "user-specified" else contract_views(
+        provider, list(zip(zones, raw_grid_vals)), (e_req_low, e_req, e_req_high), btm_spec, at)
+
     p_entry = PROVIDER_ZONES.get(provider or "") or {}
     provenance = {
         "grid_live_zones": live_n,
@@ -1894,6 +1977,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         pue_band=pue_band,
         idle_overhead=IDLE_OVERHEAD_MID,
         provenance=provenance,
+        contract_views=cviews,
     )
 
 
@@ -1964,6 +2048,8 @@ if __name__ == "__main__":
                    help="Opt-in speculative decoding mode (default: none; mtp/eagle per arXiv:2610.40287)")
     p.add_argument("--provider", help="pin a single OpenRouter provider/region tag, e.g. amazon-bedrock/eu-west-1")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--claims", action="store_true",
+                   help="also print the provider's renewable-contract claim (accounting overlay; headline unchanged)")
     a = p.parse_args()
     kw = {"max_tokens": a.max_tokens}
     if a.provider:
@@ -1978,3 +2064,5 @@ if __name__ == "__main__":
     else:
         print(resp["choices"][0]["message"]["content"].strip(), "\n", file=sys.stderr)
         print(fp.summary())
+        if a.claims:
+            print("  " + (contract_line(fp.contract_views) or "provider contracts: nothing published that we found"))

@@ -332,6 +332,19 @@ def build_generated_block() -> str:
     p_lines.append("});")
     lines.extend(p_lines)
 
+    # 6b. Provider renewable contracts (accounting overlay only; never changes the physical estimate)
+    proc_js = {}
+    for disp, pname, tag in WEB_PROVIDERS:
+        pr = tc.provider_procurement(pname)
+        if pr:
+            proc_js[tag] = {"m": pr.get("matching"), "claim": pr.get("claim"), "yr": pr.get("report_year"),
+                            "src": pr.get("source"), "cfe": pr.get("hourly_cfe") == "google"}
+    gcp_regions = sorted({z.split(":", 1)[1] for _, pname, tag in WEB_PROVIDERS
+                          for z in tc.provider_zones(pname, tag if "/" in tag else None)[0] if z.startswith("gcp:")})
+    cfe_js = {r: tc.GOOGLE_CFE[r] for r in gcp_regions if r in tc.GOOGLE_CFE}
+    lines.append(f"const PROC={_js(proc_js)};")
+    lines.append(f"const CFE={_js(cfe_js)},CFE_YEAR={_js(tc.GOOGLE_CFE_YEAR)},EF_GAS={tc.EF_GAS_LIFECYCLE};")
+
     # 7. Provider confidence summary counts (derived directly from provider_zones.json)
     conf_counts = {"official": 0, "declared": 0, "reported": 0, "inferred": 0, "unknown": 0}
     for e in tc.PROVIDER_ZONES.values():

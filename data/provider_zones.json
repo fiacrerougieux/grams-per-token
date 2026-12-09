@@ -8,7 +8,8 @@
     "pue": "Optional published fleet-wide PUE (Google 1.09, AWS 1.14, Azure 1.17, Nebius 1.25, Crusoe Abilene design 1.20-1.40) with non-zero empirical pue_band, optional per-region/campus pue_by_zone overrides, and pue_source; otherwise pue_class narrows the unpublished band (hyperscaler 1.06-1.20, ai_factory 1.10-1.30, neocloud_colo 1.15-1.40, chinese_hyperscale 1.18-1.26, retail_colo 1.30-1.54 anchored to Uptime 2025 & LBNL; unknown defaults to 1.10-1.54, mid 1.25).",
     "btm": "Optional zone-scoped behind-the-meter fossil gas blend {zones, f_btm: [lo, hi], ef_lifecycle: [lo, mid, hi], ef_direct: [lo, mid, hi], fuel, onsite_gen?: [{site, prime_mover, mw_nameplate, status, as_of, phases?}]}. Blends only listed zones on matching direct/lifecycle basis.",
     "caveat": "No source says how a provider splits traffic between its sites. City/region -> grid zone mapping is ours unless the zone is a cloud region id. Re-check before citing.",
-    "report": "reports/OpenRouter provider data centre locations.md"
+    "report": "reports/OpenRouter provider data centre locations.md",
+    "procurement": "Optional renewable-contract disclosure {matching: hourly|annual|none|unknown, instruments, unbundled_recs, claim, report_year, source, hourly_cfe?, via_host?}. Accounting only: never changes the physical (location-based) grams. Providers without a block have published nothing we found. See reports/Provider PPAs and renewable accounting.md."
   },
   "groups": {
     "US": ["US-MIDA-PJM", "US-TEX-ERCO", "US-CAL-CISO", "US-MIDW-MISO", "US-NW-BPAT", "US-SE-SOCO", "US-NY-NYIS", "US-NE-ISNE", "US-CENT-SWPP"],
@@ -17,6 +18,7 @@
   },
   "providers": {
     "Amazon Bedrock": {
+      "procurement": {"matching": "annual", "instruments": ["PPA", "unbundled REC"], "unbundled_recs": true, "claim": "100% annual renewable match (PPAs plus unbundled certificates)", "report_year": 2025, "source": "https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/"},
       "zones": ["aws:us-east-1", "aws:us-east-2", "aws:us-west-2"],
       "tags": {"us-east-1": ["aws:us-east-1"], "us-east-2": ["aws:us-east-2"], "us-west-2": ["aws:us-west-2"],
                "us": ["aws:us-east-1", "aws:us-east-2", "aws:us-west-2"],
@@ -39,6 +41,7 @@
                   "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html"]
     },
     "Google": {
+      "procurement": {"matching": "hourly", "instruments": ["PPA"], "unbundled_recs": false, "claim": "100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region", "report_year": 2025, "source": "https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf", "hourly_cfe": "google"},
       "zones": ["gcp:us-central1", "gcp:us-east5"],
       "tags": {"us-east5": ["gcp:us-east5"], "us": ["gcp:us-central1", "gcp:us-east5"],
                "eu": ["gcp:europe-west1"], "europe": ["gcp:europe-west1"], "global": ["@GLOBAL"]},
@@ -58,6 +61,7 @@
                   "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations"]
     },
     "Azure": {
+      "procurement": {"matching": "annual", "instruments": ["PPA"], "unbundled_recs": false, "claim": "100% annual renewable match (PPAs; stopped buying unbundled certificates in FY25)", "report_year": 2025, "source": "https://www.esgdive.com/news/microsofts-data-center-expansion-drove-25-emissions-spike-2025-environmental-sustainability-report/825082/"},
       "zones": ["@GLOBAL"],
       "tags": {"swedencentral": ["azure:swedencentral"], "eu": ["azure:swedencentral", "azure:westeurope"],
                "us": ["azure:eastus", "azure:eastus2"], "global": ["@GLOBAL"]},
@@ -78,11 +82,13 @@
                   "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types"]
     },
     "Google AI Studio": {
+      "procurement": {"matching": "hourly", "instruments": ["PPA"], "unbundled_recs": false, "claim": "100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region", "report_year": 2025, "source": "https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf", "hourly_cfe": "google"},
       "zones": ["@GLOBAL"], "pue": 1.09, "pue_band": [1.06, 1.09, 1.14], "pue_class": "hyperscaler",
       "pue_source": "https://www.google.com/about/datacenters/efficiency/", "confidence": "unknown",
       "basis": "Google global fleet; no region published. Fleet-wide PUE 1.09 (band 1.06-1.14 across campuses, Google 2026 Environmental Report).", "sources": []
     },
     "OpenAI": {
+      "procurement": {"matching": "none", "instruments": [], "unbundled_recs": null, "claim": "no emissions inventory or renewable purchases published; hosts (Azure) claim annual matching", "report_year": 2026, "source": "https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/", "via_host": "Azure"},
       "zones": ["azure:eastus", "azure:eastus2", "US-TEX-ERCO"],
       "data_region": {"europe": ["@EU"]},
       "pue_class": "hyperscaler",
@@ -126,6 +132,7 @@
                   "https://cleanview.co/reports/behind-the-meter-data-centers/full-report/stargate-abilene"]
     },
     "Anthropic": {
+      "procurement": {"matching": "none", "instruments": [], "unbundled_recs": null, "claim": "no emissions inventory or renewable purchases published; hosts (AWS, Google Cloud) make their own claims", "report_year": 2026, "source": "https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/", "via_host": "Amazon Bedrock"},
       "zones": ["aws:us-east-1", "US-MIDA-PJM", "gcp:us-central1", "US-TEX-ERCO", "US-NY-NYIS"],
       "pue_class": "hyperscaler",
       "confidence": "inferred",
@@ -134,6 +141,7 @@
                   "https://convergedigest.com/what-we-know-about-anthropics-infrastructure-commitments-so-far/"]
     },
     "Claude Platform on AWS": {
+      "procurement": {"matching": "annual", "instruments": ["PPA", "unbundled REC"], "unbundled_recs": true, "claim": "100% annual renewable match (PPAs plus unbundled certificates)", "report_year": 2025, "source": "https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/"},
       "zones": ["aws:us-east-1", "aws:us-east-2", "aws:us-west-2"],
       "pue": 1.14, "pue_band": [1.08, 1.14, 1.22],
       "pue_by_zone": {
@@ -147,6 +155,7 @@
       "basis": "Inferred from the name: AWS US regions (AWS 2025 Sustainability Report fleet PUE 1.14, US regional band 1.08-1.18).", "sources": []
     },
     "xAI": {
+      "procurement": {"matching": "none", "instruments": [], "unbundled_recs": null, "claim": "no renewable purchases disclosed; runs on-site gas turbines", "report_year": 2026, "source": "https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/"},
       "zones": ["US-TEN-TVA"],
       "tags": {"us": ["US-TEN-TVA"]},
       "pue_class": "ai_factory",
@@ -184,6 +193,7 @@
                   "https://newsletter.semianalysis.com/p/how-ai-labs-are-solving-the-power"]
     },
     "Mistral": {
+      "procurement": {"matching": "none", "instruments": [], "unbundled_recs": null, "claim": "no renewable purchases disclosed; publishes a per-reply lifecycle estimate instead", "report_year": 2025, "source": "https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai"},
       "zones": ["@GLOBAL"],
       "tags": {"eu": ["FR"], "europe": ["FR"], "us": ["@US"]},
       "data_region": {"europe": ["FR"], "us": ["@US"]},
@@ -229,6 +239,7 @@
     "BaseTen": {"zones": ["@US"], "tags": {"us": ["@US"]}, "pue_class": "neocloud_colo", "confidence": "unknown", "basis": "Multi-cloud pool, 50+ regions; '/us' endpoint tags.", "sources": []},
     "Parasail": {"zones": ["@GLOBAL"], "confidence": "unknown", "basis": "Broker over ~40 data centres in 15 countries.", "sources": []},
     "Crusoe": {
+      "procurement": {"matching": "annual", "instruments": ["VPPA", "EAC", "direct supply"], "unbundled_recs": true, "claim": "100% annual renewable match for Crusoe Cloud (virtual PPAs, certificates, direct supply in Iceland and Norway)", "report_year": 2025, "source": "https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report"},
       "zones": ["US-TEX-ERCO", "US-MIDA-PJM", "US-NW-NEVP", "IS", "NO"],
       "pue_class": "ai_factory",
       "pue_by_zone": {
@@ -242,6 +253,7 @@
                   "https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report"]
     },
     "Nebius": {
+      "procurement": {"matching": "annual", "instruments": ["renewable supply"], "unbundled_recs": null, "claim": "100% renewable electricity in Iceland, France and the UK; Finland moving from 95% low-carbon to 100% (annual)", "report_year": 2025, "source": "https://nebius.com/newsroom/nebius-publishes-2025-sustainability-report-outlining-blueprint-for-scaling-responsibly"},
       "zones": ["FI", "FR", "US-CENT-SWPP", "US-MIDA-PJM", "IS", "GB"],
       "tags": {"eu-north1": ["FI"], "eu-west1": ["FR"], "us-central1": ["US-CENT-SWPP"],
                "eu": ["FI", "FR", "IS", "GB"], "europe": ["FI", "FR", "IS", "GB"],
@@ -262,6 +274,7 @@
                   "https://nebius.com/sustainability"]
     },
     "CoreWeave": {
+      "procurement": {"matching": "unknown", "instruments": [], "unbundled_recs": null, "claim": "describes power as 'non-emitting' without saying how it is sourced", "report_year": 2025, "source": "https://www.computing.co.uk/research/2026/sustainability-mirage-heart-of-neocloud"},
       "zones": ["US-NY-NYIS", "US-MIDA-PJM", "US-SE-SOCO", "US-MIDW-MISO", "US-TEX-ERCO", "US-CENT-SWPP", "US-NW-NEVP", "US-NW-BPAT"],
       "tags": {"us": ["US-NY-NYIS", "US-MIDA-PJM", "US-SE-SOCO", "US-MIDW-MISO", "US-TEX-ERCO", "US-CENT-SWPP", "US-NW-NEVP", "US-NW-BPAT"]},
       "pue_class": "ai_factory",
@@ -370,6 +383,7 @@
     "NextBit": {"zones": ["ES"], "confidence": "declared", "basis": "Declared ['ES'].", "sources": []},
 
     "Amazon Nova": {
+      "procurement": {"matching": "annual", "instruments": ["PPA", "unbundled REC"], "unbundled_recs": true, "claim": "100% annual renewable match (PPAs plus unbundled certificates)", "report_year": 2025, "source": "https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/"},
       "zones": ["aws:us-east-1", "aws:us-east-2", "aws:us-west-2"],
       "pue": 1.14, "pue_band": [1.08, 1.14, 1.22],
       "pue_by_zone": {

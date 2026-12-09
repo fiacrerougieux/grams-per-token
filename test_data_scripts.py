@@ -12,6 +12,7 @@ from pathlib import Path
 import token_carbon as tc
 from scripts import check_eia860_btm as eia
 from scripts import refresh_epoch_priors as epoch
+from scripts import refresh_google_cfe as gcfe
 from scripts import refresh_openrouter_volumes as orv
 
 HERE = Path(__file__).resolve().parent
@@ -208,6 +209,28 @@ class DataIntegrityRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(tc.hw_it_to_gpu_ratio("h200"), 1.51)
         self.assertAlmostEqual(tc.hw_it_to_gpu_ratio("mi325x"), 1.29)
         self.assertAlmostEqual(tc.hw_it_to_gpu_ratio(None), tc.IT_TO_GPU_RATIO)
+
+
+class GoogleCfeTests(unittest.TestCase):
+    CSV = ("Google Cloud Region,Location,Google CFE,Grid carbon intensity (gCO2eq / kWh)\n"
+           "europe-west1,Belgium,0.79,126.43\nus-central1,Iowa,0.88,431.95\nnew-region1,Nowhere,,300\n")
+
+    def test_parse_keeps_only_cfe_column(self):
+        out = gcfe.build(self.CSV, 2025)
+        self.assertEqual(out["regions"], {"europe-west1": 0.79, "us-central1": 0.88})
+        self.assertEqual(out["_meta"]["year"], 2025)
+        self.assertEqual(out["_meta"]["licence"], "Apache-2.0")
+
+    def test_parse_rejects_out_of_range(self):
+        with self.assertRaises(ValueError):
+            gcfe.parse("Google Cloud Region,Google CFE\nx,-0.2\n")
+        self.assertEqual(gcfe.parse("Google Cloud Region,Google CFE\nx,65\n"), {"x": 0.65})
+
+    def test_vendored_file_is_valid(self):
+        d = json.loads((HERE / "data" / "google_cfe.json").read_text())
+        self.assertIsInstance(d["_meta"]["year"], int)
+        self.assertTrue(d["regions"])
+        self.assertTrue(all(0.0 <= c <= 1.0 for c in d["regions"].values()))
 
 
 if __name__ == "__main__":

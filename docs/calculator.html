@@ -115,6 +115,7 @@ input[type=range]:focus-visible{outline:2px solid var(--teal);outline-offset:2px
 table{border-collapse:collapse;width:100%;font-size:13.5px}
 th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--rule);vertical-align:top}
 th{border-bottom:1px solid var(--ink);font-weight:600}
+.contracts{margin:22px 0 0;border-top:1px solid var(--rule);padding-top:12px;font-size:13.5px}.contracts h3{font-size:14px;margin:0 0 6px}.contracts h3 small{font-weight:400;color:var(--mute);margin-left:6px}.contracts .cr{display:grid;grid-template-columns:minmax(180px,260px) 1fr;gap:4px 16px;padding:4px 0}.contracts .cr b{font-weight:600}.contracts .cr.claim span{color:var(--mute)}.contracts p{margin:6px 0 0;color:var(--mute);font-size:12.5px;max-width:none}
 .badge{font-size:11px;font-weight:700;color:var(--claret);border:1px solid var(--claret);border-radius:3px;padding:0 4px;margin-left:5px}
 .mini{margin:8px 0 12px;font-size:13px}
 .mini th,.mini td{padding:4px 10px 4px 0}
@@ -356,6 +357,7 @@ footer{font-size:13px;color:var(--mute)}
    <div class="result"><div class="big" id="big"></div><div class="sub" id="bigsub"></div></div>
   </div>
   <ul class="notes" id="notes"></ul>
+  <div class="contracts" id="contracts" aria-live="polite"></div>
   <p class="small mute" style="margin-top:12px;max-width:none">Uses annual zone averages from <code>data/annual_intensity.json</code> (harmonised lifecycle basis). The Python CLI fetches live grid data when API keys are set.</p>
   <div class="cmp-wrap" id="compare">
    <div class="cmp-head">
@@ -575,6 +577,23 @@ footer{font-size:13px;color:var(--mute)}
  </div>
 </section>
 
+<section class="band sec" id="contracts-method">
+ <div class="wrap two">
+  <div>
+   <h2>Renewable contracts</h2>
+   <p>Every estimate above is location-based: the average of the physical grid where the load runs, plus any reported on-site gas. Providers' power purchase agreements (PPAs) and renewable certificates are not subtracted. Under the GHG Protocol, only the company that buys and retires a certificate can count it; the Software Carbon Intensity spec excludes them altogether. The "Provider contracts" panel shows what those purchases would claim, next to the physical figure.</p>
+   <div class="eq">I<sub>hourly</sub> = (1−CFE)·I<sub>grid</sub> … min(I<sub>grid</sub>, (1−CFE)·max(I<sub>grid</sub>, EF<sub>gas</sub>))</div>
+   <p>Only Google publishes an hourly carbon-free energy (CFE) share per Cloud region (<a href="https://github.com/GoogleCloudPlatform/region-carbon-info">region-carbon-info</a>, Apache-2.0). The low end is the Cloud Carbon Footprint form, a lower bound because CFE already includes the grid's own clean share. The upper end assumes unmatched hours run on gas or dirtier plants. This is close to the hourly matching the GHG Protocol is drafting, but whether the contracts paid for new plants (incrementality) is not tested.</p>
+  </div>
+  <div>
+   <h2>Annual claims</h2>
+   <div class="eq">I<sub>market</sub> = (1−r)·I<sub>residual</sub></div>
+   <p>Most providers match their yearly use with contracts and certificates, which may come from other grids and other hours. With coverage <i>r</i> = 100%, the 2015 rules give zero electricity emissions, so the calculator shows these claims as text, never as 0 g. Anyone with no certificates of their own faces the residual mix, which is usually dirtier than the grid average (Australia 0.81 vs about 0.62 kg/kWh).</p>
+   <p class="small mute">Sources: provider 2025 sustainability reports, linked in the panel. Full review: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Provider%20PPAs%20and%20renewable%20accounting.md">Provider PPAs and renewable accounting</a>.</p>
+  </div>
+ </div>
+</section>
+
 <section class="band sec alt" id="limits">
  <div class="wrap">
   <h2>Limits</h2>
@@ -586,6 +605,7 @@ footer{font-size:13px;color:var(--mute)}
    <li><b>Custom silicon:</b>Groq, Cerebras, SambaNova, and Tenstorrent lack audited MLPerf Power / InferenceX batched curves and use vendor-specific evidenced H100 proxy bands (<code>0.6–10×</code> depending on cluster power, SRAM sprawl, and idle floor; see <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Non-GPU%20accelerators.md">Non-GPU accelerators</a>).</li>
    <li><b>Lifecycle emission basis:</b>All 45 annual fallback zones and live backends are harmonised to a single lifecycle gCO2e/kWh basis (eGRID/NIR/NGA/NESO converted from direct to lifecycle). On-site gas blends match each zone's basis.</li>
    <li><b>Production vs. consumption:</b>Free feeds report local generation rather than cross-border flows. EIA lags roughly 15–18 hours.</li>
+   <li><b>Renewable contracts:</b>Estimates are location-based. PPAs and certificates are not subtracted because only their buyer can claim them; the <a href="#contracts-method">Provider contracts</a> panel shows the claims separately. On-site generation (gas turbines, solar) is physical and stays in the estimate.</li>
    <li><b>Average vs. marginal:</b>Routing uses live average carbon intensity (Scope 2). Free global marginal APIs are not available after Electricity Maps retired its marginal endpoints in 2025.</li>
   </ul>
  </div>
@@ -712,6 +732,8 @@ const PROV=[
  const puePub=pueSrc.startsWith("published");
  return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub,zones,hwMoe,hwDen,chip,btm,src:raw};
 });
+const PROC={"azure/swedencentral":{"m":"annual","claim":"100% annual renewable match (PPAs; stopped buying unbundled certificates in FY25)","yr":2025,"src":"https://www.esgdive.com/news/microsofts-data-center-expansion-drove-25-emissions-spike-2025-environmental-sustainability-report/825082/","cfe":false},"google-vertex/europe":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"mistral/eu":{"m":"none","claim":"no renewable purchases disclosed; publishes a per-reply lifecycle estimate instead","yr":2025,"src":"https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai","cfe":false},"nebius/eu-north1":{"m":"annual","claim":"100% renewable electricity in Iceland, France and the UK; Finland moving from 95% low-carbon to 100% (annual)","yr":2025,"src":"https://nebius.com/newsroom/nebius-publishes-2025-sustainability-report-outlining-blueprint-for-scaling-responsibly","cfe":false},"amazon-bedrock/eu-west-1":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"google-vertex/us":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"amazon-bedrock/us":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"crusoe":{"m":"annual","claim":"100% annual renewable match for Crusoe Cloud (virtual PPAs, certificates, direct supply in Iceland and Norway)","yr":2025,"src":"https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report","cfe":false},"coreweave":{"m":"unknown","claim":"describes power as 'non-emitting' without saying how it is sourced","yr":2025,"src":"https://www.computing.co.uk/research/2026/sustainability-mirage-heart-of-neocloud","cfe":false},"openai":{"m":"none","claim":"no emissions inventory or renewable purchases published; hosts (Azure) claim annual matching","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false},"xai":{"m":"none","claim":"no renewable purchases disclosed; runs on-site gas turbines","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false}};
+const CFE={"europe-west1":0.79,"us-central1":0.88,"us-east5":0.57},CFE_YEAR=2025,EF_GAS=490;
 const CONF=[["official",14,"var(--teal)"],["declared",32,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],["reported",5,"color-mix(in srgb,var(--teal) 25%,var(--bg))"],["inferred",16,"color-mix(in srgb,var(--claret) 35%,var(--bg))"],["unknown",6,"var(--claret)"]];
 // <<< END GENERATED CONSTANTS <<<
 const REG=[["Europe",["IS","NO","SE-SE3","FR","FI","BE","ES","GB","NL","IE","IT","DE","CZ","PL"]],["North America",Object.keys(ZI).filter(z=>/^(US|CA)-/.test(z))],["Asia-Pacific, Middle East",["IL","SG","CN","SA","KR","MY-WM","ID","JP","IN","TW","AU-NSW"]]];
@@ -724,6 +746,20 @@ function blendZone(z,btm){
  const ef=DIRECT_Z.has(z)?btm.efDir:btm.efLife,fm=(btm.f[0]+btm.f[1])/2;
  const c0=btm.f[0]*ef[0]+(1-btm.f[0])*ig,cm=fm*ef[1]+(1-fm)*ig,c1=btm.f[1]*ef[2]+(1-btm.f[1])*ig;
  return[Math.min(c0,cm,c1),cm,Math.max(c0,cm,c1)];
+}
+// Provider renewable contracts: accounting overlay, never the headline (see method card).
+function cfeIntensity(ig,c){const lo=(1-c)*ig;return[lo,Math.max(lo,Math.min(ig,(1-c)*Math.max(ig,EF_GAS)))]}
+function contractView(p,r){
+ const pr=PROC[p.tag];if(!pr)return null;
+ const raw=[...new Set(p.src)];let h=null;
+ if(pr.cfe&&raw.length&&raw.every(z=>z.startsWith("gcp:")&&CFE[z.slice(4)]!=null&&ZI[CLOUD[z]||z]!=null)){
+  const ls=[],ms=[];
+  for(const z of raw){const[lo,md]=cfeIntensity(ZI[CLOUD[z]||z],CFE[z.slice(4)]);ls.push(lo);ms.push(md)}
+  const iLo=Math.min(...ls),iMd=med(ms),iHi=Math.max(...ms),gMid=iMd*r.meter;
+  const[gLo,gHi]=combineLogRss(gMid,[[r.meterLo,r.meter,r.meterHi],[iLo,iMd,iHi]]);
+  h={gLo,gMid,gHi,iLo,iHi,cfe:raw.map(z=>[z.slice(4),CFE[z.slice(4)]])};
+ }
+ return{...pr,h};
 }
 function predDur(act,out,u,c,q,Ls){
  const dec=out*(6.78e-4*act+3.12e-4*64+1.94e-2);
@@ -1036,6 +1072,14 @@ function render(){
  if(e.cmP>1.25||e.cmD>1.25)notes.push(`context scaling: prefill ${e.cmP.toFixed(2)}× (L*=${(m[6]/1000).toFixed(0)}k), decode ${e.cmD.toFixed(2)}× (L_kv=${(m[7]/1000).toFixed(1)}k)`);
  if(m[4]<16)notes.push(`sized for native ${m[4]}-bit weights (high bound widens toward 16-bit when serving precision is unreported)`);
  $("notes").innerHTML=notes.map(n=>`<li>${esc(n)}</li>`).join("");
+ {const cv=contractView(p,r),src=cv?` <a href="${esc(cv.src)}">${cv.yr} source</a>`:"";
+  const phys=`<div class="cr"><b>Physical grid (this estimate)</b><span>${sig(r.useLo)}–${sig(r.useHi)} mg electricity · ${r.lo!==r.hi?`${Math.round(r.lo)}–${Math.round(r.hi)}`:Math.round(r.lo)} g/kWh</span></div>`;
+  let body;
+  if(!cv)body=`<div class="cr claim"><b>Provider claim</b><span>Nothing published that we found.</span></div>`;
+  else if(cv.h)body=`<div class="cr"><b>Hourly-matched (Google CFE ${CFE_YEAR})</b><span>${sig(cv.h.gLo)}–${sig(cv.h.gHi)} mg electricity · ${Math.round(cv.h.iLo)}–${Math.round(cv.h.iHi)} g/kWh · ${cv.h.cfe.map(([z,c])=>`${esc(z)} ${Math.round(c*100)}%`).join(", ")}</span></div><div class="cr claim"><b>Provider claim</b><span>${esc(cv.claim)}.${src}</span></div>`;
+  else if(cv.m==="annual")body=`<div class="cr claim"><b>Annual claim (2015 rules)</b><span>${esc(cv.claim)}.${src} Under GHG Protocol 2015 market-based rules the provider would report near-zero electricity emissions for this load; the physical estimate is unchanged.</span></div>`;
+  else body=`<div class="cr claim"><b>Provider claim</b><span>${esc(cv.claim)}.${src}</span></div>`;
+  $("contracts").innerHTML=`<h3>Provider contracts<small>what the provider's renewable purchases would claim; accounting, not physics</small></h3>${phys}${body}<p>Only the buyer of a certificate or PPA can count it, so the headline stays on the physical grid. <a href="#contracts-method">Method</a></p>`;}
  const rows=MODELS.map((mm,i)=>{const g=gpusFor(mm[2],mm[4]),g16=gpusFor(mm[2],16);const ee=estimateIT(mm,p,1000,1000,0,predDur(mm[3],1000,1000,0,mm[4],mm[6]),S.hw);return{i,mm,g,g16,wh:ee.activeMid}});
  const wmax=Math.max(...rows.map(x=>x.wh));
  $("models").innerHTML=rows.map(x=>`<div class="row pick${x.i==S.m?" sel":""}" data-m="${x.i}"><span class="n">${esc(x.mm[0])}<small>${x.mm[2]}B / ${x.mm[3]}B active · ${x.mm[4]}b</small></span><span><div class="gpus">${"<i></i>".repeat(x.g)}${"<i class=q></i>".repeat(Math.max(0,x.g16-x.g))}</div><div class="hb" style="width:${(x.wh/wmax*100).toFixed(1)}%"></div></span><span class="val">${sig(x.wh,2)}</span></div>`).join("");

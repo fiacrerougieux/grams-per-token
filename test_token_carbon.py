@@ -605,5 +605,55 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertTrue(any("agentic" in n or "dedicated single-stream agent" in n for n in fp_ag.notes))
 
 
+class ProviderContractsTests(unittest.TestCase):
+    """Renewable contracts are an accounting overlay: they must never move the physical headline."""
+    GEN = {"model": "openai/gpt-oss-120b", "provider_name": "Google", "native_tokens_prompt": 1500,
+           "native_tokens_completion": 500, "generation_time": 12000, "latency": 12000}
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_headline_identical_with_or_without_procurement_data(self, *_):
+        with_fp = tc.footprint(self.GEN, endpoint_tag="google-vertex/europe")
+        self.assertIsNotNone(with_fp.contract_views["hourly_cfe"])
+        stripped = {k: {kk: vv for kk, vv in v.items() if kk != "procurement"} for k, v in tc.PROVIDER_ZONES.items()}
+        with mock.patch.dict(tc.PROVIDER_ZONES, stripped), mock.patch.dict(tc.GOOGLE_CFE, {}, clear=True):
+            bare = tc.footprint(self.GEN, endpoint_tag="google-vertex/europe")
+        self.assertIsNone(bare.contract_views)
+        for k in ("usage_g_low", "usage_g_mid", "usage_g_high", "embodied_g",
+                  "g_per_out_token_low", "g_per_out_token_mid", "g_per_out_token_high"):
+            self.assertEqual(getattr(with_fp, k), getattr(bare, k), k)
+
+    def test_cfe_intensity_edges(self):
+        self.assertEqual(tc.cfe_intensity(300.0, 0.0), (300.0, 300.0))     # no matching: physical value
+        self.assertEqual(tc.cfe_intensity(300.0, 1.0), (0.0, 0.0))         # fully matched every hour
+        lo, mid = tc.cfe_intensity(149.8, 0.79)                             # Belgium, europe-west1 2025
+        self.assertAlmostEqual(lo, 31.46, places=2)
+        self.assertAlmostEqual(mid, 0.21 * tc.EF_GAS_LIFECYCLE, places=6)
+        self.assertLessEqual(lo, mid)
+        # Mid is capped at the physical value even when CFE is below the grid's own clean share.
+        self.assertEqual(tc.cfe_intensity(40.0, 0.05)[1], 40.0)
+        for i_lb in (25.0, 150.0, 500.0, 860.0):
+            for c in (0.0, 0.2, 0.5, 0.8, 0.99, 1.0):
+                lo, mid = tc.cfe_intensity(i_lb, c)
+                self.assertTrue(0.0 <= lo <= mid <= i_lb, (i_lb, c))
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_annual_claims_are_text_never_zero_grams(self, *_):
+        fp = tc.footprint({**self.GEN, "provider_name": "Amazon Bedrock", "data_region": "europe"},
+                          endpoint_tag="amazon-bedrock/eu-west-1")
+        cv = fp.contract_views
+        self.assertEqual(cv["matching"], "annual")
+        self.assertIsNone(cv["hourly_cfe"])
+        self.assertIn("annual", tc.contract_line(cv))
+        self.assertGreater(fp.usage_g_mid, 0)
+
+    @mock.patch("grid.intensity", return_value=None)
+    @mock.patch("grid.data_centers", return_value=FAKE_DCS)
+    def test_user_zones_get_no_provider_overlay(self, *_):
+        fp = tc.footprint(self.GEN, zones=["gcp:europe-west1"])
+        self.assertIsNone(fp.contract_views)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -97,6 +97,8 @@ const out = CASES.map(c => {
     e_lo: meterLo, e_mid: meter, e_hi: meterHi,
     g_lo: useLo, g_mid: useMid, g_hi: useHi,
     emb_mid: e.emb / 1000,
+    cv: (() => { const cv = contractView(p, {meter, meterLo, meterHi});
+      return cv ? {m: cv.m, h: cv.h ? [cv.h.gLo / 1000, cv.h.gMid / 1000, cv.h.gHi / 1000] : null} : null; })(),
   };
 });
 console.log(JSON.stringify(out));
@@ -136,6 +138,17 @@ console.log(JSON.stringify(out));
                             rel, tol,
                             f"{c['name']} {key}: JS={jr[key]:.6f} vs PY={py_val:.6f} (rel={rel*100:.2f}% > {tol*100:.1f}%)",
                         )
+
+                    # Provider-contracts overlay: same matching type, same hourly-CFE band where one exists.
+                    cv = fp.contract_views
+                    self.assertEqual(jr["cv"] is None, cv is None, c["name"])
+                    if cv:
+                        self.assertEqual(jr["cv"]["m"], cv["matching"])
+                        self.assertEqual(jr["cv"]["h"] is None, cv["hourly_cfe"] is None, c["name"])
+                        if cv["hourly_cfe"]:
+                            h = cv["hourly_cfe"]
+                            for js_v, py_v in zip(jr["cv"]["h"], (h["g_low"], h["g_mid"], h["g_high"])):
+                                self.assertLessEqual(abs(js_v - py_v) / max(py_v, 1e-12), tol, c["name"])
 
 
 if __name__ == "__main__":

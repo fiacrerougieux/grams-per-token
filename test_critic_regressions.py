@@ -59,5 +59,19 @@ class RegressionTests(unittest.TestCase):
             self.assertIsNone(grid._uk("GB", grid._parse_at(None), True))
 
 
+class RenewableClaimCopyTests(unittest.TestCase):
+    def test_100_percent_renewable_always_qualified(self):
+        import re
+        from pathlib import Path
+        here = Path(__file__).parent
+        texts = {f.name: f.read_text() for f in (here / "docs").glob("*.html")}
+        texts["provider_zones.json"] = (here / "data" / "provider_zones.json").read_text()
+        for name, t in texts.items():
+            for m in re.finditer(r"100% renewable", t):
+                window = t[max(0, m.start() - 160): m.end() + 160].lower()
+                self.assertTrue("annual" in window or "certificate" in window,
+                                f"{name}: unqualified '100% renewable' near: {window!r}")
+
+
 if __name__ == "__main__":
     unittest.main()
