@@ -780,8 +780,10 @@ const fE=(a,b=64)=>A*Math.exp(BE*b)*a+G;
 function blendZone(z,btm){
  const ig=ZI[z];if(!btm||!btm.zones.has(z))return[ig,ig,ig];
  const ef=DIRECT_Z.has(z)?btm.efDir:btm.efLife,fm=(btm.f[0]+btm.f[1])/2;
- const c0=btm.f[0]*ef[0]+(1-btm.f[0])*ig,cm=fm*ef[1]+(1-fm)*ig,c1=btm.f[1]*ef[2]+(1-btm.f[1])*ig;
- return[Math.min(c0,cm,c1),cm,Math.max(c0,cm,c1)];
+ const cm=fm*ef[1]+(1-fm)*ig;
+ // Bilinear in (share, factor): extremes lie on all four corners, not only the diagonals.
+ const cs=[];for(const f of btm.f)for(const e of[ef[0],ef[2]])cs.push(f*e+(1-f)*ig);
+ return[Math.min(...cs,cm),cm,Math.max(...cs,cm)];
 }
 // Provider renewable contracts: accounting overlay, never the headline (see method card).
 function cfeIntensity(ig,c){const lo=(1-c)*ig;return[lo,Math.max(lo,Math.min(ig,(1-c)*Math.max(ig,EF_GAS)))]}
@@ -953,14 +955,15 @@ function multBand(hw,isMoe,qb=16){
  for(const[g,wt]of Object.entries(hw.w)){const a=hwMult(g,isMoe,qb);lo+=wt*a[0];md+=wt*a[1];hi+=wt*a[2]}
  return[lo,md,hi];
 }
-function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node"){
+function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node",batchOv=null){
  const isMoe=m[3]<0.99*m[2],hw=hwWeights(m,p,hwSel),mb=multBand(hw,isMoe,m[4]);
  const useTwoDen=(!isMoe)&&m[2]>=D_MIN_B,useRtMoe=isMoe&&!!m[8];
  const useEco=(!isMoe)&&m[2]<D_MIN_B;
  const rg=REGIMES[reg]||REGIMES.single_node;
- const bMid=(useTwoDen||useRtMoe||reg!=="single_node")?rg[0]:64;
- const bLo=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][1]:64;
- const bHi=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][0]:8;
+ let bMid=(useTwoDen||useRtMoe||reg!=="single_node")?rg[0]:64;
+ let bLo=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][1]:64;
+ let bHi=(useTwoDen||useRtMoe||reg!=="single_node")?rg[1][0]:8;
+ if(batchOv){bMid=batchOv;bHi=Math.max(1,Math.floor(batchOv/2));bLo=batchOv<=256?Math.min(batchOv*2,256):batchOv*2}
  const pLo=physH100(m,out,u,c,gen,bLo,MFU[0],CREAD[0],m[4],useEco,"skewed");
  const pMid=physH100(m,out,u,c,gen,bMid,MFU[1],CREAD[1],m[4],useEco,"skewed");
  const pB8=physH100(m,out,u,c,gen,bHi,MFU[2],CREAD[2],m[4],useEco,"skewed");
@@ -1194,9 +1197,10 @@ function pairedProbLower(a,b){
    const lo=r.loI*r.p.pueBand[0],hi=r.hiI*r.p.pueBand[2];
    return(lo>0&&hi>lo)?Math.log(hi/lo)/(2*z90):0;
   }
-  return(r.useLo>0&&r.useHi>r.useLo)?Math.log(r.useHi/r.useLo)/(2*z90):0;
+  return(r.totLo>0&&r.totHi>r.totLo)?Math.log(r.totHi/r.totLo)/(2*z90):0;
  };
- const ma=sameIt?a.mdI*a.p.pueBand[1]:a.useMid,mb=sameIt?b.mdI*b.p.pueBand[1]:b.useMid;
+ // The probability compares the same totals (operational + embodied) the verdict displays.
+ const ma=a.totMid,mb=b.totMid;
  // Retain unshared provider serving-load uncertainty when comparing two different endpoints on identical HW
  const sigLoadOne=(sameIt&&a.p.tag!==b.p.tag)?Math.log(UNSHARED_LOAD[2]/UNSHARED_LOAD[0])/(2*z90):0;
  const s=Math.sqrt(sigOf(a)**2+sigOf(b)**2+2*sigLoadOne**2);
@@ -1561,38 +1565,76 @@ renderPareto();
 // checkpoint (R1 from V3.2, GLM 4.5 from 4.6, Mistral Small 3.1 from Devstral Small 2) are left out.
 const ADV_QUALITY={"minimax/minimax-m2.5":0.758,"z-ai/glm-5":0.728,"moonshotai/kimi-k2.5":0.708,"qwen/qwen3.5-397b-a17b":0.710,"qwen/qwen3-235b-a22b":0.660,"openai/gpt-oss-120b":0.640,"meta-llama/llama-3.1-405b-instruct":0.540,"meta-llama/llama-3.3-70b-instruct":0.520,"qwen/qwen3-32b":0.580,"qwen/qwen-2.5-72b-instruct":0.500,"google/gemma-3-27b-it":0.480,"meta-llama/llama-3.1-8b-instruct":0.300};
 const ADV_MODEL_MAP=Object.fromEntries(MODELS.map(m=>[m[1],m]));
+// Explicit prior for a missing or unrecognised provider: global candidate grids, default PUE band and
+// GPU mix. Never a specific facility.
+const ADV_UNKNOWN={...PROV.find(p=>p.tag==="chutes"),name:"Unknown provider",tag:"unknown",conf:"unknown",pueBand:PUE_DEF,pue:PUE_DEF[1],pueSrc:"default_band",puePub:false,btm:null};
 function advFindProv(name){
  const k=String(name||"").trim().toLowerCase();
- if(!k)return PROV[0];
- return PROV.find(p=>p.name.toLowerCase()===k||p.tag.toLowerCase()===k||p.tag.split("/")[0].toLowerCase()===k||p.name.toLowerCase().startsWith(k))||PROV[PROV.length-1];
+ if(!k)return ADV_UNKNOWN;
+ const exact=PROV.find(p=>p.name.toLowerCase()===k||p.tag.toLowerCase()===k);
+ if(exact)return exact;
+ const hits=PROV.filter(p=>p.tag.split("/")[0].toLowerCase()===k||p.name.toLowerCase().startsWith(k));
+ if(hits.length===1)return hits[0];
+ if(!hits.length)return ADV_UNKNOWN;
+ // Ambiguous name (e.g. plain "Google"): provider-wide union of its regions, widest PUE band.
+ const zs=[...new Set(hits.flatMap(p=>p.zones))];
+ const band=[Math.min(...hits.map(p=>p.pueBand[0])),med(hits.map(p=>p.pueBand[1])),Math.max(...hits.map(p=>p.pueBand[2]))];
+ return{...hits[0],name:hits[0].name.split(/[·(]/)[0].trim()+" (any region)",tag:hits[0].tag.split("/")[0],zones:zs,pueBand:band,pue:band[1],conf:"inferred",btm:hits.find(p=>p.btm)?.btm||null};
 }
 function advNormSlug(s){
  let id=String(s||"").trim();
  for(const suf of[":free",":nitro",":floor",":exacto",":thinking"])if(id.endsWith(suf))id=id.slice(0,-suf.length);
- if(id==="deepseek/deepseek-r1-0528"||id==="deepseek/deepseek-v3.1"||id==="deepseek/deepseek-chat")return"deepseek/deepseek-r1";
+ // Dated R1 checkpoint is the same weights; V3.x / deepseek-chat are different models and keep their identity.
+ if(id==="deepseek/deepseek-r1-0528")return"deepseek/deepseek-r1";
  return id;
+}
+function advCsv(txt){
+ // RFC 4180: quoted fields may hold commas, doubled quotes and newlines.
+ const rows=[];let row=[],f="",q=false;
+ for(let i=0;i<txt.length;i++){
+  const ch=txt[i];
+  if(q){
+   if(ch==='"'){if(txt[i+1]==='"'){f+='"';i++}else q=false}
+   else f+=ch;
+  }else if(ch==='"')q=true;
+  else if(ch===","){row.push(f);f=""}
+  else if(ch==="\n"||ch==="\r"){if(ch==="\r"&&txt[i+1]==="\n")i++;row.push(f);f="";if(row.some(v=>v.trim()))rows.push(row);row=[]}
+  else f+=ch;
+ }
+ row.push(f);if(row.some(v=>v.trim()))rows.push(row);
+ if(rows.length<2)return[];
+ const hdr=rows[0].map(h=>h.trim());
+ return rows.slice(1).map(vals=>{const o={};hdr.forEach((h,i)=>{o[h]=(vals[i]??"").trim()});return o});
+}
+function advUnwrap(p){
+ if(Array.isArray(p))return p;
+ for(const k of["data","generations","records","items"])if(Array.isArray(p[k]))return p[k];
+ if(p.data&&typeof p.data==="object")return[p.data];
+ return[p];
 }
 function advParse(txt){
  const s=txt.trim();if(!s)return[];
  if(s[0]==="["||s[0]==="{"){
-  try{const p=JSON.parse(s);if(Array.isArray(p))return p;for(const k of["data","generations","records"])if(Array.isArray(p[k]))return p[k];return[p];}catch(e){}
-  return s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>JSON.parse(l));
+  try{return advUnwrap(JSON.parse(s));}catch(e){}
+  return s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).flatMap(l=>advUnwrap(JSON.parse(l)));
  }
- const lines=s.split(/\r?\n/).filter(l=>l.trim());
- if(lines.length<2)return[];
- const hdr=lines[0].split(",").map(h=>h.trim().replace(/^"|"$/g,""));
- return lines.slice(1).map(ln=>{
-  const vals=ln.split(",").map(v=>v.trim().replace(/^"|"$/g,""));
-  const o={};hdr.forEach((h,i)=>{o[h]=vals[i]??"";});return o;
- });
+ return advCsv(s);
 }
-function advCallCarbon(mRow,pObj,tIn,tOut,tCac,reg="single_node",idleScale=1.0,gridOverride=null){
+function advTok(r,keys,usageKey){
+ // Distinguish a missing count (null) from a measured zero.
+ for(const k of keys){if(r[k]!==undefined&&r[k]!==null&&r[k]!=="")return Math.max(0,+r[k]||0)}
+ const u=r.usage&&typeof r.usage==="object"?r.usage:null;
+ if(u&&u[usageKey]!=null)return Math.max(0,+u[usageKey]||0);
+ return null;
+}
+// Same grid calculation as the calculator: median of blended zone intensities; PUE is the provider's.
+function advGrid(pObj){return med(pObj.zones.map(z=>blendZone(z,pObj.btm)[1]))}
+function advCallCarbon(mRow,pObj,tIn,tOut,tCac,{reg="single_node",idleScale=1.0,gInt=null,batch=null}={}){
  const unc=Math.max(0,tIn-tCac),gen=predDur(mRow[3],tOut,unc,tCac,mRow[4],mRow[6]);
- const it=estimateIT(mRow,pObj,tOut,unc,tCac,gen,"auto",reg);
- const pue=gridOverride?1.14:pObj.pue;
- const gInt=gridOverride??(pObj.zones.reduce((a,z)=>a+(ZI[z]??415),0)/Math.max(1,pObj.zones.length));
+ const it=estimateIT(mRow,pObj,tOut,unc,tCac,gen,"auto",reg,batch);
+ const pue=pObj.pueBand[1],gi=gInt??advGrid(pObj);
  const eWh=pue*it.itMid*idleScale;
- return{wh:eWh,g:eWh*gInt/1000,gInt,pue};
+ return{wh:eWh,g:eWh*gi/1000,gInt:gi,pue,bMid:it.bMid};
 }
 function advDemoText(){
  const rows=[];let pr=4000;
@@ -1608,21 +1650,26 @@ function advDemoText(){
 function runAdvisor(){
  const minQ=+$("advQual").value||0.70,rCap=Math.max(500,+$("advReas").value||4000),cCap=Math.max(2000,+$("advCtx").value||16000);
  let raw=[];
- try{raw=advParse($("advInput").value);}catch(err){$("advList").innerHTML=`<p class="small" style="color:var(--claret)">Could not parse logs: ${esc(err.message)}</p>`;return;}
- const calls=[],closed=new Map();
+ try{raw=advParse($("advInput").value);}catch(err){$("advKpis").innerHTML="";$("advList").innerHTML=`<p class="small" style="color:var(--claret)">Could not parse logs: ${esc(err.message)}</p>`;return;}
+ const calls=[],closed=new Map();let missing=0;
  raw.forEach((r,idx)=>{
   const id=advNormSlug(r.model||r.model_permaslug||r.model_id||"");
   const mRow=ADV_MODEL_MAP[id];
   if(!mRow){const k=String(r.model||r.model_permaslug||"unknown");closed.set(k,(closed.get(k)||0)+1);return;}
   const pName=String(r.provider_name||r.provider||"").trim();
   const pObj=advFindProv(pName);
-  const tIn=Math.max(0,+(r.native_tokens_prompt??r.tokens_prompt??r.prompt_tokens??0)||0);
-  const tOut=Math.max(0,+(r.native_tokens_completion??r.tokens_completion??r.output_tokens??0)||0);
-  const tCac=Math.min(tIn,Math.max(0,+(r.native_tokens_cached??r.tokens_cached??r.cached_tokens??0)||0));
-  const tReas=Math.min(tOut,Math.max(0,+(r.native_tokens_reasoning??r.tokens_reasoning??r.reasoning_tokens??0)||0));
+  const u=r.usage&&typeof r.usage==="object"?r.usage:{},pd=u.prompt_tokens_details||{},cd=u.completion_tokens_details||{};
+  const tInR=advTok(r,["native_tokens_prompt","tokens_prompt","prompt_tokens","input_tokens"],"prompt_tokens");
+  const tOutR=advTok(r,["native_tokens_completion","tokens_completion","completion_tokens","output_tokens"],"completion_tokens");
+  if(tInR===null&&tOutR===null){missing++;return;}
+  const tIn=tInR??0,tOut=tOutR??0;
+  const tCac=Math.min(tIn,Math.max(0,+(r.native_tokens_cached??r.tokens_cached??r.cached_tokens??pd.cached_tokens??0)||0));
+  const tReas=Math.min(tOut,Math.max(0,+(r.native_tokens_reasoning??r.tokens_reasoning??r.reasoning_tokens??cd.reasoning_tokens??0)||0));
   const batchElig=r.batch_eligible===true||String(r.batch_eligible).toLowerCase()==="true";
   const base=advCallCarbon(mRow,pObj,tIn,tOut,tCac);
-  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:String(r.session_id||"default"),tIn,tOut,tCac,tReas,batchElig,base});
+  // Only an explicit session id groups calls; untagged calls are independent.
+  const sid=r.session_id??r.conversation_id??r.trace_id??r.thread_id;
+  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:sid?String(sid):`call-${idx}`,tIn,tOut,tCac,tReas,batchElig,base});
  });
  if(!calls.length){
   $("advKpis").innerHTML="";
@@ -1637,7 +1684,7 @@ function runAdvisor(){
   // 1. Model right-sizing
   let bestId=c.id,bestScore=c.base.g/Math.max(ADV_QUALITY[c.id]||0.5,0.05),bestG=c.base.g;
   for(const[cid,q]of qualCands){
-   const alt=advCallCarbon(ADV_MODEL_MAP[cid],c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1.0,c.base.gInt);
+   const alt=advCallCarbon(ADV_MODEL_MAP[cid],c.pObj,c.tIn,c.tOut,c.tCac);
    if(alt.g/q<bestScore){bestScore=alt.g/q;bestId=cid;bestG=alt.g;}
   }
   if(bestId!==c.id&&bestG<c.base.g*0.92){rsG+=c.base.g-bestG;rsN++;bestMap.set(c.idx,bestId);}
@@ -1655,15 +1702,16 @@ function runAdvisor(){
   }
   // 4. Async batch tier
   if(c.batchElig){
-   const alt=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1/1.11);
-   const estBat=alt.g*0.72;
-   if(estBat<c.base.g){batG+=c.base.g-estBat;batN++;}
+   // Recompute at a batch-API concurrency (Python advisor: max(256, 2B)) with no idle headroom.
+   const alt=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,{idleScale:1/1.11,batch:Math.max(256,2*c.base.bMid)});
+   if(alt.g<c.base.g){batG+=c.base.g-alt.g;batN++;}
   }
   // 5. Attributional grid shift (FI 57.5 g/kWh reference)
-  const clean=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,"single_node",1.0,ZI.FI||57.5);
+  const clean=advCallCarbon(c.mRow,c.pObj,c.tIn,c.tOut,c.tCac,{gInt:ZI.FI||57.5});
   if(clean.g<c.base.g)attrG+=c.base.g-clean.g;
  });
  // 2b & 3. Session cache misses and long agent tails
+ const dropped=new Set();
  const byS=new Map();calls.forEach(c=>{if(!byS.has(c.sess))byS.set(c.sess,[]);byS.get(c.sess).push(c);});
  for(const grp of byS.values()){
   for(let i=1;i<grp.length;i++){
@@ -1675,17 +1723,17 @@ function runAdvisor(){
   }
   if(grp.length>10&&grp[grp.length-1].tIn>=grp[0].tIn*1.5){
    const trim=Math.max(1,Math.round(0.25*grp.length));
-   for(const cu of grp.slice(-trim)){agG+=cu.base.g;agN++;}
+   for(const cu of grp.slice(-trim)){agG+=cu.base.g;agN++;dropped.add(cu.idx);}
   }
  }
  // Stacking-safe combined physical waterfall
  let combAfter=0;
  calls.forEach(c=>{
+  if(dropped.has(c.idx))return;   // trimmed tail turn: removed entirely in the combined scenario
   const mRow=ADV_MODEL_MAP[bestMap.get(c.idx)||c.id],nIn=tInMap.get(c.idx)??c.tIn,nOut=tOutMap.get(c.idx)??c.tOut;
   let nCac=tCacMap.get(c.idx)??c.tCac;
   if(nIn<c.tIn&&c.tIn>0)nCac=Math.min(nIn,Math.round(nIn*(Math.max(c.tCac,nCac)/c.tIn)));
-  let alt=advCallCarbon(mRow,c.pObj,nIn,nOut,Math.min(nIn,nCac),"single_node",c.batchElig?(1/1.11):1.0).g;
-  if(c.batchElig)alt*=0.72;
+  const alt=advCallCarbon(mRow,c.pObj,nIn,nOut,Math.min(nIn,nCac),c.batchElig?{idleScale:1/1.11,batch:Math.max(256,2*c.base.bMid)}:{}).g;
   combAfter+=Math.min(c.base.g,alt);
  });
  const combSaved=Math.max(0,totG-combAfter),combPct=totG>0?combSaved/totG*100:0;
@@ -1705,7 +1753,8 @@ function runAdvisor(){
   +`<div class="adv-kpi hi"><div class="k">Physical reduction</div><div class="v">-${combPct.toFixed(1)}%</div><div class="s">-${combSaved.toFixed(2)} g stacking-safe</div></div>`
   +`<div class="adv-kpi"><div class="k">Top physical lever</div><div class="v">${topPhys?"-"+(topPhys.g/totG*100).toFixed(0)+"%":"None"}</div><div class="s">${topPhys?esc(topPhys.t.split("(")[0].trim()):"Already lean"}</div></div>`
   +`<div class="adv-kpi attr"><div class="k">Grid shift (Scope 2)</div><div class="v">-${attrPct.toFixed(0)}%</div><div class="s">-${attrG.toFixed(2)} g · attributional only</div></div>`;
- const exNote=closed.size?`<p class="small mute" style="margin:10px 0 0">Excluded ${[...closed.values()].reduce((a,b)=>a+b,0)} closed/unlisted call(s) (sizes undisclosed).</p>`:"";
+ const exNote=(closed.size?`<p class="small mute" style="margin:10px 0 0">Excluded ${[...closed.values()].reduce((a,b)=>a+b,0)} call(s) on models outside the browser catalog (sizes undisclosed or not modelled here).</p>`:"")
+  +(missing?`<p class="small mute" style="margin:4px 0 0">Skipped ${missing} record(s) with no token counts.</p>`:"");
  $("advList").innerHTML=(levers.length?levers.map((l,i)=>{
   const pct=totG>0?l.g/totG*100:0;
   return`<div class="adv-item"><div class="adv-item-hd"><div><span class="adv-kind ${l.kind}">${l.kind==="phys"?"Physical":"Attributional"}</span><b>${i+1}. ${esc(l.t)}</b></div><div class="val"><b>-${l.g.toFixed(2)} g</b> <span class="mute">(-${pct.toFixed(1)}% · ${l.n} calls)</span></div></div><div class="adv-bar"><i class="${l.kind==="attr"?"attr":""}" style="width:${Math.min(100,pct).toFixed(1)}%"></i></div><div class="small mute">${esc(l.d)}</div></div>`;
