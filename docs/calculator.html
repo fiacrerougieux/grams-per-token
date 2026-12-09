@@ -1557,7 +1557,9 @@ $("pinsp").addEventListener("click",e=>{
 renderPareto();
 
 // --- Client-side Physical CO2e Reduction Advisor (zero uploads) ---
-const ADV_QUALITY={"minimax/minimax-m2.5":0.758,"z-ai/glm-5":0.728,"moonshotai/kimi-k2.5":0.708,"deepseek/deepseek-r1":0.700,"qwen/qwen3.5-397b-a17b":0.710,"qwen/qwen3-235b-a22b":0.660,"openai/gpt-oss-120b":0.640,"mistralai/mistral-small-3.1-24b-instruct":0.564,"z-ai/glm-4.5":0.554,"meta-llama/llama-3.1-405b-instruct":0.540,"meta-llama/llama-3.3-70b-instruct":0.520,"qwen/qwen3-32b":0.580,"qwen/qwen-2.5-72b-instruct":0.500,"google/gemma-3-27b-it":0.480,"meta-llama/llama-3.1-8b-instruct":0.300};
+// Coding scores for this exact checkpoint (or a labelled prior). Scores measured on a different
+// checkpoint (R1 from V3.2, GLM 4.5 from 4.6, Mistral Small 3.1 from Devstral Small 2) are left out.
+const ADV_QUALITY={"minimax/minimax-m2.5":0.758,"z-ai/glm-5":0.728,"moonshotai/kimi-k2.5":0.708,"qwen/qwen3.5-397b-a17b":0.710,"qwen/qwen3-235b-a22b":0.660,"openai/gpt-oss-120b":0.640,"meta-llama/llama-3.1-405b-instruct":0.540,"meta-llama/llama-3.3-70b-instruct":0.520,"qwen/qwen3-32b":0.580,"qwen/qwen-2.5-72b-instruct":0.500,"google/gemma-3-27b-it":0.480,"meta-llama/llama-3.1-8b-instruct":0.300};
 const ADV_MODEL_MAP=Object.fromEntries(MODELS.map(m=>[m[1],m]));
 function advFindProv(name){
  const k=String(name||"").trim().toLowerCase();

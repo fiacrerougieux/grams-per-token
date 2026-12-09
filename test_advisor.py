@@ -115,6 +115,8 @@ class QualityRoutingAndSettlementTests(unittest.TestCase):
                 min_quality=0.70,
                 endpoints_by_model=fake_eps,
                 baseline_model="deepseek/deepseek-r1",
+                # R1 has no coding score of its own (audit 5): supply one as a user evaluation.
+                quality_scores={"deepseek/deepseek-r1": 0.70},
                 prompt_tokens=4000,
                 output_tokens=1500,
                 strategy="mid",
@@ -148,6 +150,7 @@ class QualityRoutingAndSettlementTests(unittest.TestCase):
                 min_quality=0.70,
                 endpoints_by_model=fake_eps,
                 baseline_model="deepseek/deepseek-r1",
+                quality_scores={"deepseek/deepseek-r1": 0.70},
                 prompt_tokens=3000,
                 output_tokens=1000,
                 strategy="mid",

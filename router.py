@@ -1145,7 +1145,7 @@ def rank_models_by_quality(
     q_lookup: dict[str, tuple[float, str]] = {}
     for m, spec in _adv.QUALITY_BENCHMARKS.items():
         if task in spec:
-            q_lookup[m] = (float(spec[task]), str(spec.get("source", "vendored")))
+            q_lookup[m] = (float(spec[task]), f"{_adv.quality_evidence(m, task)}: {spec.get('source', 'vendored')}")
     if quality_scores:
         for m, q in quality_scores.items():
             qf = float(q)
