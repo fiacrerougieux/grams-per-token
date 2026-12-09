@@ -617,7 +617,7 @@ footer{font-size:13px;color:var(--mute)}
   <div>
    <h2>Standards</h2>
    <p>No standard yet says how to calculate grams per token for LLM inference. These standards each cover one part, and the estimate follows them as far as stated here.</p>
-   <p><b>Software Carbon Intensity</b> (ISO/IEC 21031:2024; GSF SCI for AI, consumer boundary). The physical estimate is SCI-aligned but <b>not a conformant SCI score</b>: energy is modelled from public benchmarks, not measured on the provider's hardware.</p>
+   <p><b>Software Carbon Intensity</b> (ISO/IEC 21031:2024; GSF SCI for AI, consumer boundary). The physical estimate is SCI-aligned but <b>not a conformant SCI score</b>: SCI requires marginal grid intensity (6.2.3) and a boundary that includes training, storage, networking and end-user devices (clause 7). This estimate uses average intensity, as ISO 14064 location-based accounting does, and leaves those out. Modelled energy is allowed (9.3). It is attributional, not the effect of one extra request. </p>
    <div class="scroll"><table>
     <thead><tr><th>SCI term</th><th>Here</th></tr></thead>
     <tbody>
@@ -627,12 +627,13 @@ footer{font-size:13px;color:var(--mute)}
      <tr><td>R unit</td><td>Per request, per output token and per task</td></tr>
     </tbody>
    </table></div>
-   <p class="small mute">PPAs, certificates and offsets never enter the estimate, as SCI requires. PUE follows the ISO/IEC 30134-2 definition, using provider figures as published. PUE × grid intensity is a location-based CUE (ISO/IEC 30134-8) applied per request.</p>
+   <p class="small mute">PPAs, certificates and offsets never enter the estimate, as SCI requires. PUE uses the ISO/IEC 30134-2 definition, with provider figures as published (most state no measurement category or period); class defaults are estimates. PUE × grid intensity is comparable to a category 2 CUE (ISO/IEC 30134-8) but is modelled per request, not an annual metered CUE. For a company buying inference, the figure is ISO 14064-1 Category 4 (Scope 3 Category 1).</p>
   </div>
   <div>
    <h2>ITU-T L.1801 statement</h2>
    <p>Partial compliance with ITU-T L.1801 (02/2026), which is identical to ETSI ES 204 135.</p>
    <ul class="gaps" style="columns:1">
+    <li><b>Approach:</b>Attributional: average grid factors, not the marginal effect of one request.</li>
     <li><b>Functional unit:</b>One request: prompt, cached prompt and generated tokens (reasoning included).</li>
     <li><b>Boundary:</b>Use stage (GPU, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.</li>
     <li><b>Allocation:</b>Results are split across prompt, cached prompt and generated tokens in proportion to modelled energy, and also given per million input and output tokens.</li>
@@ -641,7 +642,7 @@ footer{font-size:13px;color:var(--mute)}
     <li><b>Data quality:</b>Each input (energy, grid, PUE, hardware, model size, embodied) is scored 1–5 in the Python output; grid factors state basis, source and year.</li>
     <li><b>Exceptions:</b>Energy is modelled, because providers publish no per-request energy. Factors are location-based, because users hold no certificates for their own load. Training, end-of-life, network, end-user devices, water, and grid transmission and distribution losses are excluded.</li>
    </ul>
-   <p class="small mute">Not claimed: a conformant SCI score, full L.1801 compliance, ISO 14067 conformance or certification. Background: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/AI%20inference%20carbon%20standards.md">AI inference carbon standards</a>.</p>
+   <p class="small mute">Not claimed: a conformant SCI score, a CUE or a 30134-2 PUE, full L.1801 compliance, ISO 14067 conformance or certification. Background: <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/AI%20inference%20carbon%20standards.md">AI inference carbon standards</a>.</p>
   </div>
  </div>
 </section>

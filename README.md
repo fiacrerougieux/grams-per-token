@@ -86,14 +86,14 @@ security add-generic-password -s eia-api-key -a "$USER" -w
 
 No standard yet defines how to calculate grams CO2e per token of LLM inference, so nothing plays the role IEC TS 63019 plays for PV. These standards each cover one part of the calculation, and this section states how far the estimate follows each one. Background: [`reports/AI inference carbon standards.md`](./reports/AI%20inference%20carbon%20standards.md).
 
-**Software Carbon Intensity (ISO/IEC 21031:2024; GSF SCI for AI, Consumer boundary).** The physical estimate is *SCI-aligned*. It is **not a conformant SCI score**, because the energy term is modelled from public benchmarks rather than measured on the provider's hardware.
+**Software Carbon Intensity (ISO/IEC 21031:2024; GSF SCI for AI, Consumer boundary).** The physical estimate is *SCI-aligned*. It is **not a conformant SCI score**, for two reasons. SCI is a consequential method and requires the location-based *marginal* emission rate (ISO/IEC 21031, 6.2.3); this estimate uses the grid *average*, as ISO 14064 location-based accounting does (ISO/TS 14064-4, 6.5.2.1.3). And SCI's boundary must include everything that contributes significantly, its list naming training, storage, networking and end-user devices (clause 7); this estimate excludes those. Modelled energy is not itself a gap: SCI allows modelled data where real-world data is unavailable (Introduction; 9.3). The result is attributional: a share of average grid emissions, not the effect of one extra request.
 
 | SCI term | In this project |
 |---|---|
 | **E** energy | GPU energy (`estimate_it_energy()`, `energy()`) × host overhead `IT_TO_GPU_RATIO` (1.40, band 1.30–1.50) × idle and reserved capacity `IDLE_OVERHEAD_MID` (1.11; SCI counts provisioned, not only busy, hardware) × facility PUE (`provider_pue_band()`) |
 | **I** intensity | Location-based, average, lifecycle grid intensity (`grid.intensity()`), blended with reported on-site gas (`blend_zone_intensity()`) |
 | **M** embodied | NVIDIA ISO 14067 GPU footprints (`GPU_EMBODIED_KG`) plus host chassis (`SERVER_EMBODIED_KG`), times 1.25–1.40 for racks, networking and building (`INFRA_EMBODIED_UPLIFT_BAND`), amortised over 4–6 years by generation time (`embodied_g`) |
-| **R** functional unit | Per request, per output token (`g_per_out_token_*`), per million input and output tokens (`g_per_mtok`), and per task |
+| **R** functional unit | Per request, per output token (`g_per_out_token_*`), per million input and output tokens (`g_per_mtok`), and per task. Per-token and per-MTok figures are the per-request result divided by token counts, which is the unit conversion SCI asks to be disclosed (6.4) |
 
 As SCI requires, PPAs, renewable certificates and offsets never enter the estimate; they appear only in the separate provider-contracts view.
 
@@ -103,7 +103,7 @@ As SCI requires, PPAs, renewable certificates and offsets never enter the estima
 - *System boundary:* use stage (inference electricity, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.
 - *Allocation:* each request's grams are split across prompt, cached prompt, visible output and reasoning tokens in proportion to modelled energy (`token_split_g`): prefill to prompt tokens, cache reads to cached tokens, decode to generated tokens, divided between output and reasoning by token count. The same split gives grams per million input and output tokens (`g_per_mtok`), the unit company AI-use reports use. On the ML.ENERGY dense tier some prompt work is folded into decode, so there the split leans toward output.
 - *Data:* secondary and modelled data (ML.ENERGY, InferenceX and MLPerf measurements; provider-published PUE; public grid data), listed in [Data and reports](#data-and-reports). No operator-measured kWh.
-- *Emission factors:* location-based average lifecycle factors. Each footprint records the basis, source and year of the factors it used (`grid_factor`); full lists are in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
+- *Emission factors:* location-based average lifecycle factors (attributional). Each footprint records the basis, source and year of the factors it used (`grid_factor`); full lists are in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
 - *Data quality:* each input is scored from 1 (measured for this case) to 5 (rough default) in `data_quality`: energy (by tier), grid (live or annual, location known or not), PUE, hardware, model size and embodied. The scores are judgements, loosely after the ecoinvent pedigree matrix, and do not change the range.
 - *Uncertainty and sensitivity:* low/mid/high bands combine independent factor ranges in log space. On held-out measurements the energy range covers 78–93% of cases (`RANGE_COVERAGE`), and the CLI and calculator print this beside every result. See [`reports/Model validation.md`](./reports/Model%20validation.md) §5 (coverage) and §6 (component shares and sensitivity).
 - *Justified exceptions:*
@@ -113,12 +113,15 @@ As SCI requires, PPAs, renewable certificates and offsets never enter the estima
   - Not included: end-of-life, network transmission, end-user devices, cooling water, and grid transmission and distribution losses (`grid_factor["td_losses"] == "excluded"`).
 
 **Data-centre and electricity accounting.**
-- PUE follows ISO/IEC 30134-2's definition. Provider figures are used as published, without checking their measurement category.
-- PUE × grid intensity is a location-based CUE (ISO/IEC 30134-8) applied per request.
+- PUE uses ISO/IEC 30134-2's definition, total facility energy over IT energy for a continuous 12 months (5.1, 6.1.3). Provider figures are used as published; most do not state the measurement category or period that 30134-2 requires in a report (8.1.1). Where a provider publishes nothing, the class-default band (`pue_source` `class:…` or `default_band`) is an estimated PUE, not a 30134-2 PUE.
+- IT energy here is modelled at the server, which is the PUE category 3 measurement point (30134-2 Table 1). Providers' published PUEs are usually category 1 or 2, measured at the UPS or distribution output, so multiplying the two leaves out the distribution losses between those points and the servers: a small undercount, typically a few percent, not corrected.
+- PUE × grid intensity is comparable to a category 2 CUE (CO2e; ISO/IEC 30134-8, 6.2.2.3), but it is not a CUE: CUE is an annual, metered facility figure (6.2.1), while this is modelled per request.
 - The headline is location-based in the sense of the GHG Protocol Scope 2 Guidance (2015). The contracts view shows the provider's market-based claim beside it, never subtracted.
-- Lifecycle factors include upstream fuel emissions. These belong in Scope 3 Category 3 rather than Scope 2. `grid.py` also supports `basis="direct"`.
+- Lifecycle factors include upstream fuel emissions. In GHG Protocol terms these belong in Scope 3 Category 3 rather than Scope 2. `grid.py` also supports `basis="direct"`.
+- For a company buying inference, the whole figure is an indirect emission from a service it uses: Scope 3 Category 1 under the GHG Protocol, Category 4 under ISO 14064-1 (ISO/TS 14064-4, 5.2.3.4; subcategory 4.5, other services). For the provider's own inventory, ISO/TS 14064-4 keeps upstream fuel and grid-loss emissions out of Category 2 and reports them separately in subcategory 4.1 (5.2.3.2.2).
+- Clause references are to ISO/IEC 21031:2024, ISO/IEC 30134-2:2026, ISO/IEC 30134-8:2022, ISO/TS 14064-4:2025 and ISO/IEC TR 20226:2025, checked against the full texts on 9 Dec 2026. TR 20226 is informative; it treats physical energy supply as the most accurate basis for AI emissions (6.2.3) and asks that estimates say where they are estimates (6.6.3), both of which this method does.
 
-**Claims not made:** a conformant SCI score, full L.1801 compliance, ISO 14067 conformance, or any certification. The disclaimer above still applies.
+**Claims not made:** a conformant SCI score, a CUE or a 30134-2 PUE, full L.1801 compliance, ISO 14067 conformance, or any certification. The disclaimer above still applies.
 
 ## Closed models
 
