@@ -9,7 +9,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-HTML = Path(__file__).parent / "docs" / "calculator.html"
+HTML = Path(__file__).parent / "docs" / "index.html"
 STUB = r'''
 const mk=()=>new Proxy(function(){},{get:(t,k)=>{if(k==="classList")return{toggle(){},add(){},remove(){},contains(){return false}};if(k==="style"||k==="dataset")return{};if(k===Symbol.toPrimitive)return()=>"";if(k==="value")return t._v??"";if(k==="checked")return false;if(k in t)return t[k];return mk()},set:(t,k,v)=>{if(k==="value")t._v=v;t[k]=v;return true},apply:()=>mk()});
 const ELS={};

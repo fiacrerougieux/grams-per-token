@@ -4,6 +4,8 @@ All notable changes to `grams-per-token` are documented in this file.
 
 ## Unreleased
 
+- Merged the site into one page. `docs/index.html` now opens with the interactive forking-paths chart, followed by everyday equivalents, the case for labels, the drivers and the tools (one call, compare, models, logs, location, endpoints), then the method appendix. `docs/calculator.html` redirects there, keeping its #anchors. The headline figures, equivalents, drivers and grid list are now computed from the calculator's own path model, so the headline reads 270-fold (0.23 g to 61 g) instead of the old overview's separate approximation (340-fold, 0.18 g). The grid-list note now says H200, the chip the typical path actually uses.
+
 - Fixed the 64 findings of the repository audit (`reports/Repository audit 8ce09f0.md`):
   - **Energy:** the InferenceX 1k/1k and 8k/1k sweeps are blended log-linearly in prompt length, so energy no longer jumps at 4,000 input tokens. Measured p25–p75 spreads are widened to a 90% interval. Zero-valued endpoints survive the uncertainty combiner. The grid blend uses all four corners of its range.
   - **Footprint:** falls back to OpenAI-style `usage` fields, caps cached tokens at the prompt, leaves per-output-token figures undefined when there is no output, scores grid location in `data_quality`, records whether a grid factor was forecast or actual, and states the embodied infrastructure uplift and hardware lifetime. `CarbonOpenRouter.chat` validates its inputs before sending the request and wraps any error after it in `FootprintError`, so the response is never lost.
