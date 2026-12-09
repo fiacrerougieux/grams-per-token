@@ -287,3 +287,37 @@ class StudyConsistencyTests(unittest.TestCase):
         ds["models"][row["key"]]["instances"] = {}
         with self.assertRaises(ValueError):
             ps.analyze(ds, n_boot=5)
+
+
+class AdvisorAuditTests(unittest.TestCase):
+    def test_combined_total_keeps_trimmed_tail(self):
+        """Finding 9: the combined physical saving includes the tail-trimming lever."""
+        import advisor
+        recs = [{"session_id": "s", "model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "DeepInfra",
+                 "native_tokens_prompt": 100 + 10 * t, "native_tokens_completion": 100,
+                 "created_at": f"2026-12-01T10:{t:02d}:00Z"} for t in range(12)]
+        rep = advisor.analyze_logs(recs, min_quality=1.0)
+        ag = next(lv for lv in rep.levers if lv.lever == "agent_workflow")
+        self.assertGreaterEqual(rep.combined_physical_saved_pct, ag.saved_pct - 0.1)
+
+    def test_no_invented_sessions(self):
+        """Finding 10: untagged same-model calls are not a session with a shared prefix."""
+        import advisor
+        recs = [{"model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "DeepInfra",
+                 "native_tokens_prompt": 2000, "native_tokens_completion": 100,
+                 "created_at": f"2026-12-01T10:0{t}:00Z"} for t in range(2)]
+        rep = advisor.analyze_logs(recs)
+        self.assertFalse(any(lv.lever == "prompt_caching" for lv in rep.levers))
+
+    def test_parsing_envelope_timestamps_and_cost(self):
+        """Findings 13, 48 and 49."""
+        import advisor
+        rows = advisor.parse_logs_text(json.dumps({"data": {"model": "x/y", "tokens_prompt": 5}}))
+        self.assertEqual(rows, [{"model": "x/y", "tokens_prompt": 5}])
+        a = advisor.normalize_record({"model": "m", "created_at": "2026-12-01T10:00:00"})
+        b = advisor.normalize_record({"model": "m", "created_at": "2026-12-01T10:00:00Z"})
+        self.assertEqual(a.timestamp_s, b.timestamp_s)
+        c = advisor.normalize_record({"model": "m", "created_at": "1764583200"})
+        self.assertTrue(c.created_at.endswith("+00:00"))
+        d = advisor.normalize_record({"model": "m", "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.01}})
+        self.assertEqual(d.cost_usd, 0.01)

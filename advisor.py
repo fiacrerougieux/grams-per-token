@@ -254,6 +254,7 @@ class AdvisorReport:
     combined_physical_saved_wh: float
     attributional_grid_saved_g: float
     attributional_grid_saved_pct: float
+    cost_coverage_calls: int = 0          # scored calls whose cost is known (total_cost_usd covers only these)
     levers: list[LeverFinding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -1320,6 +1321,7 @@ def analyze_logs(
         total_g_lognormal_mean=tot_g_mean,
         total_embodied_g=tot_emb,
         total_cost_usd=tot_cost,
+        cost_coverage_calls=len(costs),
         combined_physical_saved_g=comb_saved_g,
         combined_physical_saved_pct=round(comb_saved_pct, 1),
         combined_physical_saved_wh=comb_saved_wh,
@@ -1336,7 +1338,9 @@ def format_report(rep: AdvisorReport) -> str:
         return "No open-weight catalog calls scored.\n" + "\n".join(f"  note: {n}" for n in rep.notes)
     cache_pct = (rep.total_tokens_cached / rep.total_tokens_in * 100.0) if rep.total_tokens_in else 0.0
     reas_pct = (rep.total_tokens_reasoning / rep.total_tokens_out * 100.0) if rep.total_tokens_out else 0.0
-    cost_s = f" | cost ${rep.total_cost_usd:.4f}" if rep.total_cost_usd is not None else ""
+    cost_s = (f" | cost ${rep.total_cost_usd:.4f}"
+              + (f" (covers {rep.cost_coverage_calls}/{rep.n_scored} calls)" if rep.cost_coverage_calls < rep.n_scored else "")
+              if rep.total_cost_usd is not None else "")
     lines = [
         f"Reduction Advisor ({rep.n_scored}/{rep.n_records} open-weight calls scored, task={rep.task}, min_quality={rep.min_quality:.2f}, regime={rep.serving_regime})",
         f"  Observed footprint : {rep.total_g_mid:.3f} gCO2e (band {rep.total_g_low:.3f}-{rep.total_g_high:.3f} g; lognormal mean {rep.total_g_lognormal_mean:.3f} g) | {rep.total_energy_wh:.2f} Wh{cost_s}",
