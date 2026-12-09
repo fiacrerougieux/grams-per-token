@@ -60,6 +60,16 @@ svg .ac{fill:var(--acc)}
 .lv .n .ic{color:var(--ink2)}
 svg.ic use{pointer-events:none}
 .si{fill:none;stroke:var(--ink2);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.eq{display:grid;grid-template-columns:minmax(0,13em) repeat(3,minmax(0,1fr));margin-top:18px;border-top:1px solid var(--ink)}
+.eq>*{padding:10px 12px 10px 0;border-bottom:1px solid var(--rule)}
+.eq .h{font-size:13px;color:var(--mute);padding-top:8px}
+.eq .h.ac{color:var(--acc)}
+.eq .r{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink2)}
+.eq .r .ic{margin:0;width:22px;height:22px}
+.eq b{font:500 22px/1.15 Newsreader,Georgia,serif;white-space:nowrap}
+.eq .c b{color:var(--acc)}
+.eq .sh{display:none}
+@media(max-width:600px){.eq{grid-template-columns:minmax(0,1.2fr) repeat(3,minmax(0,1fr))}.eq b{font-size:18px}.eq .r .lg{display:none}.eq .r .sh{display:inline}}
 .src{margin:10px 0 0;font-size:14px;color:var(--ink2);max-width:62ch}
 .src a{color:var(--mute)}
 .cap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 40px;align-items:center;margin-top:10px}
@@ -147,6 +157,8 @@ h2{margin:0 0 6px;font:600 clamp(24px,2.6vw,32px)/1.1 Newsreader,Georgia,serif;l
 <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 17V12a4 4 0 0 1 4-4h6M8 19h8"/></symbol>
 <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 4.5h6a2 2 0 0 1 2 2V20a1.5 1.5 0 0 0-1.5-1.5H4zM20 4.5h-6a2 2 0 0 0-2 2V20a1.5 1.5 0 0 1 1.5-1.5H20z"/></symbol>
 <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12.5V4h8.5L21 13.5 13.5 21z"/><circle cx="7.5" cy="8.5" r="1.3"/></symbol>
+<symbol id="i-car" viewBox="0 0 24 24"><path d="M3 16.5v-4l2-4.5h10l3.5 4.5 2.5 1v3"/><path d="M3 16.5h1.5M9.5 16.5h5M19.5 16.5h1.5M5.5 12.5h12.5M10 8v4.5"/><circle cx="7" cy="16.5" r="2"/><circle cx="17" cy="16.5" r="2"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="1.5"/><path d="M10 8.5v5l4.5-2.5zM8 20.5h8"/></symbol>
 </defs></svg>
 <header class="top"><div class="wrap">
  <a class="mark" href="#">grams<span>/</span>token</a>
@@ -164,7 +176,8 @@ h2{margin:0 0 6px;font:600 clamp(24px,2.6vw,32px)/1.1 Newsreader,Georgia,serif;l
   <p class="deck">We traced one 40-turn agent session through 2,412 realistic combinations of cache, chip, building, grid and on-site power. It emits between 0.18&nbsp;g and 61&nbsp;g of CO<sub>2</sub>e.</p>
  </div>
  <div class="fig" id="fan"><canvas id="cv"></canvas><svg id="sv" aria-label="Fan of serving paths from 6.7 g to their totals"></svg></div>
- <div class="cap"><p class="ends"><b class="ac">0.18 g</b> <svg class="ic" aria-hidden="true"><use href="#i-pylon"/></svg>Quebec <svg class="ic" aria-hidden="true"><use href="#i-rack"/></svg>GB200 <svg class="ic" aria-hidden="true"><use href="#i-db90"/></svg>90% cached<br><b>61 g</b> <svg class="ic" aria-hidden="true"><use href="#i-pylon"/></svg>Melbourne <svg class="ic" aria-hidden="true"><use href="#i-wafer"/></svg>Cerebras <svg class="ic" aria-hidden="true"><use href="#i-db0"/></svg>no cache</p><p class="key"><span>Line shade: grid intensity</span><span class="kr"><small>25</small><i></i><small>856 g/kWh</small></span></p><p class="src">Each stage shows the task's total as if every later stage stayed typical. Wider stages change the total more.</p></div>
+ <div class="eq" id="eq" aria-label="Everyday equivalents"></div>
+<div class="cap"><p class="ends"><b class="ac">0.18 g</b> <svg class="ic" aria-hidden="true"><use href="#i-pylon"/></svg>Quebec <svg class="ic" aria-hidden="true"><use href="#i-rack"/></svg>GB200 <svg class="ic" aria-hidden="true"><use href="#i-db90"/></svg>90% cached<br><b>61 g</b> <svg class="ic" aria-hidden="true"><use href="#i-pylon"/></svg>Melbourne <svg class="ic" aria-hidden="true"><use href="#i-wafer"/></svg>Cerebras <svg class="ic" aria-hidden="true"><use href="#i-db0"/></svg>no cache</p><p class="key"><span>Line shade: grid intensity</span><span class="kr"><small>25</small><i></i><small>856 g/kWh</small></span></p><p class="src">Each stage shows the task's total as if every later stage stayed typical. Wider stages change the total more.</p></div>
 </div></section>
 
 <section class="band why" id="why"><div class="wrap">
@@ -206,6 +219,7 @@ h2{margin:0 0 6px;font:600 clamp(24px,2.6vw,32px)/1.1 Newsreader,Georgia,serif;l
 <footer class="band foot" id="method"><div class="wrap">
  <div>
   <p><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg><b style="color:var(--ink)">These figures are estimates.</b> Do not use them for formal emissions reporting. Grid factors are annual lifecycle averages (eGRID, Hydro-Québec, DCCEEW NGA 2025); live operator data replaces them when keys are set. Chip energy and embodied carbon come from measured GPU sweeps and vendor-band multipliers; serving and PUE factors are ranges. Model training and cooling water are excluded.</p>
+  <p>Everyday terms: an average US petrol car emits 393 g CO<sub>2</sub>e per mile (<a href="https://www.epa.gov/energy/greenhouse-gas-equivalencies-calculator-calculations-and-references">EPA</a>); an hour of video streaming in Europe emits about 55 g (<a href="https://www.carbontrust.com/sites/default/files/documents/resource/public/Carbon-impact-of-video-streaming.pdf">Carbon Trust</a>).</p>
   <p>Task: 1.2 million input tokens, 60 thousand output. The 2,412 paths leave out impossible pairings, such as GB200 racks in a legacy room, and speculative ones, such as solar with batteries.</p>
  </div>
  <div><p>MIT licence. <a href="https://github.com/fiacrerougieux/grams-per-token">source</a>, <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/CHANGELOG.md">changelog</a></p></div>
@@ -239,6 +253,16 @@ const fG=x=>x<1?x.toFixed(2).replace(/0$/,''):x<10?x.toFixed(1):Math.round(x)+''
 const $=id=>document.getElementById(id);
 
 
+
+// Everyday terms. EPA: average US petrol car 393 g CO2e per mile. Carbon Trust for Netflix: about 55 g CO2e per hour of streaming in Europe.
+const CAR=393/1609.344,STREAM=55/60;
+const fm=g=>{const m=g/CAR;return m<10?m.toFixed(1)+' m':m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km'};
+const ft=g=>{const t=g/STREAM;return t<1?Math.round(t*60)+' s':t<90?Math.round(t)+' min':(t/60).toFixed(1)+' h'};
+const ico=n=>`<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const EQ=[['c',lo.y[6],'Cleanest'],['',R6,'Typical'],['',hi.y[6],'Dirtiest']];
+$('eq').innerHTML=`<span class="h">Same grams as</span>`+EQ.map(([k,g,n])=>`<span class="h${k?' ac':''}">${n}<br>${fG(g)} g</span>`).join('')+
+ `<span class="r">${ico('car')}<span class="lg">Driving a petrol car</span><span class="sh">Car</span></span>`+EQ.map(([k,g])=>`<span class="${k}"><b>${fm(g)}</b></span>`).join('')+
+ `<span class="r">${ico('play')}<span class="lg">Streaming video</span><span class="sh">Video</span></span>`+EQ.map(([k,g])=>`<span class="${k}"><b>${ft(g)}</b></span>`).join('');
 const ST=['Task','Serving','Chip','Building','Grid','On-site','Hardware'],SI=['code','layers','gpu','f1','pylon','flame','box'];
 const CI=['gpu','gpu','gpu','rack','lpu','wafer','rdu','tiles'],KI=['db0','db50','db90'];
 const cv=$('cv'),sv=$('sv'),fan=$('fan');
