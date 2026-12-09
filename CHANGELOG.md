@@ -4,6 +4,8 @@ All notable changes to `grams-per-token` are documented in this file.
 
 ## Unreleased
 
+- Page checked against practice for carbon calculators and interactive articles. The headline now leads with the typical spread (16-fold across the middle 80% of paths, 1.4 g to 22 g) and keeps 270-fold as the extreme. The everyday equivalents name their sources (EPA US car, 393 g per mile; Carbon Trust European streaming, about 55 g per hour). A scope line under them says what is counted and left out, with the data date. The forking-paths chart opens on "Same hardware, other grid". The UK reporting figure says it is relative to comparable EU firms. The equivalents are exposed as a table to screen readers, the A-against-B verdict is announced, and the driver bars carry text labels.
+
 - Merged the site into one page. `docs/index.html` now opens with the interactive forking-paths chart, followed by everyday equivalents, the case for labels, the drivers and the tools (one call, compare, models, logs, location, endpoints), then the method appendix. `docs/calculator.html` redirects there, keeping its #anchors. The headline figures, equivalents, drivers and grid list are now computed from the calculator's own path model, so the headline reads 270-fold (0.23 g to 61 g) instead of the old overview's separate approximation (340-fold, 0.18 g). The grid-list note now says H200, the chip the typical path actually uses.
 
 - Fixed the 64 findings of the repository audit (`reports/Repository audit 8ce09f0.md`):

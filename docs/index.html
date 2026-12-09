@@ -644,7 +644,11 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 
 /* One page: the homepage's story sections */
 #fp-eq{display:grid;grid-template-columns:minmax(0,13em) repeat(3,minmax(0,1fr));margin-top:22px;border-top:1px solid var(--ink)}
-#fp-eq>*{padding:10px 12px 10px 0;border-bottom:1px solid var(--rule)}
+#fp-eq .rw{display:contents}
+#fp-eq .rw>*{padding:10px 12px 10px 0;border-bottom:1px solid var(--rule)}
+#fp .nw{white-space:nowrap}
+#fp-eq .src{grid-column:1/-1;max-width:none;margin:8px 0 0;font-size:12.5px;color:var(--mute);line-height:1.45}
+#fp .fp-scope{margin:10px 0 28px}
 #fp-eq .h{font-size:13px;color:var(--mute);padding-top:8px}
 #fp-eq .h.ac,#fp-eq .c b{color:var(--claret)}
 #fp-eq .r{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink2)}
@@ -685,7 +689,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 #tools .toc{margin:14px 0 8px;border:0}
 #tools .lede{max-width:62ch}
 #levers{padding-bottom:0}
-#fp-eq{margin-bottom:28px}
+#fp-eq{margin-bottom:0}
 @media(max-width:900px){#why .wrap,#levers .lv2{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){#levers .lv,#levers .ax,#levers .gr li{grid-template-columns:6.5em minmax(0,1fr) 3em;gap:0 8px}}
 </style>
@@ -741,7 +745,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 <symbol id="fp-i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5"/></symbol>
 <symbol id="fp-i-box" viewBox="0 0 24 24"><path d="M3 21V10l6 4v-4l6 4V5h5v16zM3 21h18"/></symbol>
 </defs></svg>
-   <div class="fp-head"><div><h1>How a coding task is served changes its emissions up to <span id="fp-fold">270</span>-fold</h1></div><p>We traced one 40-turn agent session through <span id="fp-n">2,412</span> realistic combinations of cache, chip, building, grid and on-site power. It emits between <span id="fp-lo">0.23</span>&nbsp;g and <span id="fp-hi">61</span>&nbsp;g of CO₂e. Click a choice to move path A; switch to B to compare.</p></div>
+   <div class="fp-head"><div><h1>How a coding task is served changes its emissions <span class="nw"><span id="fp-mid">16</span>-fold</span>, and up to <span class="nw"><span id="fp-fold">270</span>-fold</span> at the extremes</h1></div><p>We traced one 40-turn agent session through <span id="fp-n">2,412</span> realistic combinations of cache, chip, building, grid and on-site power. It emits between <span id="fp-lo">0.23</span>&nbsp;g and <span id="fp-hi">61</span>&nbsp;g of CO₂e, and the middle 80% of paths fall between <span id="fp-p10">1.4</span>&nbsp;g and <span id="fp-p90">22</span>&nbsp;g. Click a choice to move path A; switch to B to compare.</p></div>
    <div class="fp-bar">
     <button type="button" id="fp-p0">Cleanest vs dirtiest</button>
     <button type="button" id="fp-p1">Same hardware, other grid</button>
@@ -755,7 +759,8 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
     <div class="fp-fig" id="fp-fig"><canvas id="fp-cv"></canvas><svg id="fp-sv" role="img" aria-label="Forking paths from one 40-turn coding-agent task to grams of CO₂e"></svg></div>
    </div>
    <p class="fp-note">Each row shows the whole task's grams if every later stage stayed typical, so a sideways step is that stage's multiplier.</p><details class="more"><summary>Sources and what-ifs</summary><p class="fp-note">One 40-turn SWE agent run, 1.2M tokens in, 60k out. Grid intensities, on-site gas factors, chip multipliers and embodied carbon follow data/*.json; serving and PUE factors are rounded illustrations, not calculator output. What-ifs (solar plus battery, on-site gas turbines outside the US regions where they are being built) are drawn fainter. Sydney and Melbourne use the NSW and VIC grids (DCCEEW NGA 2025 factors, lifecycle-harmonised).</p></details>
-   <div class="hq" id="fp-eq" aria-label="Everyday equivalents"></div>
+   <div class="hq" id="fp-eq" role="table" aria-label="Everyday equivalents"></div>
+   <p class="fp-note fp-scope">Counts inference electricity, idle servers, cooling and chip manufacture. Leaves out model training, water, networks and your own device. <a href="#limits">Limits</a> · data as of December 2026.</p>
    <div class="fp-read">
     <div>
      <h3>The worked sum, stage by stage</h3>
@@ -764,7 +769,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
     </div>
     <div>
      <h3 id="fp-vh">A against B</h3>
-     <p class="fp-verdict" id="fp-vd"></p>
+     <p class="fp-verdict" id="fp-vd" aria-live="polite"></p>
      <p class="fp-sm" id="fp-vs"></p>
      <div id="fp-stk"></div>
     </div>
@@ -777,7 +782,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
  <div><h2>Labels changed what people bought</h2>
   <ul class="facts">
    <li><svg class="ic" aria-hidden="true"><use href="#i-fridge"/></svg><b>5% → 61%</b><span>A-rated fridges in EU sales, 1995 to 2005</span></li>
-   <li><svg class="ic" aria-hidden="true"><use href="#i-factory"/></svg><b>−8%</b><span>Emissions at UK listed firms after reporting became mandatory in 2013</span></li>
+   <li><svg class="ic" aria-hidden="true"><use href="#i-factory"/></svg><b>−8%</b><span>Emissions at UK listed firms against comparable EU firms, after reporting became mandatory in 2013</span></li>
   </ul></div>
  <div>
 <p>When Europe put energy labels on fridges, shoppers could compare what each model would cost to run as well as what it cost to buy. Alongside minimum efficiency standards, those labels helped reshape the market. A-rated fridges went from <a href="https://www.iea-4e.org/wp-content/uploads/2010/01/Factors_influencing_the_penetration_of_energy_efficient_electrical_appliances_into_national_markets_in_Europe-1_1_.pdf#page=76">under 5% of EU sales in 1995 to 61% in 2005</a>. Making emissions visible can change how companies operate, too. After the UK required listed companies to publish their greenhouse gas emissions in 2013, the firms covered by the rule <a href="https://doi.org/10.1007/s11142-021-09611-x">cut emissions by about 8% relative to comparable European firms</a>, with no detectable change in gross margins.</p>
@@ -794,7 +799,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
  <div>
   <h2>Typical path by grid region</h2>
   <p class="sub">H200 chips in a colocation hall, half the input tokens cached.</p>
-  <ul class="gr" id="gr"></ul><div class="ax" id="gax"></div>
+  <ul class="gr" id="gr"></ul><div class="ax" id="gax" aria-hidden="true"></div>
  </div>
 </div></section>
 
@@ -2351,7 +2356,7 @@ for(let a=0;a<3;a++)for(let b=0;b<2;b++)for(let s=0;s<2;s++)for(let c=0;c<CHIP.l
 }
 const PL=PATHS.filter(q=>q.fe===2);
 const byTot=[...PL].sort((x,y)=>x.r.v[6]-y.r.v[6]);
-const S={A:{...byTot[0].p},B:{...byTot[byTot.length-1].p},ed:'A',cb:'g',wi:true,br:null};
+const S={A:{...REF,g:0},B:{...REF},ed:'A',cb:'g',wi:true,br:null};
 
 const fG=x=>x<1?x.toPrecision(2):x<10?x.toFixed(1):Math.round(x).toString();
 const fV=(v,i)=>i===1?Math.round(v/1000)+(narrow()?'k':'k tok'):i<4?fG(v)+' Wh':fG(v)+' g';
@@ -2362,23 +2367,25 @@ const fR=x=>x>=10?Math.round(x).toString():x>=1?x.toFixed(1):x.toFixed(2);
 const D=id=>document.getElementById(id),lo=byTot[0],hi=byTot[byTot.length-1],R6=ref.v[6];
 const fold=hi.r.v[6]/lo.r.v[6];
 D('fp-fold').textContent=fold>100?Math.round(fold/10)*10:Math.round(fold);
+const PV=byTot.map(q=>q.r.v[6]),P10=PV[Math.floor(.1*(PV.length-1))],P90=PV[Math.floor(.9*(PV.length-1))];D('fp-mid').textContent=Math.round(P90/P10);D('fp-p10').textContent=fG(P10);D('fp-p90').textContent=fG(P90);
 D('fp-n').textContent=PL.length.toLocaleString('en');D('fp-lo').textContent=fG(lo.r.v[6]);D('fp-hi').textContent=fG(hi.r.v[6]);D('lv-ty').textContent=fG(R6);
 const CAR=393/1609.344,STREAM=55/60;
 const fm=g=>{const m=g/CAR;return m<10?m.toFixed(1)+' m':m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km'};
 const ft=g=>{const t=g/STREAM;return t<1?Math.round(t*60)+' s':t<90?Math.round(t)+' min':(t/60).toFixed(1)+' h'};
 const ic=n=>`<svg class="ic" aria-hidden="true"><use href="#${n}"/></svg>`;
 const EQ=[['c',lo.r.v[6],'Cleanest'],['',R6,'Typical'],['',hi.r.v[6],'Dirtiest']];
-D('fp-eq').innerHTML=`<span class="h">Same grams as</span>`+EQ.map(([k,g,n])=>`<span class="h${k?' ac':''}">${n}<br>${fG(g)} g</span>`).join('')+
- `<span class="r">${ic('i-car')}<span class="lg">Driving a petrol car</span><span class="sh">Car</span></span>`+EQ.map(([k,g])=>`<span class="${k}"><b>${fm(g)}</b></span>`).join('')+
- `<span class="r">${ic('i-play')}<span class="lg">Streaming video</span><span class="sh">Video</span></span>`+EQ.map(([k,g])=>`<span class="${k}"><b>${ft(g)}</b></span>`).join('');
+D('fp-eq').innerHTML=`<div class="rw" role="row"><span class="h" role="columnheader">Same grams as</span>`+EQ.map(([k,g,n])=>`<span class="h${k?' ac':''}" role="columnheader">${n}<br>${fG(g)} g</span>`).join('')+`</div>`+
+ `<div class="rw" role="row"><span class="r" role="rowheader">${ic('i-car')}<span class="lg">Driving a US petrol car</span><span class="sh">US car</span></span>`+EQ.map(([k,g])=>`<span class="${k}" role="cell"><b>${fm(g)}</b></span>`).join('')+`</div>`+
+ `<div class="rw" role="row"><span class="r" role="rowheader">${ic('i-play')}<span class="lg">Streaming video</span><span class="sh">Video</span></span>`+EQ.map(([k,g])=>`<span class="${k}" role="cell"><b>${ft(g)}</b></span>`).join('')+`</div>`+
+ `<p class="src">Car: 393 g CO₂e per mile, the US average passenger car (EPA). Video: about 55 g per hour, the European average (Carbon Trust, 2021); estimates elsewhere run higher.</p>`;
 const KEYS={Grid:['g'],Chip:['c'],Serving:['cache','spec','speed'],Facility:['f'],'On-site gas':['o']},LI={Grid:'fp-i-pylon',Chip:'fp-i-gpu',Serving:'fp-i-layers',Facility:'fp-i-f1','On-site gas':'fp-i-flame'};
 const LV=Object.entries(KEYS).map(([n,ks])=>{const v=PL.filter(q=>Object.keys(REF).every(k=>ks.includes(k)||q.p[k]===REF[k])).map(q=>q.r.v[6]);return{n,lo:Math.min(...v),hi:Math.max(...v)}}).sort((u,v)=>v.hi/v.lo-u.hi/u.lo);
 const GV=GRID.map((g,i)=>calc({...REF,g:i}).v[6]);
 const mn=Math.min(...LV.map(l=>l.lo),...GV),mx=Math.max(...LV.map(l=>l.hi),...GV);
 const a0=Math.log10(mn/1.25),a1=Math.log10(mx*1.25),pc=v=>(Math.log10(v)-a0)/(a1-a0)*100;
 const ax=`<i></i><div>${[.3,1,3,10,30,100].filter(v=>v>mn/1.25&&v<mx*1.25).map(v=>`<span style="left:${pc(v)}%">${v} g</span>`).join('')}</div><i></i>`;
-D('lev').innerHTML=LV.map(l=>`<div class="lv"><span class="n">${ic(LI[l.n])}${l.n}</span><div class="tr"><i style="left:${pc(l.lo)}%;width:${pc(l.hi)-pc(l.lo)}%"></i><em style="left:${pc(R6)}%"></em></div><span class="x">${(l.hi/l.lo).toFixed(l.hi/l.lo<2?1:0)}×</span></div>`).join('')+`<div class="ax">${ax}</div>`;
-D('gr').innerHTML=GRID.map((g,i)=>{const v=GV[i],q=i===0,ty=i===REF.g;return`<li><span class="t${q?' q':''}">${g.s}${ty?'<small>typical path</small>':''}</span><span class="d"><em style="left:${pc(R6)}%"></em><i style="left:${pc(v)}%;--c:${q?'var(--claret)':`color-mix(in srgb,var(--ink) ${Math.round(25+75*g.g/856)}%,var(--bg))`}"></i></span><span class="v">${fG(v)} g</span></li>`}).join('');
+D('lev').innerHTML=LV.map(l=>`<div class="lv"><span class="n">${ic(LI[l.n])}${l.n}</span><div class="tr" role="img" aria-label="${l.n}: ${fG(l.lo)} to ${fG(l.hi)} g, typical ${fG(R6)} g"><i style="left:${pc(l.lo)}%;width:${pc(l.hi)-pc(l.lo)}%"></i><em style="left:${pc(R6)}%"></em></div><span class="x">${(l.hi/l.lo).toFixed(l.hi/l.lo<2?1:0)}×</span></div>`).join('')+`<div class="ax" aria-hidden="true">${ax}</div>`;
+D('gr').innerHTML=GRID.map((g,i)=>{const v=GV[i],q=i===0,ty=i===REF.g;return`<li><span class="t${q?' q':''}">${g.s}${ty?'<small>typical path</small>':''}</span><span class="d" aria-hidden="true"><em style="left:${pc(R6)}%"></em><i style="left:${pc(v)}%;--c:${q?'var(--claret)':`color-mix(in srgb,var(--ink) ${Math.round(25+75*g.g/856)}%,var(--bg))`}"></i></span><span class="v">${fG(v)} g</span></li>`}).join('');
 D('gax').innerHTML=ax;
 }
 
