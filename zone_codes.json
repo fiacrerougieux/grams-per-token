@@ -1,5 +1,5 @@
 {
- "_source": "Zone-to-operator codes extracted from electricitymaps-contrib parsers EIA.py (REGIONS) and ENTSOE.py (ENTSOE_DOMAIN_MAPPINGS), github.com/electricitymaps/electricitymaps-contrib, fetched 2026-11-03. Public identifiers (EIA balancing authority codes, ENTSO-E EIC codes).",
+ "_source": "Zone-to-operator codes extracted from electricitymaps-contrib parsers EIA.py (REGIONS) and ENTSOE.py (ENTSOE_DOMAIN_MAPPINGS), github.com/electricitymaps/electricitymaps-contrib, fetched 2026-11-03. Public identifiers (EIA balancing authority codes, ENTSO-E EIC codes). Open Electricity (api.openelectricity.org.au v4) network and AEMO region codes added 2026-12-09: NEM regions NSW1/QLD1/SA1/TAS1/VIC1 and the WEM network (Western Australia SWIS).",
  "eia": {
   "CA-AB": "AESO",
   "CA-BC": "BCHA",
@@ -152,5 +152,31 @@
   "UA": "10YUA-WEPS-----0",
   "UA-IPS": "10Y1001C--000182",
   "XK": "10Y1001C--00100H"
+ },
+ "openelectricity": {
+  "AU-NSW": [
+   "NEM",
+   "NSW1"
+  ],
+  "AU-QLD": [
+   "NEM",
+   "QLD1"
+  ],
+  "AU-SA": [
+   "NEM",
+   "SA1"
+  ],
+  "AU-TAS": [
+   "NEM",
+   "TAS1"
+  ],
+  "AU-VIC": [
+   "NEM",
+   "VIC1"
+  ],
+  "AU-WA": [
+   "WEM",
+   "WEM"
+  ]
  }
 }

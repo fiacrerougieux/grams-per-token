@@ -8,9 +8,10 @@ Backends, tried in order for a zone:
     2. UK NESO Carbon Intensity  GB, 30-min, no key (consumption-based, incl. imports; converted to lifecycle when requested)
     3. ENTSO-E Transparency      Europe, mostly 15-min, free token (production-based)
     4. EIA Open Data             US + some CA/MX, hourly, free key (production-based)
+    5. Open Electricity          Australia (NEM regions + WEM), 5-min, free key, CC BY-NC 4.0 (production-based)
 Returns None if nothing works; the caller decides on a fallback.
 
-Accounting note: ENTSO-E and EIA backends are production-based (no cross-border flow
+Accounting note: ENTSO-E, EIA and Open Electricity backends are production-based (no cross-border flow
 tracing), whereas Electricity Maps and UK NESO are consumption-based (including imports).
 All backends respect the requested `basis` ("lifecycle" default, or "direct").
 """
@@ -53,6 +54,13 @@ ENTSOE_PSR = {  # ENTSO-E production type codes -> fuel
 EIA_FUEL = {"BM": "biomass", "COL": "coal", "NG": "gas", "GEO": "geothermal", "WAT": "hydro",
             "NUC": "nuclear", "OIL": "oil", "SUN": "solar", "WND": "wind", "OTH": "unknown",
             "BAT": "storage", "PS": "storage", "SNB": "storage"}
+
+# Open Electricity fueltech codes -> fuel, by prefix. Loads (pumps, battery charging) are skipped.
+OE_SKIP = ("pumps", "battery_charging", "battery_charge")
+OE_PREFIX = (("battery_discharging", "storage"), ("battery", "storage"), ("coal", "coal"), ("gas", "gas"),
+             ("wind", "wind"), ("solar", "solar"), ("hydro", "hydro"), ("bioenergy", "biomass"),
+             ("distillate", "oil"), ("nuclear", "nuclear"))
+OE_TZ = {"NEM": timezone(timedelta(hours=10)), "WEM": timezone(timedelta(hours=8))}  # network time, no DST
 
 _CODES = json.loads((HERE / "zone_codes.json").read_text())
 _mem: dict[tuple, dict | None] = {}
@@ -234,6 +242,60 @@ def _eia(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
                    "resolution": "hourly", "mix_mwh": by_hour[hour]}
 
 
+def _oe_fuel(code: str) -> str | None:
+    c = (code or "").lower()
+    if c.startswith(OE_SKIP):
+        return None
+    return next((fuel for pre, fuel in OE_PREFIX if c.startswith(pre)), "unknown")
+
+
+def _openelectricity(zone: str, at: datetime, live: bool, basis: str) -> dict | None:
+    """Open Electricity v4 network data: 5-min power by fueltech for one AEMO region (CC BY-NC 4.0)."""
+    code = _CODES.get("openelectricity", {}).get(zone)
+    key = secret("openelectricity-api-key", "OPENELECTRICITY_API_KEY")
+    if not code or not key:
+        return None
+    network, region = code
+    tz = OE_TZ[network]
+    end = at.astimezone(tz).replace(tzinfo=None, second=0, microsecond=0)   # network-local, timezone-naive
+    q = [("metrics", "power"), ("interval", "5m"), ("network_region", region),
+         ("secondary_grouping", "fueltech"),
+         ("date_start", (end - timedelta(hours=3)).isoformat()), ("date_end", end.isoformat())]
+    try:
+        d = json.loads(_get(f"https://api.openelectricity.org.au/v4/data/network/{network}?"
+                            + urllib.parse.urlencode(q), {"Authorization": f"Bearer {key}"}, 30))
+    except urllib.error.HTTPError:
+        return None
+    by_time: dict[datetime, dict[str, float]] = {}
+    reporting: dict[datetime, int] = {}
+    for ts in d.get("data") or []:
+        for res in ts.get("results") or []:
+            cols = res.get("columns") or {}
+            fuel = _oe_fuel(cols.get("fueltech") or cols.get("fueltech_group") or res.get("name", "").split("_", 1)[-1])
+            if fuel is None:
+                continue
+            for t_raw, v in res.get("data") or []:
+                if v is None:
+                    continue
+                t = _parse_at(t_raw) if ("+" in t_raw[10:] or t_raw.endswith("Z")) else \
+                    datetime.fromisoformat(t_raw).replace(tzinfo=tz).astimezone(timezone.utc)
+                if t > at:
+                    continue
+                m = by_time.setdefault(t, {})
+                m[fuel] = m.get(fuel, 0.0) + float(v)
+                reporting[t] = reporting.get(t, 0) + 1
+    if not by_time:
+        return None
+    # Rooftop solar actuals land 30-60 min after the 5-min dispatch data: take the newest
+    # interval in which every series is reported, so the latest slots don't read dirtier.
+    full = max(reporting.values())
+    t = max(k for k, n in reporting.items() if n >= full)
+    ci = _mix_to_intensity(by_time[t], basis)
+    return ci and {"carbonIntensity": round(ci, 1), "datetime": t.isoformat(), "basis": basis,
+                   "accounting": "production", "source": "openelectricity",
+                   "resolution": "5min", "mix_mw": by_time[t]}
+
+
 # --- public -----------------------------------------------------------------
 def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecycle") -> dict | None:
     """Carbon intensity (gCO2e/kWh) for an Electricity Maps zone key at time `at` (default now)."""
@@ -244,7 +306,8 @@ def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecyc
         return _mem[k]
     out = None
     for fn in (lambda: _electricitymaps(zone, t, live, basis), lambda: _uk(zone, t, live, basis),
-               lambda: _entsoe(zone, t, live, basis), lambda: _eia(zone, t, live, basis)):
+               lambda: _entsoe(zone, t, live, basis), lambda: _eia(zone, t, live, basis),
+               lambda: _openelectricity(zone, t, live, basis)):
         try:
             out = fn()
         except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, ET.ParseError):

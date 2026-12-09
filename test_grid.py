@@ -62,6 +62,23 @@ EIA_PARTIAL_LATEST_JSON = json.dumps({"response": {"data": [
 ]}}).encode()
 
 
+def _oe_series(fueltech, pts):
+    return {"name": f"power_{fueltech}", "columns": {"fueltech": fueltech},
+            "data": [[t, v] for t, v in pts]}
+
+
+# NEM network time is UTC+10. The 14:10 slot lacks rooftop solar (lands 30-60 min late).
+OE_JSON = json.dumps({"version": "4", "success": True, "data": [{"network_code": "NEM", "metric": "power", "unit": "MW",
+    "interval": "5m", "results": [
+        _oe_series("coal_black", [("2026-11-03T14:05:00+10:00", 6000), ("2026-11-03T14:10:00+10:00", 6000)]),
+        _oe_series("gas_ocgt", [("2026-11-03T14:05:00+10:00", 500), ("2026-11-03T14:10:00+10:00", 500)]),
+        _oe_series("solar_rooftop", [("2026-11-03T14:05:00+10:00", 2500), ("2026-11-03T14:10:00+10:00", None)]),
+        _oe_series("wind", [("2026-11-03T14:05:00+10:00", 1000), ("2026-11-03T14:10:00+10:00", 1000)]),
+        _oe_series("pumps", [("2026-11-03T14:05:00+10:00", 800), ("2026-11-03T14:10:00+10:00", 800)]),
+        _oe_series("battery_charging", [("2026-11-03T14:05:00+10:00", 300), ("2026-11-03T14:10:00+10:00", 300)]),
+    ]}]}).encode()
+
+
 def fake_secret(service, *envs):
     return None if service == "electricitymaps-api-key" else "x"
 
@@ -186,6 +203,44 @@ class GridTests(unittest.TestCase):
         self.assertIn("emissionFactorType=direct", captured["url"])
         self.assertEqual(r["basis"], "direct")
         self.assertEqual(r["accounting"], "consumption")
+
+    def test_openelectricity_nem_mix_and_rooftop_lag(self):
+        captured = {}
+        def fake_get(url, headers=None, timeout=30):
+            captured["url"], captured["headers"] = url, headers
+            return OE_JSON
+        with mock.patch("grid.secret", side_effect=lambda svc, *e: "oe-key" if svc == "openelectricity-api-key" else None), \
+             mock.patch("grid._get", side_effect=fake_get):
+            r = grid.intensity("AU-NSW", "2026-11-03T04:12:00Z", basis="lifecycle")
+        self.assertIn("/v4/data/network/NEM?", captured["url"])
+        self.assertIn("network_region=NSW1", captured["url"])
+        self.assertIn("interval=5m", captured["url"])
+        self.assertIn("date_end=2026-11-03T14%3A12%3A00", captured["url"])   # network-local (UTC+10), naive
+        self.assertEqual(captured["headers"], {"Authorization": "Bearer oe-key"})
+        self.assertEqual(r["source"], "openelectricity")
+        self.assertEqual(r["accounting"], "production")
+        # Newest fully reported slot is 14:05 local (04:05Z), with rooftop solar; pumps/charging skipped.
+        self.assertEqual(r["datetime"], "2026-11-03T04:05:00+00:00")
+        self.assertEqual(set(r["mix_mw"]), {"coal", "gas", "solar", "wind"})
+        expect = (6000 * 820 + 500 * 490 + 2500 * 45 + 1000 * 11) / 10000
+        self.assertAlmostEqual(r["carbonIntensity"], round(expect, 1), places=1)
+
+    def test_openelectricity_needs_key_and_mapped_zone(self):
+        with mock.patch("grid.secret", return_value=None), mock.patch("grid._get") as g:
+            self.assertIsNone(grid._openelectricity("AU-NSW", grid._parse_at("2026-11-03T04:12:00Z"), False, "lifecycle"))
+            g.assert_not_called()
+        with mock.patch("grid.secret", return_value="k"), mock.patch("grid._get") as g:
+            self.assertIsNone(grid._openelectricity("AU-NT", grid._parse_at("2026-11-03T04:12:00Z"), False, "lifecycle"))
+            g.assert_not_called()
+
+    def test_australian_annual_fallbacks(self):
+        for z in ("AU-NSW", "AU-VIC", "AU-QLD", "AU-SA", "AU-WA", "AU-TAS", "AU-NT"):
+            with self.subTest(zone=z):
+                rec = tc.ANNUAL_INTENSITY[z]
+                self.assertEqual(rec["source"], "dcceew_nga_lc")
+                self.assertGreater(rec["intensity"], rec["direct_intensity"])
+        self.assertGreater(tc.FALLBACK_INTENSITY["AU-VIC"], tc.FALLBACK_INTENSITY["AU-NSW"])
+        self.assertLess(tc.FALLBACK_INTENSITY["AU-TAS"], tc.FALLBACK_INTENSITY["AU-SA"])
 
     def test_uk_neso_converts_to_lifecycle(self):
         payload = json.dumps({"data": [{"from": "2026-11-03T04:00Z", "intensity": {"actual": 180, "forecast": 185}}]}).encode()

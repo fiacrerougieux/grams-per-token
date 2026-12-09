@@ -4,6 +4,9 @@ All notable changes to `grams-per-token` are documented in this file.
 
 ## Unreleased
 
+- Added a forking-paths hero graphic to the web page. It traces one 40-turn coding-agent task through serving, chip (GPUs and Groq, Cerebras, SambaNova, Tenstorrent), facility, grid region and on-site power to grams of CO2e, with A/B paired comparison. Serving and PUE factors in it are illustrative.
+- Added an Open Electricity backend to `grid.py` for live 5-minute Australian grid intensity (NEM regions and WA), using the newest slot with rooftop solar reported.
+- Added the other Australian grids (VIC, QLD, SA, WA SWIS, TAS, NT) to the annual fallbacks from DCCEEW NGA Factors 2025 Table 1, harmonised to lifecycle basis.
 - Added the Reduction Advisor, quality-floored multi-model routing, and historical settlement of routing decisions.
 - Fixed speculative decoding so it preserves prefill energy. Added sliding-window KV accounting to the Python and web calculators.
 - Added public-data tools for OpenRouter rankings, Epoch fleet priors, and EIA generator proximity checks.

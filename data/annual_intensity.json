@@ -26,7 +26,7 @@
         "name": "Australian DCCEEW NGA Factors 2025 + IPCC 2014 lifecycle harmonisation",
         "url": "https://www.dcceew.gov.au/climate-change/publications/national-greenhouse-accounts-factors",
         "basis": "lifecycle",
-        "note": "NSW & ACT Scope 2 direct factor (640 g/kWh) harmonised to IPCC 2014 lifecycle basis (~68% coal, 3% gas, 29% renewables)."
+        "note": "NGA Factors 2025 Table 1 location-based Scope 2 factors (NSW & ACT 0.64, VIC 0.78, QLD 0.67, SA 0.22, WA SWIS 0.50, TAS 0.20, NT DKIS 0.56 kg CO2-e/kWh; consumption-based incl. interstate flows) harmonised to IPCC 2014 lifecycle basis: fossil share of direct emissions uplifted by lifecycle/direct ratios (coal 820/760, gas 490/370) plus renewable generation share x lifecycle factor (wind 11, solar 45, hydro 24). Coal/gas splits and renewable shares are approximate 2024 state mixes; the method reproduces the NSW value (706.6) within 2 g/kWh."
       }
     }
   },
@@ -57,6 +57,12 @@
     "IN": {"intensity": 670.1, "year": 2025, "source": "ember", "basis": "lifecycle"},
     "TW": {"intensity": 633.2, "year": 2025, "source": "ember", "basis": "lifecycle"},
     "AU-NSW": {"intensity": 706.6, "direct_intensity": 640.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "NSW direct 640 g/kWh + IPCC upstream coal/gas/renewables uplift"},
+    "AU-VIC": {"intensity": 855.7, "direct_intensity": 780.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "Victoria direct 780 g/kWh (brown coal dominated) + IPCC upstream uplift"},
+    "AU-QLD": {"intensity": 750.6, "direct_intensity": 670.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "Queensland direct 670 g/kWh (black coal + some gas) + IPCC upstream uplift"},
+    "AU-SA": {"intensity": 295.6, "direct_intensity": 220.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "South Australia direct 220 g/kWh (gas + VIC imports; ~70% wind/solar) + IPCC upstream uplift; imports make production-based live values lower"},
+    "AU-WA": {"intensity": 604.7, "direct_intensity": 500.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "WA South West Interconnected System direct 500 g/kWh (coal + gas) + IPCC upstream uplift"},
+    "AU-TAS": {"intensity": 228.7, "direct_intensity": 200.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "Tasmania direct 200 g/kWh (NGA includes hydro dam methane and Basslink imports) + IPCC upstream uplift; hydro lifecycle partly overlaps dam methane"},
+    "AU-NT": {"intensity": 746.1, "direct_intensity": 560.0, "year": 2025, "source": "dcceew_nga_lc", "basis": "lifecycle", "note": "NT Darwin-Katherine system direct 560 g/kWh (gas) + IPCC upstream uplift"},
     "CA-QC": {"intensity": 25.0, "direct_intensity": 2.1, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "Quebec ~94% hydro (IPCC 24 g/kWh lifecycle) + 5% wind; replaces 2.1 g direct"},
     "CA-BC": {"intensity": 44.9, "direct_intensity": 16.7, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "BC ~90% hydro/renewables + ~4.5% gas lifecycle uplift"},
     "CA-ON": {"intensity": 99.6, "direct_intensity": 64.9, "year": 2024, "source": "eccc_nir_lc", "basis": "lifecycle", "note": "Ontario ~54% nuclear, 24% hydro, 13% gas, 9% wind/solar lifecycle uplift"},
