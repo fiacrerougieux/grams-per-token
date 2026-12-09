@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "description": "Shared Python/JavaScript calculator parity test cases checked by test_calculator_parity.py against token_carbon.py and docs/index.html.",
+    "description": "Shared Python/JavaScript calculator parity test cases checked by test_calculator_parity.py against token_carbon.py and docs/calculator.html.",
     "tolerance_rel": 0.01
   },
   "cases": [

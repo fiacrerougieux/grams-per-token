@@ -1,4 +1,4 @@
-"""Automated fidelity check between token_carbon.py and the inline JS calculator in docs/index.html.
+"""Automated fidelity check between token_carbon.py and the inline JS calculator in docs/calculator.html.
 
 Note on fidelity vs. accuracy:
   - This test suite verifies **fidelity** (exact mathematical parity between Python and JS).
@@ -20,7 +20,7 @@ from unittest import mock
 import token_carbon as tc
 
 HERE = Path(__file__).parent
-HTML_PATH = HERE / "docs" / "index.html"
+HTML_PATH = HERE / "docs" / "calculator.html"
 CASES_PATH = HERE / "data" / "calculator_parity_cases.json"
 
 FAKE_DCS = {
@@ -41,7 +41,7 @@ def _extract_js() -> str:
     html = HTML_PATH.read_text()
     m = re.search(r"<script>\s*(.*?)\s*</script>", html, re.S)
     if not m:
-        raise AssertionError("No <script> block found in docs/index.html")
+        raise AssertionError("No <script> block found in docs/calculator.html")
     return m.group(1)
 
 
@@ -50,7 +50,7 @@ class CalculatorParityTests(unittest.TestCase):
         from scripts import sync_web_constants as swc
         self.assertTrue(
             swc.sync_html(check_only=True),
-            "docs/index.html constants are out of sync with Python/JSON; run: python3 scripts/sync_web_constants.py",
+            "docs/calculator.html constants are out of sync with Python/JSON; run: python3 scripts/sync_web_constants.py",
         )
 
     @unittest.skipUnless(shutil.which("node"), "node binary not available")

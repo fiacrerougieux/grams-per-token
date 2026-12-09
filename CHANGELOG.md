@@ -4,6 +4,8 @@ All notable changes to `grams-per-token` are documented in this file.
 
 ## Unreleased
 
+- Split the site: `docs/index.html` is now a one-page overview (forking-paths chart, drivers, tools) in a light editorial style with an icon set; the full calculator, Pareto, advisor and router moved to `docs/calculator.html`. Parity test, constant sync and CI now target `docs/calculator.html`.
+
 - Added a forking-paths hero graphic to the web page. It traces one 40-turn coding-agent task through serving, chip (GPUs and Groq, Cerebras, SambaNova, Tenstorrent), facility, grid region and on-site power to grams of CO2e, with A/B paired comparison. Serving and PUE factors in it are illustrative.
 - Added an Open Electricity backend to `grid.py` for live 5-minute Australian grid intensity (NEM regions and WA), using the newest slot with rooftop solar reported.
 - Added the other Australian grids (VIC, QLD, SA, WA SWIS, TAS, NT) to the annual fallbacks from DCCEEW NGA Factors 2025 Table 1, harmonised to lifecycle basis.
