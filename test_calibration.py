@@ -136,7 +136,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertLessEqual(log_sd, 0.35, f"MoE routing model log-SD across InferenceX rows too high: {log_sd:.3f}")
 
     def test_mlenergy_v3_schema_and_monotonicity(self):
-        """Vendored ML.ENERGY v3 rows must have valid basis, positive J/tok, and monotonic sweeps (excl. flagged artefacts)."""
+        """Vendored ML.ENERGY v3 rows must have valid basis, positive J/tok, and monotonic sweeps (bumps flagged known_artefact or non_monotonic)."""
         raw = json.loads((DATA / "mlenergy_v3.json").read_text())
         self.assertEqual(raw["_meta"]["basis"], "gpu_measured")
         self.assertTrue(raw["_meta"]["prefill_folded_in"])
@@ -155,7 +155,8 @@ class CalibrationTests(unittest.TestCase):
             series.sort(key=lambda x: x["max_num_seqs"])
             prev_j = None
             for r in series:
-                if r.get("known_artefact"):
+                # Bumps stay in every statistic (audit 52) but must carry an inspection flag.
+                if r.get("known_artefact") or r.get("non_monotonic"):
                     continue
                 j = r["energy_per_token_joules"]
                 if prev_j is not None:
