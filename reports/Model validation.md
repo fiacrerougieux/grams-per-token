@@ -153,12 +153,20 @@ Model-to-model comparison: SIMPLE Table 7 reports the paper's own *estimated* de
 
 ### 7e. Opt-in speculative decoding (`arXiv:2610.40287`)
 
-| Case | Paper saving range | `grams-per-token` decode band `(lo, mid, hi)` |
+The paper reports only the scheme with the largest saving per model and batch (Table 2, CUDA graph capture on). Its 54% single-stream median is that best scheme per model across all 11 models (block drafters on most), not an MTP figure. Bands below use only cells where the named method was the best scheme, or bounds from them.
+
+| Case | Paper evidence | `grams-per-token` decode band `(lo, mid, hi)` |
 |---|---|---|
-| Dense MTP B=1 | 54% median (35-77%) | `(0.35, 0.46, 0.65)` |
-| MoE MTP B=1 | 15-39% | `(0.60, 0.72, 0.85)` |
-| Dense/MoE MTP B=64 | 15-52% | `(0.65, 0.74, 0.85)` |
-| Dense/MoE EAGLE B=64 | 15-36% | `(0.70, 0.80, 0.92)` |
+| Dense MTP B=1 | Not measured as best (block drafters 54-77% lead); MTP best at B=8: 48-62% | `(0.40, 0.55, 0.75)` |
+| Dense MTP B=64 | 25-52% (gemma-4-12B-it, gemma-4-31B-it) | `(0.48, 0.65, 0.85)` |
+| MoE MTP B=1 | 15-39% (4 MoE models) | `(0.61, 0.70, 0.85)` |
+| MoE MTP B=64 | 15-36% (4 MoE models) | `(0.64, 0.72, 0.85)` |
+| Dense EAGLE3 B=1 | Never best; bounded by best scheme 54-62% on Qwen3 | `(0.45, 0.65, 0.90)` |
+| Dense EAGLE3 B=64 | Costs energy on Qwen3-14B (Section 4) | `(0.75, 0.92, 1.10)` |
+| MoE EAGLE3 B=1 | Bounded by GLM-4.7-Flash MTP head, 22% | `(0.78, 0.90, 1.05)` |
+| MoE EAGLE3 B=64 | Bounded by GLM-4.7-Flash MTP head, 15% | `(0.85, 0.97, 1.10)` |
+
+The web comparison uses the dense EAGLE band at B=8 for Live and B=64 for Batch.
 
 ### 7f. Published literature anchors (Wh and CO2e, with basis annotations)
 

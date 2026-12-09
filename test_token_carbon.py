@@ -1,4 +1,6 @@
 """Offline tests for token_carbon.py. Run: python3 -m unittest test_token_carbon -v"""
+import json
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -556,6 +558,20 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertAlmostEqual(tc._mean_min_window(l0, o, win), num, places=3)
         # Models without local layers are unchanged.
         self.assertEqual(tc.model_kv_local("meta-llama/llama-3.1-8b-instruct"), (0.0, 0.0))
+
+    def test_speculative_bands_allow_energy_cost_and_match_web(self):
+        # arXiv:2610.40287 Section 4: EAGLE3 costs energy on Qwen3-14B at B=64, so the band must reach above 1.0x.
+        for moe in (False, True):
+            self.assertGreater(tc.speculative_decode_band("eagle", 64, moe)[2], 1.0)
+            self.assertLess(tc.speculative_decode_band("mtp", 64, moe)[2], 1.0)
+        import re
+        html = Path(__file__).with_name("docs").joinpath("calculator.html").read_text()
+        m = re.search(r"\{l:'EAGLE'[^}]*m:(\[\[[^}]*\]\])\}", html)
+        live, batch = json.loads(re.sub(r"(?<![\d])\.", "0.", m.group(1)))
+        for web, b in ((live, 8), (batch, 64)):
+            py = tc.speculative_decode_band("eagle", b, False)
+            for w, p in zip(web, py):
+                self.assertAlmostEqual(w, p, delta=0.006)
 
     def test_speculative_never_discounts_prefill_only_requests(self):
         # Review of aefd0ae: a request with zero output tokens has no decode to accelerate, so every

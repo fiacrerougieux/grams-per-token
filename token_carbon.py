@@ -471,8 +471,14 @@ def speculative_decode_band(mode: str | None, batch: int, is_moe: bool) -> tuple
     """Return (low, mid, high) decode energy multiplier for opt-in speculative decoding (arXiv:2610.40287).
 
     Strictly opt-in because weak drafters (e.g. n-gram) increase energy at B=64 on 10/11 models.
-    Savings are largest at B=1 (median -54% dense, -15..-39% MoE) and narrow at B=64 (-15..-35% typical),
-    fading toward 1.0x past the GPU ops/byte compute balance point (B > 64).
+    The paper reports only the best scheme per model and batch (Table 2), with CUDA graph capture on.
+    Its 54% single-stream median is the best scheme per model across all 11 models, not an MTP figure.
+      MTP, MoE (cells where MTP was best): B=1 saves 15-39%; B=64 saves 15-36%.
+      MTP, dense: never best at B=1 (block drafters lead at 54-77%); at B=8 saves 48-62%; at B=64 25-52%.
+      EAGLE3: never best in any cell, so no direct saving is reported. On the dense Qwen3 models it is
+        bounded by the best scheme (54-62% at B=1), and at B=64 it costs energy on Qwen3-14B (Section 4).
+        On MoE (GLM-4.7-Flash) it is bounded by the MTP head (22% at B=1, 15% at B=64).
+    EAGLE bands therefore reach above 1.0x at B=64. Above B=64, bands fade toward 1.0x by B=512.
     """
     m = (mode or "none").lower().strip()
     if m not in SPECULATIVE_MODES:
@@ -480,16 +486,16 @@ def speculative_decode_band(mode: str | None, batch: int, is_moe: bool) -> tuple
     if m == "none":
         return (1.0, 1.0, 1.0)
     if m == "mtp":
-        b1 = (0.60, 0.72, 0.85) if is_moe else (0.35, 0.46, 0.65)
-        b64 = (0.65, 0.74, 0.85)
+        b1 = (0.61, 0.70, 0.85) if is_moe else (0.40, 0.55, 0.75)
+        b64 = (0.64, 0.72, 0.85) if is_moe else (0.48, 0.65, 0.85)
     else:  # eagle
-        b1 = (0.62, 0.76, 0.88) if is_moe else (0.38, 0.50, 0.70)
-        b64 = (0.70, 0.80, 0.92)
+        b1 = (0.78, 0.90, 1.05) if is_moe else (0.45, 0.65, 0.90)
+        b64 = (0.85, 0.97, 1.10) if is_moe else (0.75, 0.92, 1.10)
     b = max(1.0, float(batch))
     if b <= 64.0:
         t = math.log2(b) / 6.0  # 0.0 at B=1 -> 1.0 at B=64
         return tuple(round(b1[i] + t * (b64[i] - b1[i]), 4) for i in range(3))
-    # Above B=64, fade savings linearly in log2(B) toward 1.0x by B=512 (compute-bound ridge)
+    # Above B=64, fade the band linearly in log2(B) toward 1.0x by B=512 (compute-bound ridge)
     fade = min(1.0, (math.log2(b) - 6.0) / 3.0)
     return tuple(round(b64[i] + fade * (1.0 - b64[i]), 4) for i in range(3))
 
