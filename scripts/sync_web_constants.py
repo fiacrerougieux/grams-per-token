@@ -364,6 +364,20 @@ def build_generated_block() -> str:
     lines.append(f"const PROC={_js(proc_js)};")
     lines.append(f"const CFE={_js(cfe_js)},CFE_YEAR={_js(tc.GOOGLE_CFE_YEAR)},EF_GAS={tc.EF_GAS_LIFECYCLE};")
 
+    # 6c. Disclosure scorecard (built by scripts/scorecard.py; trimmed for the page)
+    sc_path = ROOT / "data" / "scorecard.json"
+    if sc_path.exists():
+        sc = json.loads(sc_path.read_text())
+        keep_g = ("g", "src", "quote", "date", "note")
+        rows = [{"n": r["name"], "r": r["role"], "pub": r["published"], "app": r["applicable"],
+                 "pts": r["points"], "max": r["max_points"], "est": r["own_models_estimable"],
+                 "g": {c: {k: v for k, v in r["grades"][c].items() if k in keep_g} for c in sc["_meta"]["criteria"]},
+                 "b": {k: [v["lo"], v["mid"], v["hi"]] for k, v in r["bars"].items()},
+                 "fig": r["published_figures"]} for r in sc["rows"]]
+        lines.append("const SCORE=" + _js({"asOf": sc["_meta"]["as_of"], "crit": sc["_meta"]["criteria"],
+                                         "rub": sc["_meta"]["rubric"], "ref": sc["_meta"]["reference_request"],
+                                         "rows": rows}) + ";")
+
     # 7. Provider confidence summary counts (derived directly from provider_zones.json)
     conf_counts = {"official": 0, "declared": 0, "reported": 0, "inferred": 0, "unknown": 0}
     for e in tc.PROVIDER_ZONES.values():

@@ -1,0 +1,55 @@
+name: Disclosure watch (scorecard)
+
+# Monthly: re-read every page the provider scorecard cites, OpenRouter's declared data centres,
+# and grade ages. Opens a pull request with the updated watch state and a report when anything
+# disclosure-relevant changed. It never changes a grade; a maintainer re-grades in data/disclosure.json.
+#
+# Optional model reading: add an ANTHROPIC_API_KEY repository secret and the report gains a short
+# per-provider note (scripts/watch_summarise.py). Without the secret that step is skipped.
+
+on:
+  schedule:
+    - cron: "41 5 3 * *" # 3rd of each month, 05:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check evidence pages, OpenRouter and grade ages
+        id: watch
+        run: python3 scripts/watch_disclosure.py --update --report "$RUNNER_TEMP/watch.md"
+
+      - name: Optional model reading of changed pages
+        if: steps.watch.outputs.actionable == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "No ANTHROPIC_API_KEY secret; skipping the model reading."
+            exit 0
+          fi
+          pip install --quiet anthropic
+          python3 scripts/watch_summarise.py "$RUNNER_TEMP/watch.md"
+
+      - name: Open a pull request for review
+        if: steps.watch.outputs.actionable == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: disclosure-watch
+          delete-branch: true
+          add-paths: data/disclosure_watch.json
+          commit-message: "Disclosure watch: refresh page fingerprints"
+          title: "Disclosure watch: changes to review"
+          body-path: ${{ runner.temp }}/watch.md
+          labels: disclosure-watch

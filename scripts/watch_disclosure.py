@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Monthly disclosure watch for the provider scorecard (no model, no API key).
+
+Checks three things and writes a Markdown report:
+  1. Evidence pages: every URL cited in data/disclosure.json, plus each provider's `watch` pages.
+     Only sentences that mention energy, emissions, location or efficiency terms are compared,
+     so layout, cookie-banner and navigation changes do not raise an alert. State keeps hashes
+     of those sentences, never page text.
+  2. OpenRouter's public provider list: the self-declared `datacenters` field per provider.
+  3. Staleness: grades whose `checked` date is older than --max-age-days.
+
+It never changes a grade. With --update it rewrites data/disclosure_watch.json so the next run
+compares against today; the GitHub Action opens a pull request with that file and this report.
+
+Usage:
+    python3 scripts/watch_disclosure.py                          # report to stdout, no state change
+    python3 scripts/watch_disclosure.py --update --report out.md # refresh state, write report
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import html.parser
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DISCLOSURE = ROOT / "data" / "disclosure.json"
+STATE = ROOT / "data" / "disclosure_watch.json"
+OPENROUTER_PROVIDERS = "https://openrouter.ai/api/v1/providers"
+UA = "grams-per-token-disclosure-watch/1.0"
+
+TERMS = re.compile(
+    r"\b(energy|electricity|kwh|mwh|wh|watt|joule|emission|emissions|carbon|co2|co₂|ghg|scope [123]|"
+    r"pue|power usage effectiveness|renewable|carbon[- ]free|cfe|water|wue|data ?cent(?:er|re)s?|"
+    r"per (?:prompt|query|request|token|response)|footprint|sustainab\w*|gpu|tpu|accelerator|"
+    r"region|located|hosted|processed in)\b", re.I)
+SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "svg", "form", "button"}
+
+
+class _Text(html.parser.HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in SKIP_TAGS:
+            self.skip += 1
+        elif tag in {"p", "li", "td", "th", "h1", "h2", "h3", "h4", "br", "div", "tr"}:
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in SKIP_TAGS and self.skip:
+            self.skip -= 1
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(data)
+
+
+def page_text(raw: bytes, content_type: str) -> str:
+    if "pdf" in content_type or raw[:5] == b"%PDF-":
+        return ""  # PDFs are compared by whole-file hash only
+    p = _Text()
+    p.feed(raw.decode("utf-8", "replace"))
+    return "".join(p.out)
+
+
+def key_sentences(text: str) -> list[str]:
+    """Sentences mentioning watched terms, whitespace-normalised, without volatile clock times."""
+    out = []
+    for chunk in re.split(r"(?<=[.!?])\s+|\n+", text):
+        s = re.sub(r"\s+", " ", chunk).strip()
+        s = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", "", s)
+        if 20 <= len(s) <= 600 and TERMS.search(s):
+            out.append(s)
+    return sorted(set(out))
+
+
+def _h(s: str | bytes) -> str:
+    return hashlib.sha256(s if isinstance(s, bytes) else s.encode()).hexdigest()[:16]
+
+
+def fetch(url: str, timeout: int = 30) -> tuple[int, str, bytes]:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/pdf,*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read(8_000_000)
+    except urllib.error.HTTPError as e:
+        return e.code, "", b""
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 0, "", b""
+
+
+def watched_urls(disc: dict) -> dict[str, list[str]]:
+    """url -> providers citing it."""
+    urls: dict[str, list[str]] = {}
+    for name, e in disc.get("providers", {}).items():
+        found = list(e.get("watch", []))
+        for g in e.get("grades", {}).values():
+            if g.get("src"):
+                found.append(g["src"])
+        for f in e.get("published_figures", []):
+            if f.get("src"):
+                found.append(f["src"])
+        for u in found:
+            urls.setdefault(u, [])
+            if name not in urls[u]:
+                urls[u].append(name)
+    return urls
+
+
+def check_pages(disc: dict, state: dict, fetcher=fetch) -> tuple[dict, list[dict]]:
+    pages = state.get("pages", {})
+    new_pages, events = {}, []
+    for url, who in sorted(watched_urls(disc).items()):
+        status, ctype, raw = fetcher(url)
+        prev = pages.get(url)
+        if status != 200 or not raw:
+            events.append({"kind": "unreachable", "url": url, "providers": who, "status": status})
+            if prev:
+                new_pages[url] = prev  # keep the last good state
+            continue
+        text = page_text(raw, ctype)
+        if text:
+            sents = key_sentences(text)
+            cur = {"mode": "sentences", "hashes": sorted({_h(s) for s in sents})}
+            if prev and prev.get("mode") == "sentences":
+                old = set(prev.get("hashes", []))
+                added = [s for s in sents if _h(s) not in old]
+                removed = len(old - set(cur["hashes"]))
+                if added or removed:
+                    events.append({"kind": "changed", "url": url, "providers": who,
+                                   "added": added[:12], "n_added": len(added), "n_removed": removed})
+        else:
+            cur = {"mode": "file", "hash": _h(raw)}
+            if prev and prev.get("hash") != cur["hash"]:
+                events.append({"kind": "changed", "url": url, "providers": who,
+                               "added": [], "n_added": 0, "n_removed": 0, "file": True})
+        if not prev:
+            events.append({"kind": "new", "url": url, "providers": who})
+        new_pages[url] = cur
+    return new_pages, events
+
+
+def check_openrouter(disc: dict, state: dict, fetcher=fetch) -> tuple[dict, list[dict]]:
+    status, _, raw = fetcher(OPENROUTER_PROVIDERS)
+    prev = state.get("openrouter", {})
+    if status != 200:
+        return prev, [{"kind": "unreachable", "url": OPENROUTER_PROVIDERS, "providers": [], "status": status}]
+    try:
+        rows = json.loads(raw).get("data", [])
+    except ValueError:
+        return prev, [{"kind": "unreachable", "url": OPENROUTER_PROVIDERS, "providers": [], "status": "bad json"}]
+    names = set(disc.get("providers", {}))
+    cur = {r["name"]: sorted(r.get("datacenters") or []) for r in rows if r.get("name") in names}
+    events = []
+    for n, dcs in sorted(cur.items()):
+        if n in prev and prev[n] != dcs:
+            events.append({"kind": "openrouter", "providers": [n], "before": prev[n], "after": dcs})
+    return cur, events
+
+
+def check_stale(disc: dict, today: dt.date, max_age: int) -> list[dict]:
+    out = []
+    for name, e in disc.get("providers", {}).items():
+        for crit, g in e.get("grades", {}).items():
+            c = g.get("checked")
+            if not c or (today - dt.date.fromisoformat(c)).days > max_age:
+                out.append({"kind": "stale", "providers": [name], "criterion": crit, "checked": c})
+    return out
+
+
+def render(events: list[dict], today: dt.date) -> str:
+    by = {k: [e for e in events if e["kind"] == k] for k in ("changed", "openrouter", "stale", "unreachable", "new")}
+    lines = [f"# Disclosure watch, {today.isoformat()}", ""]
+    if not any(by[k] for k in ("changed", "openrouter", "stale")):
+        lines.append("No disclosure-relevant changes.")
+    if by["changed"]:
+        lines += ["## Pages whose energy or emissions wording changed", "",
+                  "Re-read these and re-grade if needed. Nothing has been re-graded automatically.", ""]
+        for e in by["changed"]:
+            lines.append(f"- **{', '.join(e['providers'])}**: {e['url']}"
+                         + (" (file changed)" if e.get("file") else f" (+{e['n_added']} / -{e['n_removed']} sentences)"))
+            for s in e["added"]:
+                lines.append(f"  - new: \"{s[:280]}\"")
+        lines.append("")
+    if by["openrouter"]:
+        lines += ["## OpenRouter declared data centres changed", ""]
+        for e in by["openrouter"]:
+            lines.append(f"- **{e['providers'][0]}**: {e['before'] or 'none'} → {e['after'] or 'none'}")
+        lines.append("")
+    if by["stale"]:
+        lines += ["## Grades older than the staleness limit", ""]
+        for e in by["stale"]:
+            lines.append(f"- **{e['providers'][0]}** `{e['criterion']}`: checked {e['checked'] or 'never'}")
+        lines.append("")
+    if by["unreachable"]:
+        lines += ["## Unreachable (not treated as a change)", ""]
+        for e in by["unreachable"]:
+            lines.append(f"- {e['url']} (status {e['status']})")
+        lines.append("")
+    if by["new"]:
+        lines += [f"{len(by['new'])} page(s) watched for the first time; baseline recorded.", ""]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--update", action="store_true", help="Rewrite data/disclosure_watch.json.")
+    ap.add_argument("--report", help="Write the Markdown report here (default: stdout).")
+    ap.add_argument("--max-age-days", type=int, default=180)
+    a = ap.parse_args(argv)
+    today = dt.date.today()
+    disc = json.loads(DISCLOSURE.read_text())
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    pages, ev_p = check_pages(disc, state)
+    orr, ev_o = check_openrouter(disc, state)
+    events = ev_p + ev_o + check_stale(disc, today, a.max_age_days)
+    report = render(events, today)
+    if a.report:
+        Path(a.report).write_text(report + "\n")
+    else:
+        print(report)
+    if a.update:
+        STATE.write_text(json.dumps({"checked": today.isoformat(), "pages": pages, "openrouter": orr},
+                                    indent=1, sort_keys=True) + "\n")
+    # New baselines count too, so the first run (and any newly cited page) gets committed.
+    actionable = any(e["kind"] in ("changed", "openrouter", "stale", "new") for e in events)
+    flag = f"actionable={'true' if actionable else 'false'}"
+    print(flag, file=sys.stderr)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+            fh.write(flag + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

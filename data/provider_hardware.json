@@ -293,7 +293,8 @@
     "Chutes": {"large_moe": {"h200": 0.50, "b200": 0.15, "h100": 0.35}, "dense_or_small": {"h200": 0.50, "b200": 0.15, "h100": 0.35}, "basis": "Chutes Bittensor subnet public miner inventory (~50% H200, 15% B200, 35% H100-class).", "sources": ["https://chutes.ai/"]},
     "Amazon Bedrock": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "AWS managed inference fleet spans Hopper, Blackwell, and custom Trainium silicon.", "sources": ["https://aws.amazon.com/bedrock/"]},
     "Azure": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Azure AI Foundry fleet spans ND H100/H200 and GB200/B200 clusters.", "sources": ["https://learn.microsoft.com/en-us/azure/ai-foundry/"]},
-    "Google": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Vertex AI runs open models on H100/H200/B200 (Gemini first-party models run on TPUs).", "sources": ["https://cloud.google.com/vertex-ai"]}
+    "Google": {"large_moe": {"h200": 0.50, "b200": 0.50}, "dense_or_small": {"h100": 0.60, "h200": 0.40}, "basis": "Vertex AI runs open models on H100/H200/B200 (Gemini first-party models run on TPUs).", "sources": ["https://cloud.google.com/vertex-ai"]},
+    "Google AI Studio": {"large_moe": {"tpu_v6e": 1.0}, "dense_or_small": {"tpu_v6e": 1.0}, "basis": "Google serves Gemini (and Gemma via AI Studio) on its own TPUs; the generation mix is not published. Trillium (v6e) is the newest TPU with a published life-cycle figure. Ironwood (v7) has no public energy or embodied data yet (InferenceX lists it as supported but publishes no TPU inference runs), so it is not modelled.", "sources": ["https://arxiv.org/abs/2508.15734", "https://arxiv.org/html/2502.01671v1"]}
   },
   "non_gpu_profiles": {
     "Groq": {

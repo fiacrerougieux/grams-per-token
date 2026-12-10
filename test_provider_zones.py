@@ -115,6 +115,17 @@ class ProviderZones(unittest.TestCase):
 class ServedModelsTests(unittest.TestCase):
     """Dated served-model catalogues for direct cloud presets (Bedrock, Vertex, Azure)."""
 
+    def test_catalogues_are_recent(self):
+        """Clouds retire and add models monthly; a catalogue older than 180 days needs re-checking."""
+        import datetime
+        today = datetime.date.today()
+        for name, e in tc.PROVIDER_ZONES.items():
+            sv = e.get("serves")
+            if sv:
+                with self.subTest(provider=name):
+                    age = (today - datetime.date.fromisoformat(sv["as_of"])).days
+                    self.assertLessEqual(age, 180, f"{name} served-models list is {age} days old; re-check and update as_of")
+
     def test_catalogues_are_well_formed(self):
         for name, e in tc.PROVIDER_ZONES.items():
             sv = e.get("serves")
