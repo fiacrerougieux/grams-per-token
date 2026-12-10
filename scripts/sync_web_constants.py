@@ -132,7 +132,26 @@ HW_SHORT_LABELS: dict[str, str] = {
     "tpu_v5e": "Google TPU v5e",
     "tpu_v5p": "Google TPU v5p",
     "tpu_v6e": "Google TPU v6e",
+    "tpu_v7": "Google TPU v7 Ironwood",
+    "trainium2": "AWS Trainium2",
+    "trainium3": "AWS Trainium3",
+    "ascend_910c": "Huawei Ascend 910C",
+    "vr200": "NVIDIA Vera Rubin (est.)",
+    "h20": "NVIDIA H20 (est.)",
+    "maia200": "Microsoft Maia 200 (est.)",
 }
+
+
+# Chip logo: [short code, family motif] for the page's chip badges (original marks, not vendor logos).
+HW_LOGO: dict[str, list[str]] = {
+    "h100": ["H100", "nv"], "h800": ["H800", "nv"], "h200": ["H200", "nv"], "b200": ["B200", "nv"],
+    "b300": ["B300", "nv"], "gb200": ["GB200", "nv"], "gb300": ["GB300", "nv"], "vr200": ["VR200", "nv"],
+    "h20": ["H20", "nv"], "mi300x": ["MI300X", "amd"], "mi325x": ["MI325X", "amd"], "mi355x": ["MI355X", "amd"],
+    "tpu_v4": ["v4", "tpu"], "tpu_v5e": ["v5e", "tpu"], "tpu_v5p": ["v5p", "tpu"], "tpu_v6e": ["v6e", "tpu"],
+    "tpu_v7": ["v7", "tpu"], "trainium2": ["Trn2", "trn"], "trainium3": ["Trn3", "trn"],
+    "ascend_910c": ["910C", "asc"], "maia200": ["M200", "maia"],
+}
+NON_GPU_LOGO = {"groq": ["LPU", "lpu"], "cerebras": ["WSE-3", "wse"], "sambanova": ["RDU", "rdu"], "tenstorrent": ["TT", "tt"]}
 
 
 def _js(obj) -> str:
@@ -220,6 +239,8 @@ def build_generated_block() -> str:
             "fp4": bool(sp["fp4_native"]),
             "moe": sp["mult_moe"],
             "dense": sp["mult_dense"],
+            "logo": HW_LOGO.get(k, [k.upper()[:6], "nv"]),
+            "est": bool(sp.get("evidence_grade")),
         }
         comma = "," if idx < len(hw_items) - 1 else ""
         hw_lines.append(f" {k}:{_js(entry)}{comma}")
@@ -230,6 +251,7 @@ def build_generated_block() -> str:
     non_gpu_bands = {k.lower(): v["mult_band"] for k, v in ng_profs.items()}
     non_gpu_emb = {k.lower(): v["embodied_kg_per_slot_band"] for k, v in ng_profs.items() if v.get("embodied_kg_per_slot_band")}
     prov_life = {k.lower(): v for k, v in tc.PROVIDER_LIFETIME_YEARS.items()}
+    lines.append(f"const NON_GPU_LOGO={_js(NON_GPU_LOGO)};")
     lines.append(f"const NON_GPU_BANDS={_js(non_gpu_bands)},NON_GPU_EMB={_js(non_gpu_emb)},PROV_LIFE={_js(prov_life)};")
 
     # 4. Models: [name, id, totalB, activeB, nativeBits, arch, Lstar, kvBytesPerTok, routing, kvLocal]

@@ -72,8 +72,8 @@ class TokenCarbonTests(unittest.TestCase):
             "data_region": "europe",
         }
         fp = tc.footprint(gen, endpoint_tag="amazon-bedrock/eu-west-1")
-        # Hardware-specific embodied carbon: Amazon Bedrock gpt-oss-120b runs mix:b200+h200,
-        # amortized over 5 yr with 1.11x fleet idle overhead (differs from legacy 3 yr H100).
+        # Hardware-specific embodied carbon: Amazon Bedrock's default is a Trainium-led mix
+        # (trainium2/trainium3/b200/h200) with 1.11x fleet idle overhead.
         hw_res = tc.resolve_hardware("Amazon Bedrock", "openai/gpt-oss-120b", 117, 5.1, quant_bits=4)
         _, hw_emb_kg = tc.hardware_embodied_profile(117, 4, hw_res["weights"])
         exp_emb = (1.772 / (tc.BATCH * tc.LIFETIME_S)) * hw_emb_kg * 1000.0 * tc.IDLE_OVERHEAD_MID
@@ -87,8 +87,8 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertEqual(fp.provenance["pue_source"], "published_region")
         self.assertEqual(fp.provenance["quant_source"], "model_native")
         self.assertTrue(fp.provenance["quant_widened_to_16bit"])
-        self.assertEqual(fp.provenance["energy_tier"], 1)
-        self.assertIn("PowerX empirical", fp.summary())
+        # Trainium has no measured sweep, so the Bedrock mix is scaled (tier 2), not measured.
+        self.assertEqual(fp.provenance["energy_tier"], 2)
         self.assertIn("provenance:", fp.summary())
 
     @mock.patch("grid.intensity", return_value=None)
@@ -251,13 +251,13 @@ class TokenCarbonTests(unittest.TestCase):
         self.assertEqual(fp_gb.provenance["hardware_class"], "gb200")
         self.assertLess(fp_gb.energy_wh, fp_t1.energy_wh)
 
-        # Tier 2: DeepSeek 1P -> H800 scaled from H200 empirical
+        # Tier 2: DeepSeek 1P -> scenario blend of H800 and Huawei Ascend 910C, scaled from H200 empirical
         fp_t2 = tc.footprint({
             "model": "deepseek/deepseek-r1", "provider_name": "DeepSeek",
             "native_tokens_prompt": 8000, "native_tokens_completion": 1000, "generation_time": 20000,
         }, zones=["CN"])
         self.assertEqual(fp_t2.provenance["energy_tier"], 2)
-        self.assertEqual(fp_t2.provenance["hardware_class"], "h800")
+        self.assertEqual(fp_t2.provenance["hardware_class"], "mix:ascend_910c+h800")
         # H800 should use substantially more energy per token than B200/H200 and GB200
         self.assertGreater(fp_t2.energy_wh, 1.5 * fp_t1.energy_wh)
 
