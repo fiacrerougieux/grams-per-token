@@ -30,6 +30,15 @@ class DisclosureDataTests(unittest.TestCase):
             if e["role"] == "host":
                 self.assertEqual(e["grades"]["model_size"]["g"], "na", name)
 
+    def test_training_is_maker_only_and_noted(self):
+        for name, e in DISC["providers"].items():
+            g = e["grades"]["training"]
+            if e["role"] == "host":
+                self.assertEqual(g["g"], "na", name)
+            else:
+                self.assertIsInstance(g["g"], int, name)
+                self.assertTrue(g.get("note"), f"{name}: a training grade needs a note on what was checked")
+
     def test_zone_keys_resolve(self):
         import token_carbon as tc
         for name, e in DISC["providers"].items():

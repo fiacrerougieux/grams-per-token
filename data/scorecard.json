@@ -1,7 +1,7 @@
 {
  "_meta": {
   "version": "1.0",
-  "as_of": "2026-12-10",
+  "as_of": "2026-12-11",
   "reference_request": {
    "model": "openai/gpt-oss-120b",
    "tokens_prompt": 500,
@@ -14,7 +14,8 @@
    "model_size",
    "per_request_energy",
    "accounting",
-   "water_embodied"
+   "water_embodied",
+   "training"
   ],
   "rubric": {
    "location": [
@@ -58,6 +59,12 @@
     "fleet total",
     "per request",
     "per request, assured"
+   ],
+   "training": [
+    "nothing",
+    "final-run compute, energy or CO2e",
+    "final-run energy and location-based CO2e, stages stated",
+    "full development: experiments, failed runs, post-training, embodied"
    ]
   },
   "method": "scripts/scorecard.py; grades from data/disclosure.json"
@@ -113,6 +120,11 @@
      "quote": "Water withdrawals … published with an annual granularity on a yearly basis.",
      "checked": "2026-12-10",
      "note": "Per-Region WUE, annual per-account water withdrawals and Scope 3; nothing per request. Page undated."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 5,
@@ -234,6 +246,11 @@
      "date": "2026-07",
      "checked": "2026-12-10",
      "note": "Fleet water withdrawal (m3, 2025); Scope 3 including embodied hardware not calculated."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 6,
@@ -355,6 +372,11 @@
      "quote": "Upstream lifecycle (embodied) emissions of data center equipment",
      "checked": "2026-12-10",
      "note": "Embodied emissions in Carbon Footprint Scope 3 (not assured). The Gemini Apps per-prompt water figure is credited to the Google (Gemini) maker row, not the cloud."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 5,
@@ -471,6 +493,11 @@
      "quote": "For FY25, total water withdrawals from areas with water stress were 6,659 ML (50% of total water withdrawals)…",
      "checked": "2026-12-10",
      "note": "Company-wide fleet totals (Table 8: FY25 withdrawals 13,266 ML, consumption 8,170 ML) plus continental WUE; embodied hardware emissions via the CHEM whitepaper (Jan 2026) feed Scope 3. Nothing per request."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 5,
@@ -599,6 +626,11 @@
      "date": "2026-05",
      "checked": "2026-12-10",
      "note": "Scope 3 total 579,400 mtCO2e incl. embodied; water is design-level (closed-loop), nothing per request."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 5,
@@ -719,6 +751,11 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "Only qualitative closed-loop cooling statement; no water or embodied figures."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 4,
@@ -834,6 +871,11 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 3,
@@ -956,6 +998,11 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 3,
@@ -1071,6 +1118,11 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 2,
@@ -1190,6 +1242,11 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 2,
@@ -1305,6 +1362,11 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": "na",
+     "checked": "2026-12-11",
+     "note": "Training belongs to the model's trainer; hosts do not grade training."
     }
    },
    "published": 2,
@@ -1434,12 +1496,17 @@
      "date": "2025-08",
      "checked": "2026-12-10",
      "note": "Per-prompt water and embodied emissions included in CO2e; per-prompt figures are not assured (EY assures fleet metrics only)."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "Nothing for Gemini. Gemma 1 (Feb 2024) gave ~131 tCO2e for pretraining (would be a 1); Gemma 3 cards give none. Noted, not graded."
     }
    },
    "published": 6,
-   "applicable": 7,
+   "applicable": 8,
    "points": 11,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": false,
    "published_figures": [
     {
@@ -1582,12 +1649,17 @@
      "date": "2026-06-18",
      "checked": "2026-12-10",
      "note": "Fleet WUE 1.198 L/kWh and group water total; nothing per request."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "No GPU-hours, energy or CO2e for any Qwen model."
     }
    },
    "published": 5,
-   "applicable": 7,
+   "applicable": 8,
    "points": 7,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": false,
    "published_figures": [],
    "bars": {
@@ -1696,12 +1768,17 @@
      "date": "2025-07-22",
      "checked": "2026-12-10",
      "note": "Per-response water and embodied impacts (lifecycle analysis), peer-reviewed by Resilio and Hubblo but not assured."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "Mistral Large 4 card names '3,800 NVIDIA Grace Blackwell GPUs' but no hours, energy or CO2e. The Large 2 LCA (Jul 2025, 20.4 ktCO2e) bundles training with 18 months of use, with no split. Noted, not graded."
     }
    },
    "published": 4,
-   "applicable": 7,
+   "applicable": 8,
    "points": 7,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": true,
    "published_figures": [
     {
@@ -1830,12 +1907,17 @@
      "date": "2026-12-09",
      "checked": "2026-12-10",
      "note": "Per-query direct and (US-only) indirect water; embodied impacts excluded; Watershed reviewed methodology only, not assurance."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "Nothing for the GPT-5 line. Open-weight gpt-oss-120b: 'required 2.1 million H100-hours' (Aug 2025; would be a 1, RL scope not stated). Noted, not graded."
     }
    },
    "published": 5,
-   "applicable": 7,
+   "applicable": 8,
    "points": 7,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": false,
    "published_figures": [
     {
@@ -1979,12 +2061,17 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "V4 technical report (arXiv 2606.19348) and V4.1-Flash card give tokens but no GPU-hours. V3 (Dec 2024) gave 2.788M H800-hours by stage, excluding ablations, and R1 its RL hours (would be a 1). Noted, not graded."
     }
    },
    "published": 3,
-   "applicable": 7,
+   "applicable": 8,
    "points": 5,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": true,
    "published_figures": [],
    "bars": {
@@ -2089,12 +2176,17 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "Office water only (960.64 t); nothing for compute."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "MiniMax-M3 card, blog and MSA report: token budgets only, no compute, energy or CO2e."
     }
    },
    "published": 2,
-   "applicable": 7,
+   "applicable": 8,
    "points": 4,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": true,
    "published_figures": [],
    "bars": {
@@ -2206,12 +2298,17 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "Water reported is office-level only (20,035.5 t); nothing for compute."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "GLM-5 report (arXiv 2602.15763) gives 28.5T tokens and chip platforms for inference, no GPU-hours, energy or CO2e."
     }
    },
    "published": 2,
-   "applicable": 7,
+   "applicable": 8,
    "points": 4,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": true,
    "published_figures": [],
    "bars": {
@@ -2313,12 +2410,17 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "Kimi K3 card: no training compute, energy or CO2e (technical report not read in full)."
     }
    },
    "published": 1,
-   "applicable": 7,
+   "applicable": 8,
    "points": 3,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": true,
    "published_figures": [],
    "bars": {
@@ -2433,12 +2535,17 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures. A pledge to publish site-level emissions/water with yearly verification is reported by secondary sources; primary page not located, nothing published."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "No model-level training energy or emissions; company-wide inventory only, which does not count."
     }
    },
    "published": 2,
-   "applicable": 7,
+   "applicable": 8,
    "points": 2,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": false,
    "published_figures": [],
    "bars": {
@@ -2551,12 +2658,17 @@
      "g": 0,
      "checked": "2026-12-10",
      "note": "No water or embodied figures found."
+    },
+    "training": {
+     "g": 0,
+     "checked": "2026-12-11",
+     "note": "Nothing published. Epoch AI's Grok 4 estimate (~150 kt) is third-party."
     }
    },
    "published": 2,
-   "applicable": 7,
+   "applicable": 8,
    "points": 2,
-   "max_points": 21,
+   "max_points": 24,
    "own_models_estimable": false,
    "published_figures": [],
    "bars": {

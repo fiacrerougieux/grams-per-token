@@ -40,7 +40,7 @@ TERMS = re.compile(
     r"\b(energy|electricity|kwh|mwh|wh|watt|joule|emission|emissions|carbon|co2|co₂|ghg|scope [123]|"
     r"pue|power usage effectiveness|renewable|carbon[- ]free|cfe|water|wue|data ?cent(?:er|re)s?|"
     r"per (?:prompt|query|request|token|response)|footprint|sustainab\w*|gpu|tpu|accelerator|"
-    r"region|located|hosted|processed in)\b", re.I)
+    r"region|located|hosted|processed in|gpu[- ]hours|training (?:run|compute|emissions))\b", re.I)
 SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "svg", "form", "button"}
 
 

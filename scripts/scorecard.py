@@ -49,7 +49,7 @@ DISCLOSURE = ROOT / "data" / "disclosure.json"
 OUT_JSON = ROOT / "data" / "scorecard.json"
 OUT_CSV = ROOT / "data" / "scorecard.csv"
 
-CRITERIA = ["location", "pue", "hardware", "model_size", "per_request_energy", "accounting", "water_embodied"]
+CRITERIA = ["location", "pue", "hardware", "model_size", "per_request_energy", "accounting", "water_embodied", "training"]
 REF = {"model": "openai/gpt-oss-120b", "tokens_prompt": 500, "tokens_completion": 500}
 SC = "__scorecard__"
 

@@ -780,6 +780,17 @@ def contract_views(provider: str | None, zone_grid: list[tuple[str, dict]],
     return out
 
 
+def training_line(tv: dict | None) -> str:
+    """One labelled CLI line for amortised training (separate from the estimate)."""
+    if not tv:
+        return "amortised training: no model-level training figure published for this model"
+    n = tv["lifetime_tokens"]
+    return (f"amortised training (separate line, not in the total): {tv['g_mid']*1000:.2g} mg "
+            f"(band {tv['g_low']*1000:.2g}-{tv['g_high']*1000:.2g} mg) for {tv['tokens']} tokens; "
+            f"{tv['trainer']} final run {tv['tco2e_final_run']:,.0f} tCO2e ({tv['scope']}); "
+            f"lifetime {n[0]:.0e}-{n[2]:.0e} tokens assumed")
+
+
 def contract_line(cv: dict | None) -> str | None:
     """One labelled line for the CLI; the physical estimate is never replaced."""
     if not cv:
@@ -1737,6 +1748,45 @@ def estimate_it_energy(model: str, provider: str | None, total_b: float, active_
     }
 
 
+TRAINING = json.loads((DATA / "training.json").read_text())
+
+
+def training_tco2e(entry: dict) -> float:
+    """Final-run location-based tCO2e: disclosed, or GPU-hours x kW x PUE x kg/kWh."""
+    if entry.get("tco2e") is not None:
+        return float(entry["tco2e"])
+    return entry["gpu_hours"] * entry["kw"] * entry["pue"] * entry["kg_per_kwh"] / 1000.0
+
+
+def training_view(model: str, tokens: int) -> dict | None:
+    """Amortised training for one request: a separate line, never added to usage_g_* or embodied_g.
+
+    Same for every host of a model (training is divided by global lifetime tokens). None when the
+    model's maker publishes no model-level training compute or emissions (all closed models).
+    """
+    models = TRAINING["models"]
+    key = model if model in models else resolve_model_id(model)
+    entry = models.get(key)
+    if entry is None or tokens <= 0:
+        return None
+    base = models[entry["same_as"]] if "same_as" in entry else entry
+    meta = TRAINING["_meta"]
+    t = training_tco2e(base)
+    n_lo, n_mid, n_hi = meta["lifetime_tokens"][entry["class"]]
+    d_lo, d_mid, d_hi = (1.0, 1.0, 1.0) if base.get("full_development") else meta["dev_mult"]
+    emb = 0.0 if base.get("full_development") else base.get("gpu_hours", 0) * meta["embodied_kg_per_gpu_hour"] / 1000.0
+    t_lo, t_mid, t_hi = t * d_lo, t * d_mid + emb, t * meta["tdp_to_facility_high"] * d_hi + emb
+    g = lambda tt, n: tt * 1e6 / n * tokens  # noqa: E731  (tonnes -> grams)
+    return {
+        "g_low": g(t_lo, n_hi), "g_mid": g(t_mid, n_mid), "g_high": g(t_hi, n_lo),
+        "tco2e_final_run": round(t, 1), "tco2e_band": [round(t_lo, 1), round(t_mid, 1), round(t_hi, 1)],
+        "lifetime_tokens": [n_lo, n_mid, n_hi], "class": entry["class"], "trainer": base["trainer"],
+        "basis": base["basis"], "scope": entry.get("scope_note") or base.get("scope", ""),
+        "src": base.get("src"), "tokens": tokens,
+        "boundary": "separate line: outside the SCI Consumer score and never summed into usage_g_* or embodied_g",
+    }
+
+
 @dataclass
 class Footprint:
     model: str
@@ -1772,6 +1822,7 @@ class Footprint:
     g_per_mtok: dict = field(default_factory=dict)      # {"input"|"output": (low, mid, high)} gCO2e per million tokens
     grid_factor: dict = field(default_factory=dict)     # emission-factor provenance (basis, sources, years, losses)
     data_quality: dict = field(default_factory=dict)    # 1 (measured for this case) .. 5 (rough default) per input
+    training: dict | None = None          # amortised training, separate line (never in usage_g_* / embodied_g)
 
     def summary(self) -> str:
         z = ", ".join(f"{x['zone']}={x['carbonIntensity']:.0f} ({x['source'].split()[0]})" for x in self.zones
@@ -2140,7 +2191,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
                else "facility already inside the hardware LCA, no infrastructure uplift")
     notes.append(
         f"Tier-{est['energy_tier']} ({est['energy_source']}, hw {est['hardware_class']}) operational + amortized embodied (GPUs, host, "
-        f"{infra_s}; {est['embodied_lifetime_years']:g}-year life; excludes training & water); idle headroom 1.00–1.11x "
+        f"{infra_s}; {est['embodied_lifetime_years']:g}-year life; excludes water, and training, which is a separate line); idle headroom 1.00–1.11x "
         f"(high never stacks 1.25x on low-batch), PUE {pue_source}"
     )
 
@@ -2243,6 +2294,7 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
         g_per_mtok=g_per_mtok,
         grid_factor=_grid_factor_provenance(valid_grid),
         data_quality=data_quality(provenance, conf),
+        training=training_view(model, t_in + t_out),
     )
 
 
@@ -2343,6 +2395,8 @@ if __name__ == "__main__":
                    help="Opt-in speculative decoding mode (default: none; mtp/eagle per arXiv:2610.40287)")
     p.add_argument("--provider", help="pin a single OpenRouter provider/region tag, e.g. amazon-bedrock/eu-west-1")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--training", action="store_true",
+                   help="also print amortised model training as a separate line (headline unchanged)")
     p.add_argument("--claims", action="store_true",
                    help="also print the provider's renewable-contract claim (accounting overlay; headline unchanged)")
     a = p.parse_args()
@@ -2359,5 +2413,7 @@ if __name__ == "__main__":
     else:
         print(resp["choices"][0]["message"]["content"].strip(), "\n", file=sys.stderr)
         print(fp.summary())
+        if a.training:
+            print("  " + training_line(fp.training))
         if a.claims:
             print("  " + (contract_line(fp.contract_views) or "provider contracts: nothing published that we found"))

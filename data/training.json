@@ -1,0 +1,112 @@
+{
+ "_meta": {
+  "version": "1.0",
+  "as_of": "2026-12-11",
+  "what": "Amortised model training: a separate per-token line, never added to the inference estimate (SCI for AI Consumer boundary; ITU-T L.1801 'reported separately'; AFNOR Spec 2314 fixed term b; Bistline et al. 2026 separate line item).",
+  "formula": "training_g = T / N x (input + output tokens). T = location-based tCO2e at the training site; N = lifetime tokens served across all hosts (provider-agnostic, so hosts of one open model do not each claim the full T).",
+  "band": {
+   "low": "final run as disclosed / N_high",
+   "mid": "(final run x dev_mult_mid + embodied) / N_mid",
+   "high": "(final run x tdp_to_facility_high x dev_mult_high + embodied) / N_low"
+  },
+  "dev_mult": [1.0, 3.0, 7.0],
+  "dev_mult_basis": "Full development (experiments, ablations, failed runs, synthetic data, post-training) over final run: OLMo 2 ~1.5x, BLOOM ~2.7x, Olmo 3 ~6.6x, novel architectures up to 25x (Bashir et al. 2026; Morrison, Smith & Strubell 2026). Entries whose disclosure already covers full development use 1.",
+  "tdp_to_facility_high": 1.52,
+  "tdp_to_facility_basis": "Epoch AI method: x2.03 non-GPU hardware x 0.75 average utilisation over a GPU-TDP x hours figure. Applied to the high bound only, for TDP-based numerators (Meta cards; derived entries).",
+  "embodied_kg_per_gpu_hour": 0.013,
+  "embodied_basis": "AI2 Olmo 2/3: ~463 kgCO2e per H100 over 4 years (Morrison et al. 2025). Added to mid and high.",
+  "lifetime_tokens": {
+   "open_popular": [1e14, 5e14, 1e15],
+   "open_niche": [1e13, 1e14, 1e15]
+  },
+  "lifetime_basis": "No lab discloses lifetime tokens. Ranges inferred from 2026 aggregate volumes (Google ~1.4e15/month first-party API, Oct 2026; OpenRouter 3.13e15 in 12 months), OpenRouter per-model shares (82% of tokens to models under 3 months old) and 12-25 month service lives. See reports/Amortised model training per token.md.",
+  "sources": {
+   "report": "reports/Amortised model training per token.md",
+   "bashir_2026": "https://cdn.amazon.science/54/00/0f33941a4b97ad1c8cb1c2ef6c58/scipub-approval152129-49069538-amortizing-ai-training-carbon-footprint-challenges-limitations-and-a-path-forward.pdf",
+   "bistline_2026": "https://arxiv.org/pdf/2608.06733",
+   "olmo2": "https://arxiv.org/html/2503.05804v1",
+   "olmo3": "https://arxiv.org/html/2605.01158"
+  },
+  "excluded": "Closed models (no model-level disclosure). Gemma 2/3, Qwen, Kimi, GLM, MiniMax, Mistral Large 4 (no hours or energy published). Mistral Large 2 (20.4 ktCO2e bundles training with 18 months of use; no split)."
+ },
+ "models": {
+  "meta-llama/llama-3.1-8b-instruct": {
+   "trainer": "Meta", "class": "open_popular",
+   "tco2e": 420, "gpu_hours": 1460000, "accel": "H100-80GB", "basis": "disclosed",
+   "scope": "final run; Meta's 'total GPU time required for training each model'; experiments not stated",
+   "src": "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct", "date": "2024-07-23"
+  },
+  "meta-llama/llama-3.1-70b-instruct": {
+   "trainer": "Meta", "class": "open_popular",
+   "tco2e": 2040, "gpu_hours": 7000000, "accel": "H100-80GB", "basis": "disclosed",
+   "scope": "final run; experiments not stated",
+   "src": "https://huggingface.co/meta-llama/Llama-3.1-70B-Instruct", "date": "2024-07-23"
+  },
+  "meta-llama/llama-3.1-405b-instruct": {
+   "trainer": "Meta", "class": "open_niche",
+   "tco2e": 8930, "gpu_hours": 30840000, "accel": "H100-80GB", "basis": "disclosed",
+   "scope": "final run; experiments not stated",
+   "src": "https://huggingface.co/meta-llama/Llama-3.1-405B", "date": "2024-07-23"
+  },
+  "meta-llama/llama-3.3-70b-instruct": {
+   "trainer": "Meta", "class": "open_popular",
+   "tco2e": 2040, "gpu_hours": 7000000, "accel": "H100-80GB", "basis": "disclosed",
+   "scope": "inherits the Llama 3.1 70B base run; 3.3 post-training compute not separated",
+   "src": "https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct", "date": "2024-12-06"
+  },
+  "meta-llama/llama-4-scout": {
+   "trainer": "Meta", "class": "open_popular",
+   "tco2e": 1354, "gpu_hours": 5000000, "accel": "H100-80GB", "basis": "disclosed",
+   "scope": "pre-training only; the Behemoth teacher it was distilled from is not reported",
+   "src": "https://huggingface.co/meta-llama/Llama-4-Scout-17B-16E", "date": "2025-04-05",
+   "quote": "Model pre-training utilized a cumulative of 7.38M GPU hours of computation on H100-80GB (TDP of 700W) type hardware"
+  },
+  "meta-llama/llama-4-maverick": {
+   "trainer": "Meta", "class": "open_popular",
+   "tco2e": 645, "gpu_hours": 2380000, "accel": "H100-80GB", "basis": "disclosed",
+   "scope": "pre-training only; the Behemoth teacher it was distilled from is not reported",
+   "src": "https://huggingface.co/meta-llama/Llama-4-Maverick-17B-128E-Instruct", "date": "2025-04-05"
+  },
+  "openai/gpt-oss-120b": {
+   "trainer": "OpenAI", "class": "open_popular",
+   "gpu_hours": 2100000, "accel": "H100", "kw": 0.7, "pue": 1.2, "kg_per_kwh": 0.39,
+   "basis": "derived from disclosed H100-hours x 700 W TDP x PUE 1.2 x US-average 0.39 kg/kWh (site not stated)",
+   "scope": "'the training run'; whether CoT-RL post-training is included is not stated",
+   "src": "https://arxiv.org/html/2508.10925", "date": "2025-08-05",
+   "quote": "The training run for gpt-oss-120b required 2.1 million H100-hours to complete"
+  },
+  "openai/gpt-oss-20b": {
+   "trainer": "OpenAI", "class": "open_popular",
+   "gpu_hours": 210000, "accel": "H100", "kw": 0.7, "pue": 1.2, "kg_per_kwh": 0.39,
+   "basis": "derived: 'almost 10x fewer' H100-hours than gpt-oss-120b, x 700 W x PUE 1.2 x 0.39 kg/kWh",
+   "scope": "as gpt-oss-120b",
+   "src": "https://arxiv.org/html/2508.10925", "date": "2025-08-05"
+  },
+  "deepseek/deepseek-chat": {
+   "trainer": "DeepSeek", "class": "open_popular", "same_as": "deepseek/deepseek-chat-v3"
+  },
+  "deepseek/deepseek-chat-v3-0324": {
+   "trainer": "DeepSeek", "class": "open_popular", "same_as": "deepseek/deepseek-chat-v3",
+   "scope_note": "0324 is further training of V3 with no published compute; V3's run is a lower bound"
+  },
+  "deepseek/deepseek-chat-v3": {
+   "trainer": "DeepSeek", "class": "open_popular",
+   "gpu_hours": 2788000, "accel": "H800", "kw": 0.7, "pue": 1.2, "kg_per_kwh": 0.5253,
+   "basis": "derived from disclosed H800-hours x 700 W x PUE 1.2 x China lifecycle 525.3 g/kWh (Ember 2025, data/annual_intensity.json)",
+   "scope": "pre-training 2,664K + context extension 119K + post-training 5K H800-hours; excludes 'prior research and ablation experiments'",
+   "src": "https://arxiv.org/html/2412.19437v2", "date": "2024-12-27",
+   "quote": "the aforementioned costs include only the official training of DeepSeek-V3, excluding the costs associated with prior research and ablation experiments"
+  },
+  "deepseek/deepseek-r1": {
+   "trainer": "DeepSeek", "class": "open_popular",
+   "gpu_hours": 2935000, "accel": "H800", "kw": 0.7, "pue": 1.2, "kg_per_kwh": 0.5253,
+   "basis": "derived: V3 base 2,788K + R1 RL ~147K H800-hours (512 H800 x (198 h + 80 h) + ~5K SFT data) x 700 W x PUE 1.2 x 525.3 g/kWh",
+   "scope": "V3 final run plus R1 reinforcement learning; A100 preparatory stages and ablations not quantified",
+   "src": "https://www.nature.com/articles/s41586-025-09422-z", "date": "2025-09-17"
+  },
+  "deepseek/deepseek-r1-0528": {
+   "trainer": "DeepSeek", "class": "open_popular", "same_as": "deepseek/deepseek-r1",
+   "scope_note": "0528 update compute not published; R1's figure is a lower bound"
+  }
+ }
+}

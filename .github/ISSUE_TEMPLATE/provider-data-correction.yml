@@ -1,5 +1,5 @@
 name: Provider Data Correction
-description: Submit verified hardware SKUs, data-centre regions, PUE, behind-the-meter power, or a disclosure-scorecard grade for a provider or model maker.
+description: Submit verified hardware SKUs, data-centre regions, PUE, behind-the-meter power, a disclosure-scorecard grade, or published training compute or emissions for a provider or model maker.
 title: "[Data correction] <Provider name>: <region / hardware / PUE>"
 labels: ["data-correction"]
 body:
@@ -27,6 +27,7 @@ body:
         - label: Behind-the-meter generation or power source (`data/provider_zones.json`)
         - label: Serving GPU/accelerator hardware or model overrides (`data/provider_hardware.json`)
         - label: "Disclosure scorecard grade: a published document we missed or misread (`data/disclosure.json`)"
+        - label: "Model training compute or emissions for a model (`data/training.json`)"
   - type: textarea
     id: details
     attributes:

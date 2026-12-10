@@ -17,7 +17,7 @@ import anthropic
 SYSTEM = (
     "You review a monthly change report for a public scorecard of AI providers' energy and emissions "
     "disclosure. Criteria: location, pue, hardware, model_size, per_request_energy, accounting, "
-    "water_embodied, each graded 0-3. For each provider with changed sentences, say in one or two "
+    "water_embodied, training, each graded 0-3. For each provider with changed sentences, say in one or two "
     "sentences whether the change could affect a criterion and which, quoting the new wording. "
     "Say plainly when a change looks irrelevant (navigation, marketing, dates). Do not assign grades; "
     "a maintainer decides. Plain Markdown bullets, no preamble."

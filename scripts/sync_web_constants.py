@@ -400,6 +400,16 @@ def build_generated_block() -> str:
                                          "rub": sc["_meta"]["rubric"], "ref": sc["_meta"]["reference_request"],
                                          "rows": rows}) + ";")
 
+    # 6d. Amortised training (data/training.json via token_carbon.training_view): g per token, separate line
+    train_js = {}
+    for slug in sorted(tc.TRAINING["models"]):
+        v = tc.training_view(slug, 1)
+        if v:
+            train_js[slug] = {"g": [float(f"{v[k]:.4g}") for k in ("g_low", "g_mid", "g_high")],
+                              "by": v["trainer"], "t": v["tco2e_final_run"], "n": v["lifetime_tokens"],
+                              "scope": v["scope"], "src": v["src"]}
+    lines.append(f"const TRAIN={_js(train_js)};")
+
     # 7. Provider confidence summary counts (derived directly from provider_zones.json)
     conf_counts = {"official": 0, "declared": 0, "reported": 0, "inferred": 0, "unknown": 0}
     for e in tc.PROVIDER_ZONES.values():
