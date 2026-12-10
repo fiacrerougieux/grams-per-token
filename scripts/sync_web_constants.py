@@ -65,13 +65,14 @@ INDICATIVE_PRICES_PER_M: dict[str, tuple[float, float]] = {
 
 # Web calculator provider presets: (display_name, provider_name, tag)
 WEB_PROVIDERS: list[tuple[str, str, str]] = [
-    ("Azure · Sweden Central", "Azure", "azure/swedencentral"),
-    ("Google Vertex · eu", "Google", "google-vertex/europe"),
-    ("Mistral · eu (FR)", "Mistral", "mistral/eu"),
+    ("Amazon Bedrock · eu-north-1 (Stockholm)", "Amazon Bedrock", "amazon-bedrock/eu-north-1"),
     ("Nebius · Finland", "Nebius", "nebius/eu-north1"),
+    ("Mistral · eu (FR)", "Mistral", "mistral/eu"),
     ("Amazon Bedrock · eu-west-1", "Amazon Bedrock", "amazon-bedrock/eu-west-1"),
+    ("Google Vertex · europe-west4", "Google", "google-vertex/europe-west4"),
     ("Google Vertex · us", "Google", "google-vertex/us"),
     ("Amazon Bedrock · us", "Amazon Bedrock", "amazon-bedrock/us"),
+    ("Azure · Global Standard", "Azure", "azure/global"),
     ("Crusoe", "Crusoe", "crusoe"),
     ("CoreWeave", "CoreWeave", "coreweave"),
     ("DeepInfra", "DeepInfra", "deepinfra"),
@@ -88,15 +89,29 @@ WEB_PROVIDERS: list[tuple[str, str, str]] = [
     ("Chutes", "Chutes", "chutes"),
 ]
 
+def _serves_obj(pe: dict, tag: str) -> dict | None:
+    """Dated served-model catalogue for a web preset's tag region, or None when unchecked."""
+    sv = pe.get("serves")
+    if not sv or "/" not in tag:
+        return None
+    for seg in tag.lower().split("/")[1:]:
+        cat = sv.get(seg)
+        if isinstance(cat, dict):
+            return {"m": list(cat.get("models", [])), "n": dict(cat.get("notes", {})), "d": sv.get("as_of")}
+    return None
+
+
 # Static cloud-region -> Electricity Maps zone map matching grid.py / test_calculator_parity.py
 CLOUD_MAP: dict[str, str] = {
     "aws:us-east-1": "US-MIDA-PJM",
     "aws:us-east-2": "US-MIDA-PJM",
     "aws:us-west-2": "US-NW-PACW",
     "aws:eu-west-1": "IE",
+    "aws:eu-north-1": "SE-SE3",
     "gcp:us-central1": "US-MIDW-MISO",
     "gcp:us-east5": "US-MIDA-PJM",
     "gcp:europe-west1": "BE",
+    "gcp:europe-west4": "NL",
     "azure:swedencentral": "SE-SE3",
     "azure:eastus": "US-MIDA-PJM",
     "azure:eastus2": "US-MIDA-PJM",
@@ -297,7 +312,8 @@ def build_generated_block() -> str:
 
     pdefs = tc.PROVIDER_HARDWARE.get("provider_defaults", {})
     gf = tc.PROVIDER_HARDWARE.get("global_fallback", {})
-    lines.append("// [name, tag, conf, pueBand, pueSrc, zones, hwLargeMoe, hwDense, chip, btm]")
+    lines.append("// [name, tag, conf, pueBand, pueSrc, zones, hwLargeMoe, hwDense, chip, btm, serves]")
+    lines.append("// serves: {m: model slugs offered pay-per-token, n: {slug: note}, d: as-of date} or null if unchecked")
     p_lines = ["const PROV=["]
     for idx, (disp, pname, tag) in enumerate(WEB_PROVIDERS):
         pe = tc.PROVIDER_ZONES[pname]
@@ -321,16 +337,17 @@ def build_generated_block() -> str:
             z_src = ["@US"]
         elif raw_zones == tc._DB["groups"]["GLOBAL"]:
             z_src = ["@GLOBAL"]
+        sv = _serves_obj(pe, tag)
         row_prefix = (
             f"[{_js(disp)},{_js(tag)},{_js(conf_base)},{_js(list(pue_band))},{_js(pue_src)},"
-            f"{_js(z_src)},{_js(hw_moe)},{_js(hw_den)},{_js(chip)},{btm_ref}]"
+            f"{_js(z_src)},{_js(hw_moe)},{_js(hw_den)},{_js(chip)},{btm_ref},{_js(sv)}]"
         )
         comma = "," if idx < len(WEB_PROVIDERS) - 1 else ""
         p_lines.append(f" {row_prefix}{comma}")
-    p_lines.append("].map(([name,tag,conf,pueBand,pueSrc,z,hwMoe,hwDen,chip,btm],idx)=>{")
+    p_lines.append("].map(([name,tag,conf,pueBand,pueSrc,z,hwMoe,hwDen,chip,btm,serves],idx)=>{")
     p_lines.append(" const raw=P(z);const zones=[...new Set(raw.map(x=>CLOUD[x]||x))];")
     p_lines.append(' const puePub=pueSrc.startsWith("published");')
-    p_lines.append(" return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub,zones,hwMoe,hwDen,chip,btm,src:raw};")
+    p_lines.append(" return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub,zones,hwMoe,hwDen,chip,btm,serves,src:raw};")
     p_lines.append("});")
     lines.extend(p_lines)
 

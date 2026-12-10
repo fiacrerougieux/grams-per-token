@@ -25,10 +25,12 @@ CASES_PATH = HERE / "data" / "calculator_parity_cases.json"
 
 FAKE_DCS = {
     "aws-eu-west-1": {"zoneKey": "IE"},
+    "aws-eu-north-1": {"zoneKey": "SE-SE3"},
     "aws-us-east-1": {"zoneKey": "US-MIDA-PJM"},
     "aws-us-east-2": {"zoneKey": "US-MIDA-PJM"},
     "aws-us-west-2": {"zoneKey": "US-NW-PACW"},
     "gcp-europe-west1": {"zoneKey": "BE"},
+    "gcp-europe-west4": {"zoneKey": "NL"},
     "gcp-us-central1": {"zoneKey": "US-MIDW-MISO"},
     "gcp-us-east5": {"zoneKey": "US-MIDA-PJM"},
     "azure-swedencentral": {"zoneKey": "SE-SE3"},

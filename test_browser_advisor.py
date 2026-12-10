@@ -57,12 +57,29 @@ class BrowserAdvisorTests(unittest.TestCase):
         self.assertEqual(out["bad"].strip(), "")
         self.assertEqual(out["prov"], ["unknown", "google-vertex", "unknown"])
 
+    def test_served_model_gate(self):
+        """Direct cloud presets mark models their dated catalogue does not offer; unchecked presets stay neutral."""
+        out = self._node('''
+          const mi=s=>MODELS.find(m=>m[1]===s),sto=PROV[PI("amazon-bedrock/eu-north-1")];
+          OUT.llama=served(sto,mi("meta-llama/llama-3.3-70b-instruct"));
+          OUT.glm=served(sto,mi("z-ai/glm-5"));
+          OUT.di=served(PROV[PI("deepinfra")],mi("z-ai/glm-5"));
+          OUT.hint=provHint(sto,mi("meta-llama/llama-3.3-70b-instruct"));
+          OUT.note=provHint(PROV[PI("azure/global")],mi("deepseek/deepseek-r1"));
+          OUT.opts=provOpts(mi("meta-llama/llama-3.3-70b-instruct"));''')
+        self.assertIs(out["llama"], False)
+        self.assertIs(out["glm"], True)
+        self.assertIsNone(out["di"])
+        self.assertIn("does not offer", out["hint"])
+        self.assertIn("V3.2", out["note"])
+        self.assertIn("Stockholm) (not offered)", out["opts"])
+
     def test_comparator_probability_matches_verdict(self):
         """Finding 3: the option with the higher displayed total is never the confident winner."""
         out = self._node('''
           const ia=MODELS.findIndex(m=>m[1]==="meta-llama/llama-3.3-70b-instruct"),
                 ib=MODELS.findIndex(m=>m[1]==="meta-llama/llama-3.1-8b-instruct"),
-                pa=PROV.findIndex(p=>p.tag==="azure/swedencentral"),pb=PROV.findIndex(p=>p.tag==="tenstorrent");
+                pa=PROV.findIndex(p=>p.tag==="azure/global"),pb=PROV.findIndex(p=>p.tag==="tenstorrent");
           Object.assign(S,{inp:1500,cac:0,out:500,tps:10,reg:"single_stream"});
           const a=evalOption(ia,pa,"auto",true),b=evalOption(ib,pb,"auto",true);
           OUT.ta=a.totMid;OUT.tb=b.totMid;OUT.p=pairedProbLower(a,b);''')

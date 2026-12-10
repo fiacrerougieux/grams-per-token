@@ -712,6 +712,22 @@ def provider_procurement(provider: str | None) -> dict | None:
     return (e or {}).get("procurement")
 
 
+def provider_serves(provider: str | None, endpoint_tag: str | None,
+                    model: str) -> tuple[bool | None, str | None, str | None]:
+    """(served, note, as_of) from the provider's dated `serves` catalogue for the tag's region.
+
+    served is None when the provider or tag has no checked catalogue.
+    """
+    sv = (PROVIDER_ZONES.get(provider or "") or {}).get("serves")
+    if not sv or not endpoint_tag or "/" not in endpoint_tag:
+        return None, None, None
+    for seg in (s.lower() for s in endpoint_tag.split("/")[1:]):
+        cat = sv.get(seg)
+        if isinstance(cat, dict):
+            return model in cat.get("models", []), cat.get("notes", {}).get(model), sv.get("as_of")
+    return None, None, None
+
+
 def cfe_intensity(i_lb: float, cfe: float) -> tuple[float, float]:
     """(low, mid) gCO2e/kWh for load hourly-matched at carbon-free share `cfe` on a grid of physical intensity `i_lb`.
 
@@ -1992,6 +2008,12 @@ def footprint(gen: dict, total_b: float | None = None, active_b: float | None = 
     elif (hit := provider_zones(provider, endpoint_tag, gen.get("data_region"))):
         zones, conf = hit
         conf = f"provider table: {conf}"
+        served, s_note, s_asof = provider_serves(provider, endpoint_tag, model)
+        if served is False:
+            notes.append(f"{endpoint_tag} does not offer {model} pay-per-token (catalogue as of {s_asof}"
+                         f"{'; ' + s_note if s_note else ''}); figure shows what it would emit if it did")
+        elif served and s_note:
+            notes.append(f"{endpoint_tag}: {s_note}")
     else:
         zones, conf = DEFAULT_CANDIDATES, "unknown – range over default candidates"
 

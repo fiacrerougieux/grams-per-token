@@ -41,7 +41,7 @@ nav.top a:hover{color:var(--teal)}
 .ctl label{font-size:13px;font-weight:600}
 .ctl output{font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .ctl select,.ctl input[type=range],.ctl .hint{grid-column:1/-1}
-.ctl .hint{font-size:12px;color:var(--mute);margin-top:2px}
+.ctl .hint{font-size:12px;color:var(--mute);margin-top:2px}.ctl .hint.warn{color:var(--claret)}
 select{font:15px "IBM Plex Sans",system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:4px;padding:7px 10px;width:100%;min-height:40px}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:28px;background:transparent;cursor:pointer}
 input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--rule);border-radius:2px}
@@ -811,7 +811,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
   <div class="hero" id="call">
    <div>
     <h2 id="headline"></h2>
-    <p class="lede">One OpenRouter call, from tokens to grams. Training and cooling water are left out.</p>
+    <p class="lede">One API call, through OpenRouter or direct to a cloud, from tokens to grams. Training and cooling water are left out.</p>
     <div class="strip">
      <div class="result"><div class="big" id="big"></div><div class="sub" id="bigsub"></div><div class="sub" id="bigcov"></div></div>
      <div><div class="small mute" id="striplab" style="margin-bottom:6px"></div><div class="axis" id="axis"></div></div>
@@ -819,7 +819,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
    </div>
    <form class="panel" id="ctl" onsubmit="return false">
     <div class="ctl"><label for="model">Model</label><select id="model"></select><span class="hint">Open-weight models only; closed models (<a href="#limits">GPT, Claude, Gemini, Grok</a>) do not publish sizes.</span></div>
-    <div class="ctl"><label for="prov">Provider endpoint</label><select id="prov"></select></div>
+    <div class="ctl"><label for="prov">Provider endpoint</label><select id="prov"></select><span class="hint" id="provHint" aria-live="polite" hidden></span></div>
     <div class="ctl"><label for="hw">Accelerator fleet</label><select id="hw"></select></div>
     <div class="ctl"><label for="reg">Serving concurrency</label><select id="reg"><option value="single_node">Standard shared API (B=64)</option><option value="interactive">Interactive / light load (B=8)</option><option value="single_stream">Single-stream inference (B=1)</option><option value="agentic_single_stream">Dedicated single-stream agent (B=1 + host/idle)</option></select></div>
     <div class="ctl"><label for="out">Output tokens</label><output id="outv"></output><input type="range" id="out" min="50" max="4000" step="50" value="500"></div>
@@ -1191,7 +1191,7 @@ const PUE_CLS={"hyperscaler":[1.06,1.12,1.2],"ai_factory":[1.1,1.18,1.3],"neoclo
 const PUE_DEF=[1.1,1.25,1.54];
 const ZI={"IE":256.5,"DE":329.7,"SE-SE2":35.3,"SE-SE3":35.3,"FR":41.4,"GB":217.4,"FI":57.5,"NL":253.6,"BE":149.8,"ES":153.6,"IS":27.8,"NO":28.1,"CZ":401.5,"IT":284.8,"PL":588.6,"IL":492.7,"SG":497.1,"CN":525.3,"SA":692.0,"KR":417.1,"MY-WM":602.0,"ID":680.3,"JP":477.3,"IN":670.1,"TW":633.2,"AU-NSW":706.6,"AU-VIC":855.7,"AU-QLD":750.6,"AU-SA":295.6,"AU-WA":604.7,"AU-TAS":228.7,"AU-NT":746.1,"CA-QC":25.0,"CA-BC":44.9,"CA-ON":99.6,"CA-AB":439.0,"US-CAL-CISO":277.0,"US-MIDA-PJM":415.0,"US-TEX-ERCO":422.3,"US-MIDW-MISO":500.0,"US-SE-SOCO":486.6,"US-SW-AZPS":412.6,"US-NY-NYIS":301.2,"US-TEN-TVA":501.1,"US-CENT-SWPP":469.4,"US-NE-ISNE":345.2,"US-NW-BPAT":56.0,"US-NW-AVA":354.0,"US-NW-NEVP":354.0,"US-NW-PACE":354.0,"US-NW-PACW":354.0};
 const DIRECT_Z=new Set([]);
-const CLOUD={"aws:us-east-1":"US-MIDA-PJM","aws:us-east-2":"US-MIDA-PJM","aws:us-west-2":"US-NW-PACW","aws:eu-west-1":"IE","gcp:us-central1":"US-MIDW-MISO","gcp:us-east5":"US-MIDA-PJM","gcp:europe-west1":"BE","azure:swedencentral":"SE-SE3","azure:eastus":"US-MIDA-PJM","azure:eastus2":"US-MIDA-PJM"};
+const CLOUD={"aws:us-east-1":"US-MIDA-PJM","aws:us-east-2":"US-MIDA-PJM","aws:us-west-2":"US-NW-PACW","aws:eu-west-1":"IE","aws:eu-north-1":"SE-SE3","gcp:us-central1":"US-MIDW-MISO","gcp:us-east5":"US-MIDA-PJM","gcp:europe-west1":"BE","gcp:europe-west4":"NL","azure:swedencentral":"SE-SE3","azure:eastus":"US-MIDA-PJM","azure:eastus2":"US-MIDA-PJM"};
 const GR={"US":["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","US-SE-SOCO","US-NY-NYIS","US-NE-ISNE","US-CENT-SWPP"],"GLOBAL":["US-MIDA-PJM","US-TEX-ERCO","US-CAL-CISO","US-MIDW-MISO","US-NW-BPAT","IE","DE","SE-SE3","FR","GB","SG"]};
 const HW={
  h100:{"lbl":"NVIDIA H100","memGb":80,"itRatio":1.4,"gpuEmbKg":164,"srvEmbKg":5700,"lifeYr":5.0,"allIn":false,"fp4":false,"moe":[1.0,1.0,1.0],"dense":[1.0,1.0,1.0]},
@@ -1235,36 +1235,38 @@ const IX_SHOW=[["openai/gpt-oss-120b","b200",4],["openai/gpt-oss-120b","h200",4]
 const P=d=>d.flatMap(z=>z[0]=="@"?GR[z.slice(1)]:[z]);
 const BTM_XAI={zones:new Set(["US-TEN-TVA"]),f:[0.1,0.6],efDir:[450,500,600],efLife:[490,560,700]};
 const BTM_OAI={zones:new Set(["US-TEX-ERCO"]),f:[0.0,0.5],efDir:[450,500,600],efLife:[490,560,700]};
-// [name, tag, conf, pueBand, pueSrc, zones, hwLargeMoe, hwDense, chip, btm]
+// [name, tag, conf, pueBand, pueSrc, zones, hwLargeMoe, hwDense, chip, btm, serves]
+// serves: {m: model slugs offered pay-per-token, n: {slug: note}, d: as-of date} or null if unchecked
 const PROV=[
- ["Azure · Sweden Central","azure/swedencentral","official",[1.1,1.14,1.18],"published_region",["azure:swedencentral"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
- ["Google Vertex · eu","google-vertex/europe","official",[1.07,1.09,1.11],"published_region",["gcp:europe-west1"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
- ["Mistral · eu (FR)","mistral/eu","reported",[1.15,1.25,1.4],"class:neocloud_colo",["FR"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,null],
- ["Nebius · Finland","nebius/eu-north1","official",[1.18,1.2,1.23],"published_region",["FI"],{"b200":1.0},{"h200":1.0},null,null],
- ["Amazon Bedrock · eu-west-1","amazon-bedrock/eu-west-1","official",[1.09,1.11,1.14],"published_region",["aws:eu-west-1"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
- ["Google Vertex · us","google-vertex/us","official",[1.07,1.1,1.13],"published_region",["gcp:us-central1","gcp:us-east5"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
- ["Amazon Bedrock · us","amazon-bedrock/us","official",[1.08,1.14,1.18],"published_region",["aws:us-east-1","aws:us-east-2","aws:us-west-2"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null],
- ["Crusoe","crusoe","official",[1.1,1.18,1.4],"facility_scoped",["US-TEX-ERCO","US-MIDA-PJM","US-NW-NEVP","IS","NO"],{"b200":1.0},{"h200":1.0},null,null],
- ["CoreWeave","coreweave","official",[1.1,1.18,1.3],"class:ai_factory",["US-NY-NYIS","US-MIDA-PJM","US-SE-SOCO","US-MIDW-MISO","US-TEX-ERCO","US-CENT-SWPP","US-NW-NEVP","US-NW-BPAT"],{"b200":1.0},{"h200":1.0},null,null],
- ["DeepInfra","deepinfra","reported",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO","US-NW-BPAT","US-NW-PACW","US-NW-PACE","US-SE-SOCO","CA-ON"],{"b200":0.5,"h200":0.5},{"h200":1.0},null,null],
- ["Fireworks · us","fireworks/us","reported",[1.15,1.25,1.4],"class:neocloud_colo",["US-MIDW-MISO","US-MIDA-PJM","US-CAL-CISO","US-NW-BPAT","US-SE-SOCO","US-SW-AZPS"],{"b200":1.0},{"h200":1.0},null,null],
- ["Together · us","together/us","inferred",[1.15,1.25,1.4],"class:neocloud_colo",["@US"],{"b200":1.0},{"h200":1.0},null,null],
- ["OpenAI (US + ERCOT BTM)","openai","inferred",[1.1,1.17,1.3],"facility_scoped",["azure:eastus","azure:eastus2","US-TEX-ERCO"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,BTM_OAI],
- ["Groq","groq","official",[1.15,1.25,1.4],"class:neocloud_colo",["US-NW-AVA","US-MIDW-MISO","US-TEX-ERCO","CA-BC","CA-QC","CA-AB","FI","GB","AU-NSW","SA"],{"h100":1.0},{"h100":1.0},"Groq LPU (v1 14nm / Groq 3)",null],
- ["Cerebras","cerebras","official",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO","US-TEX-ERCO","US-CENT-SWPP","US-MIDW-MISO","CA-QC"],{"h100":1.0},{"h100":1.0},"Cerebras CS-3 (WSE-3)",null],
- ["SambaNova","sambanova","inferred",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO"],{"h100":1.0},{"h100":1.0},"SambaNova SN40L RDU",null],
- ["Tenstorrent","tenstorrent","declared",[1.15,1.25,1.4],"class:neocloud_colo",["@US"],{"h100":1.0},{"h100":1.0},"Tenstorrent Galaxy (Wormhole/Blackhole)",null],
- ["xAI (TVA + BTM gas)","xai","reported",[1.1,1.18,1.3],"class:ai_factory",["US-TEN-TVA"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,BTM_XAI],
- ["Alibaba (SG)","alibaba","official",[1.18,1.22,1.26],"class:chinese_hyperscale",["SG"],{"h100":0.5,"h200":0.5},{"h100":1.0},null,null],
- ["DeepSeek (H800)","deepseek","official",[1.18,1.22,1.26],"class:chinese_hyperscale",["CN"],{"h800":1.0},{"h800":1.0},null,null],
- ["Chutes","chutes","unknown",[1.1,1.25,1.54],"default_band",["@GLOBAL"],{"h200":0.5,"b200":0.15,"h100":0.35},{"h200":0.5,"b200":0.15,"h100":0.35},null,null]
-].map(([name,tag,conf,pueBand,pueSrc,z,hwMoe,hwDen,chip,btm],idx)=>{
+ ["Amazon Bedrock · eu-north-1 (Stockholm)","amazon-bedrock/eu-north-1","official",[1.07,1.09,1.12],"published_region",["aws:eu-north-1"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null,{"m":["qwen/qwen3-32b","qwen/qwen3-235b-a22b","deepseek/deepseek-r1","moonshotai/kimi-k2.5","z-ai/glm-5","minimax/minimax-m2.5","openai/gpt-oss-120b"],"n":{"deepseek/deepseek-r1":"served as DeepSeek V3.2 (same 671B/37B size)","qwen/qwen3-235b-a22b":"Qwen3 235B A22B 2507"},"d":"2026-12-10"}],
+ ["Nebius · Finland","nebius/eu-north1","official",[1.18,1.2,1.23],"published_region",["FI"],{"b200":1.0},{"h200":1.0},null,null,null],
+ ["Mistral · eu (FR)","mistral/eu","reported",[1.15,1.25,1.4],"class:neocloud_colo",["FR"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,null,null],
+ ["Amazon Bedrock · eu-west-1","amazon-bedrock/eu-west-1","official",[1.09,1.11,1.14],"published_region",["aws:eu-west-1"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null,{"m":["google/gemma-3-27b-it","qwen/qwen3-32b","minimax/minimax-m2.5","openai/gpt-oss-120b"],"n":{"google/gemma-3-27b-it":"listed as the pretrained (PT) checkpoint"},"d":"2026-12-10"}],
+ ["Google Vertex · europe-west4","google-vertex/europe-west4","official",[1.05,1.07,1.09],"published_region",["gcp:europe-west4"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null,{"m":["mistralai/mistral-small-3.1-24b-instruct"],"n":{"mistralai/mistral-small-3.1-24b-instruct":"partner model"},"d":"2026-12-10"}],
+ ["Google Vertex · us","google-vertex/us","official",[1.07,1.1,1.13],"published_region",["gcp:us-central1","gcp:us-east5"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null,{"m":["mistralai/mistral-small-3.1-24b-instruct","meta-llama/llama-4-maverick","openai/gpt-oss-120b"],"n":{"mistralai/mistral-small-3.1-24b-instruct":"partner model, us-central1 only","meta-llama/llama-4-maverick":"us-east5 only","openai/gpt-oss-120b":"global endpoint, processed in the US","meta-llama/llama-3.3-70b-instruct":"retired 21 October 2026","qwen/qwen3-235b-a22b":"retired 21 October 2026","deepseek/deepseek-r1":"retired 21 October 2026","z-ai/glm-5":"retired 21 October 2026"},"d":"2026-12-10"}],
+ ["Amazon Bedrock · us","amazon-bedrock/us","official",[1.08,1.14,1.18],"published_region",["aws:us-east-1","aws:us-east-2","aws:us-west-2"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null,{"m":["meta-llama/llama-3.1-8b-instruct","google/gemma-3-27b-it","qwen/qwen3-32b","meta-llama/llama-3.3-70b-instruct","meta-llama/llama-4-maverick","qwen/qwen3-235b-a22b","deepseek/deepseek-r1","moonshotai/kimi-k2.5","z-ai/glm-5","minimax/minimax-m2.5","openai/gpt-oss-120b"],"n":{"google/gemma-3-27b-it":"listed as the pretrained (PT) checkpoint","qwen/qwen3-235b-a22b":"Qwen3 235B A22B 2507, us-east-2 and us-west-2 only","meta-llama/llama-3.1-405b-instruct":"legacy, end of life 7 July 2026","mistralai/mistral-small-3.1-24b-instruct":"Bedrock's Mistral Small is the 2024 model"},"d":"2026-12-10"}],
+ ["Azure · Global Standard","azure/global","unknown",[1.12,1.17,1.24],"published",["@GLOBAL"],{"h200":0.5,"b200":0.5},{"h100":0.6,"h200":0.4},null,null,{"m":["mistralai/mistral-small-3.1-24b-instruct","meta-llama/llama-3.3-70b-instruct","meta-llama/llama-4-maverick","deepseek/deepseek-r1","moonshotai/kimi-k2.5"],"n":{"mistralai/mistral-small-3.1-24b-instruct":"partner model mistral-small-2503","deepseek/deepseek-r1":"served as DeepSeek V3.2 (same 671B/37B size)","moonshotai/kimi-k2.5":"preview"},"d":"2026-12-10"}],
+ ["Crusoe","crusoe","official",[1.1,1.18,1.4],"facility_scoped",["US-TEX-ERCO","US-MIDA-PJM","US-NW-NEVP","IS","NO"],{"b200":1.0},{"h200":1.0},null,null,null],
+ ["CoreWeave","coreweave","official",[1.1,1.18,1.3],"class:ai_factory",["US-NY-NYIS","US-MIDA-PJM","US-SE-SOCO","US-MIDW-MISO","US-TEX-ERCO","US-CENT-SWPP","US-NW-NEVP","US-NW-BPAT"],{"b200":1.0},{"h200":1.0},null,null,null],
+ ["DeepInfra","deepinfra","reported",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO","US-NW-BPAT","US-NW-PACW","US-NW-PACE","US-SE-SOCO","CA-ON"],{"b200":0.5,"h200":0.5},{"h200":1.0},null,null,null],
+ ["Fireworks · us","fireworks/us","reported",[1.15,1.25,1.4],"class:neocloud_colo",["US-MIDW-MISO","US-MIDA-PJM","US-CAL-CISO","US-NW-BPAT","US-SE-SOCO","US-SW-AZPS"],{"b200":1.0},{"h200":1.0},null,null,null],
+ ["Together · us","together/us","inferred",[1.15,1.25,1.4],"class:neocloud_colo",["@US"],{"b200":1.0},{"h200":1.0},null,null,null],
+ ["OpenAI (US + ERCOT BTM)","openai","inferred",[1.1,1.17,1.3],"facility_scoped",["azure:eastus","azure:eastus2","US-TEX-ERCO"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,BTM_OAI,null],
+ ["Groq","groq","official",[1.15,1.25,1.4],"class:neocloud_colo",["US-NW-AVA","US-MIDW-MISO","US-TEX-ERCO","CA-BC","CA-QC","CA-AB","FI","GB","AU-NSW","SA"],{"h100":1.0},{"h100":1.0},"Groq LPU (v1 14nm / Groq 3)",null,null],
+ ["Cerebras","cerebras","official",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO","US-TEX-ERCO","US-CENT-SWPP","US-MIDW-MISO","CA-QC"],{"h100":1.0},{"h100":1.0},"Cerebras CS-3 (WSE-3)",null,null],
+ ["SambaNova","sambanova","inferred",[1.15,1.25,1.4],"class:neocloud_colo",["US-CAL-CISO"],{"h100":1.0},{"h100":1.0},"SambaNova SN40L RDU",null,null],
+ ["Tenstorrent","tenstorrent","declared",[1.15,1.25,1.4],"class:neocloud_colo",["@US"],{"h100":1.0},{"h100":1.0},"Tenstorrent Galaxy (Wormhole/Blackhole)",null,null],
+ ["xAI (TVA + BTM gas)","xai","reported",[1.1,1.18,1.3],"class:ai_factory",["US-TEN-TVA"],{"h200":0.5,"b200":0.5},{"h100":0.8,"b200":0.2},null,BTM_XAI,null],
+ ["Alibaba (SG)","alibaba","official",[1.18,1.22,1.26],"class:chinese_hyperscale",["SG"],{"h100":0.5,"h200":0.5},{"h100":1.0},null,null,null],
+ ["DeepSeek (H800)","deepseek","official",[1.18,1.22,1.26],"class:chinese_hyperscale",["CN"],{"h800":1.0},{"h800":1.0},null,null,null],
+ ["Chutes","chutes","unknown",[1.1,1.25,1.54],"default_band",["@GLOBAL"],{"h200":0.5,"b200":0.15,"h100":0.35},{"h200":0.5,"b200":0.15,"h100":0.35},null,null,null]
+].map(([name,tag,conf,pueBand,pueSrc,z,hwMoe,hwDen,chip,btm,serves],idx)=>{
  const raw=P(z);const zones=[...new Set(raw.map(x=>CLOUD[x]||x))];
  const puePub=pueSrc.startsWith("published");
- return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub,zones,hwMoe,hwDen,chip,btm,src:raw};
+ return{idx,name,tag,conf,pue:pueBand[1],pueBand,pueSrc,puePub,zones,hwMoe,hwDen,chip,btm,serves,src:raw};
 });
-const PROC={"azure/swedencentral":{"m":"annual","claim":"100% annual renewable match (PPAs; stopped buying unbundled certificates in FY25)","yr":2025,"src":"https://www.esgdive.com/news/microsofts-data-center-expansion-drove-25-emissions-spike-2025-environmental-sustainability-report/825082/","cfe":false},"google-vertex/europe":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"mistral/eu":{"m":"none","claim":"no renewable purchases disclosed; publishes a per-reply lifecycle estimate instead","yr":2025,"src":"https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai","cfe":false},"nebius/eu-north1":{"m":"annual","claim":"100% renewable electricity in Iceland, France and the UK; Finland moving from 95% low-carbon to 100% (annual)","yr":2025,"src":"https://nebius.com/newsroom/nebius-publishes-2025-sustainability-report-outlining-blueprint-for-scaling-responsibly","cfe":false},"amazon-bedrock/eu-west-1":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"google-vertex/us":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"amazon-bedrock/us":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"crusoe":{"m":"annual","claim":"100% annual renewable match for Crusoe Cloud (virtual PPAs, certificates, direct supply in Iceland and Norway)","yr":2025,"src":"https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report","cfe":false},"coreweave":{"m":"unknown","claim":"describes power as 'non-emitting' without saying how it is sourced","yr":2025,"src":"https://www.computing.co.uk/research/2026/sustainability-mirage-heart-of-neocloud","cfe":false},"openai":{"m":"none","claim":"no emissions inventory or renewable purchases published; hosts (Azure) claim annual matching","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false},"xai":{"m":"none","claim":"no renewable purchases disclosed; runs on-site gas turbines","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false}};
-const CFE={"europe-west1":0.79,"us-central1":0.88,"us-east5":0.57},CFE_YEAR=2025,EF_GAS=490;
+const PROC={"amazon-bedrock/eu-north-1":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"nebius/eu-north1":{"m":"annual","claim":"100% renewable electricity in Iceland, France and the UK; Finland moving from 95% low-carbon to 100% (annual)","yr":2025,"src":"https://nebius.com/newsroom/nebius-publishes-2025-sustainability-report-outlining-blueprint-for-scaling-responsibly","cfe":false},"mistral/eu":{"m":"none","claim":"no renewable purchases disclosed; publishes a per-reply lifecycle estimate instead","yr":2025,"src":"https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai","cfe":false},"amazon-bedrock/eu-west-1":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"google-vertex/europe-west4":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"google-vertex/us":{"m":"hourly","claim":"100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region","yr":2025,"src":"https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf","cfe":true},"amazon-bedrock/us":{"m":"annual","claim":"100% annual renewable match (PPAs plus unbundled certificates)","yr":2025,"src":"https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/","cfe":false},"azure/global":{"m":"annual","claim":"100% annual renewable match (PPAs; stopped buying unbundled certificates in FY25)","yr":2025,"src":"https://www.esgdive.com/news/microsofts-data-center-expansion-drove-25-emissions-spike-2025-environmental-sustainability-report/825082/","cfe":false},"crusoe":{"m":"annual","claim":"100% annual renewable match for Crusoe Cloud (virtual PPAs, certificates, direct supply in Iceland and Norway)","yr":2025,"src":"https://www.crusoe.ai/resources/blog/crusoes-2025-impact-report","cfe":false},"coreweave":{"m":"unknown","claim":"describes power as 'non-emitting' without saying how it is sourced","yr":2025,"src":"https://www.computing.co.uk/research/2026/sustainability-mirage-heart-of-neocloud","cfe":false},"openai":{"m":"none","claim":"no emissions inventory or renewable purchases published; hosts (Azure) claim annual matching","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false},"xai":{"m":"none","claim":"no renewable purchases disclosed; runs on-site gas turbines","yr":2026,"src":"https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/","cfe":false}};
+const CFE={"europe-west4":0.82,"us-central1":0.88,"us-east5":0.57},CFE_YEAR=2025,EF_GAS=490;
 const CONF=[["official",14,"var(--teal)"],["declared",32,"color-mix(in srgb,var(--teal) 55%,var(--bg))"],["reported",5,"color-mix(in srgb,var(--teal) 25%,var(--bg))"],["inferred",16,"color-mix(in srgb,var(--teal) 12%,var(--bg))"],["unknown",6,"transparent;box-shadow:inset 0 0 0 1px var(--mute)"]];
 const PARETO_NUM={"claude-4.5-opus":{"cProxy":false,"cache":95.0,"ciHi":80.6,"ciLo":73.0,"cost":0.7539,"costS":0.9817,"outK":9.6,"reasK":2.4,"res":76.8,"res500":76.8,"turns":32.9},"claude-4.5-sonnet":{"cProxy":false,"cache":96.6,"ciHi":75.2,"ciLo":67.4,"cost":0.6579,"costS":0.9214,"outK":14.7,"reasK":3.0,"res":71.4,"res500":71.4,"turns":48.3},"deepseek-v3.2":{"act":44.85,"actG":277,"actProv":"AtlasCloud","actShare":98.3,"cProxy":false,"cache":67.8,"ciHi":73.8,"ciLo":65.8,"cost":0.4478,"costS":0.6398,"fi":10.33,"outK":26.9,"pfP":0,"pjm":74.56,"pjmHi":183.7,"pjmInf":74.56,"pjmLo":33.07,"reasK":15.9,"res":70.0,"res500":70.0,"tier":1,"turns":87.4,"usageCov":98.7},"deepseek-v3.2-reasoner":{"act":193.18,"actG":525,"actProv":"DeepSeek","actShare":null,"cProxy":false,"cache":96.5,"ciHi":64.0,"ciLo":55.8,"cost":0.0281,"costS":0.0468,"fi":13.3,"outK":52.1,"pfP":0,"pjm":95.98,"pjmHi":236.45,"pjmInf":95.98,"pjmLo":42.57,"reasK":43.4,"res":60.0,"res500":60.0,"tier":1,"turns":46.4,"usageCov":100.0},"devstral-2512":{"act":157.35,"actG":277,"actProv":"Mistral","actShare":null,"cProxy":false,"cache":0.0,"ciHi":58.2,"ciLo":49.6,"cost":0.676,"costS":1.2565,"fi":28.85,"outK":16.1,"pfP":0,"pjm":208.19,"pjmHi":340.58,"pjmInf":29.3,"pjmLo":139.07,"reasK":0.0,"res":53.8,"res500":53.8,"tier":4,"turns":75.1,"usageCov":100.0},"devstral-small-2512":{"act":50.72,"actG":277,"actProv":"Mistral","actShare":null,"cProxy":false,"cache":0.0,"ciHi":60.8,"ciLo":52.0,"cost":0.238,"costS":0.422,"fi":9.3,"outK":16.2,"pfP":0,"pjm":67.1,"pjmHi":108.84,"pjmInf":9.23,"pjmLo":45.06,"reasK":0.0,"res":56.4,"res500":56.4,"tier":4,"turns":86.9,"usageCov":100.0},"gemini-3-flash":{"cProxy":false,"cache":72.4,"ciHi":79.6,"ciLo":72.0,"cost":0.356,"costS":0.4696,"outK":20.1,"reasK":15.1,"res":75.8,"res500":75.8,"turns":56.1},"glm-4.6":{"act":13.77,"actG":497,"actProv":"Z.AI","actShare":null,"cProxy":false,"cache":83.5,"ciHi":59.8,"ciLo":51.0,"cost":0.0966,"costS":0.1744,"fi":1.87,"outK":8.7,"pfP":9,"pjm":13.53,"pjmHi":28.66,"pjmInf":13.53,"pjmLo":7.65,"reasK":0.0,"res":55.4,"res500":55.4,"tier":3,"turns":49.3,"usageCov":100.0},"glm-5":{"act":33.94,"actG":415,"actProv":"Novita","actShare":40.3,"cProxy":false,"cache":87.6,"ciHi":76.6,"ciLo":68.8,"cost":0.5344,"costS":0.7341,"fi":4.05,"outK":13.9,"pfP":3,"pjm":29.23,"pjmHi":94.33,"pjmInf":29.23,"pjmLo":13.24,"reasK":4.7,"res":72.8,"res500":72.8,"tier":2,"turns":76.0,"usageCov":99.8},"gpt-5-mini":{"cProxy":false,"cache":45.6,"ciHi":60.4,"ciLo":52.0,"cost":0.0472,"costS":0.084,"outK":4.2,"reasK":1.7,"res":56.2,"res500":56.2,"turns":20.1},"gpt-5.2":{"cProxy":false,"cache":83.0,"ciHi":76.8,"ciLo":68.8,"cost":0.4736,"costS":0.6505,"outK":13.4,"reasK":9.7,"res":72.8,"res500":72.8,"turns":35.0},"kimi-k2-thinking":{"act":37.16,"actG":497,"actProv":"Moonshot AI","actShare":null,"cProxy":false,"cache":0.0,"ciHi":67.6,"ciLo":59.0,"cost":0.4383,"costS":0.6913,"fi":5.06,"outK":14.9,"pfP":0,"pjm":36.51,"pjmHi":100.1,"pjmInf":17.58,"pjmLo":16.38,"reasK":0.0,"res":63.4,"res500":63.4,"tier":2,"turns":46.8,"usageCov":100.0},"kimi-k2.5":{"act":12.73,"actG":497,"actProv":"Moonshot AI","actShare":29.7,"cProxy":false,"cache":90.7,"ciHi":74.8,"ciLo":66.8,"cost":0.1466,"costS":0.207,"fi":1.73,"outK":9.4,"pfP":29,"pjm":12.51,"pjmHi":34.29,"pjmInf":12.51,"pjmLo":5.61,"reasK":3.6,"res":70.8,"res500":70.8,"tier":2,"turns":49.4,"usageCov":96.5},"minimax-m2":{"act":36.1,"actG":415,"actProv":"Novita","actShare":25.0,"cProxy":false,"cache":0.0,"ciHi":65.4,"ciLo":56.6,"cost":0.4283,"costS":0.7021,"fi":11.04,"outK":37.1,"pfP":0,"pjm":79.67,"pjmHi":286.1,"pjmInf":79.67,"pjmLo":16.12,"reasK":26.7,"res":61.0,"res500":61.0,"tier":1,"turns":74.1,"usageCov":100.0},"minimax-m2.5":{"act":8.59,"actG":415,"actProv":"Minimax","actShare":44.8,"cProxy":false,"cache":94.7,"ciHi":79.4,"ciLo":72.0,"cost":0.0733,"costS":0.0967,"fi":1.68,"outK":11.6,"pfP":100,"pjm":12.14,"pjmHi":43.6,"pjmInf":12.14,"pjmLo":2.46,"reasK":4.2,"res":75.8,"res500":75.8,"tier":1,"turns":60.4,"usageCov":100.0}},PARETO_CASC_NUM={"c:dev-mm":{"act":53.58,"costS":0.3488,"dG":341.3,"dRes":4.6,"esc":44,"fi":7.42,"nG":57.34,"nRes":74.7,"pjm":53.58,"res":80.4},"c:mm-ds":{"act":30.75,"costS":0.2554,"dG":-58.8,"dRes":9.8,"esc":24,"fi":4.26,"nG":37.44,"nRes":77.0,"pjm":30.75,"res":79.8},"c:mm-glm5":{"act":19.88,"costS":0.312,"dG":-32.0,"dRes":8.2,"esc":24,"fi":2.75,"nG":22.47,"nRes":78.3,"pjm":19.88,"res":81.0},"c:mm-kimi":{"act":15.35,"costS":0.1555,"dG":22.7,"dRes":8.2,"esc":24,"fi":2.13,"nG":16.59,"nRes":76.7,"pjm":15.35,"res":79.0}};
 // <<< END GENERATED CONSTANTS <<<
@@ -1560,9 +1562,20 @@ function estimateIT(m,p,out,u,c,gen,hwSel,reg="single_node",batchOv=null){
  return{tier,hw,mb,bMid,itLo,itMid,itHi,activeMid,idleAdd:itMid-activeMid,preMid:activeMid*preShare,decHostMid:activeMid*(1-preShare),cmP:pMid.cmP,cmD:pMid.cmD,g:pMid.g,hwGpus,hwEmbKg,hwLifeYr,hwInfraKg,emb:embMid,embLo,embHi,ixHit,crShare:pMid.pre>0?pMid.preCache/pMid.pre:0,
   preFrac:(tier>=4||useParam)?(pMid.gpu>0?pMid.pre/pMid.gpu:0):(md>0?pm/md:0)};
 }
-const S={m:10,p:9,hw:"auto",reg:"single_node",out:500,inp:1500,cac:0,tps:40};
+const PI=t=>Math.max(0,PROV.findIndex(p=>p.tag===t));
+const S={m:10,p:PI("deepinfra"),hw:"auto",reg:"single_node",out:500,inp:1500,cac:0,tps:40};
+// Served-model gate: true / false from a dated cloud catalogue, null where availability is unchecked.
+const served=(p,m)=>p.serves?p.serves.m.includes(m[1]):null;
+const DMY=d=>new Date(d+"T00:00:00Z").toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
+const provOpts=m=>PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}${served(p,m)===false?" (not offered)":""}</option>`).join("");
+function provHint(p,m){
+ const ok=served(p,m),n=p.serves&&p.serves.n[m[1]];
+ if(ok===null)return"";
+ if(ok)return n?esc(n[0].toUpperCase()+n.slice(1))+".":"";
+ return `${esc(p.name)} does not offer ${esc(m[0])} pay-per-token${n?` (${esc(n)})`:""}, per the cloud's catalogue of ${DMY(p.serves.d)}. The figure shows what it would emit if it did.`;
+}
 $("model").innerHTML=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
-$("prov").innerHTML=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join("");
+let provFor=-1;
 $("hw").innerHTML=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
 function calc(){
  const m=MODELS[S.m],p=PROV[S.p],gen=S.out/S.tps;
@@ -1579,6 +1592,8 @@ function render(){
  const r=calc(),{m,p,e}=r;
  const lo=r.useLo+e.embLo,mid=r.useMid+e.emb,hi=r.useHi+e.embHi;
  $("outv").textContent=S.out.toLocaleString("en");$("inpv").textContent=S.inp.toLocaleString("en");$("cacv").textContent=S.cac.toLocaleString("en");$("tpsv").textContent=S.tps+" tok/s · "+sig(r.gen,2)+" s";
+ if(provFor!==S.m){$("prov").innerHTML=provOpts(m);provFor=S.m}
+ {const h=provHint(p,m);$("provHint").innerHTML=h;$("provHint").hidden=!h;$("provHint").classList.toggle("warn",served(p,m)===false)}
  $("model").value=S.m;$("prov").value=S.p;$("hw").value=S.hw;$("reg").value=S.reg;
  $("cli").textContent=`python3 token_carbon.py "…" --model ${m[1]} --provider ${p.tag}${S.hw!=="auto"?" --hardware "+S.hw:""}${S.reg!=="single_node"?" --regime "+S.reg:""}`;
  const ratio=lo>0?hi/lo:1;
@@ -1665,12 +1680,10 @@ function zones(){const cand=new Set(PROV[S.p].zones),X=v=>Math.min(100,v/720*100
  const X=v=>Math.min(100,v/720*100).toFixed(1);
  $("rank").innerHTML=rk.map(x=>`<div class="row pick" data-p="${x.p.idx}"><span class="n">${esc(x.p.tag)}${x.p.btm?'<span class="badge">on-site gas</span>':""}<small>${x.p.conf} · PUE ${x.p.pueBand[0]===x.p.pueBand[2]?x.p.pue.toFixed(2):`${x.p.pueBand[0].toFixed(2)}–${x.p.pueBand[2].toFixed(2)}`}</small></span><span class="track"><span class="ln" style="left:${X(x.lo)}%;width:${Math.max(.6,X(x.hi)-X(x.lo))}%"></span><span class="m" style="left:${X(x.md)}%"></span><span class="hi" style="left:${X(x.hi)}%"></span></span><span class="val">${x.eff}</span></div>`).join("");}
 // --- Side-by-side Option A vs Option B comparison card ---
-const CS={ma:13,pa:3,ha:"auto",mb:10,pb:19,hb:"auto",stickA:false};
+const CS={ma:13,pa:PI("nebius/eu-north1"),ha:"auto",mb:10,pb:PI("deepseek"),hb:"auto",stickA:false};
 const mOpts=MODELS.map((m,i)=>`<option value="${i}">${esc(m[0])} (${m[2]}B${m[3]!=m[2]?", "+m[3]+"B active":""})</option>`).join("");
-const pOpts=PROV.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join("");
 const hOpts=`<option value="auto">Auto (provider default)</option>`+Object.entries(HW).map(([k,v])=>`<option value="${k}">${esc(v.lbl)}</option>`).join("");
 for(const id of["cmpMa","cmpMb"])$(id).innerHTML=mOpts;
-for(const id of["cmpPa","cmpPb"])$(id).innerHTML=pOpts;
 for(const id of["cmpHa","cmpHb"])$(id).innerHTML=hOpts;
 function erfApprox(x){
  const s=x<0?-1:1,ax=Math.abs(x),t=1/(1+0.3275911*ax);
@@ -1714,7 +1727,9 @@ function pairedProbLower(a,b){
  if(s<=1e-9)return ma<mb?1:(ma>mb?0:0.5);
  return 0.5*(1+erfApprox((Math.log(mb/ma)/s)/Math.SQRT2));
 }
+const cmpFor={A:-1,B:-1};
 function renderCompare(){
+ for(const[x,mi]of[["A",CS.ma],["B",CS.mb]])if(cmpFor[x]!==mi){$(`cmpP${x.toLowerCase()}`).innerHTML=provOpts(MODELS[mi]);cmpFor[x]=mi}
  $("cmpMa").value=CS.ma;$("cmpPa").value=CS.pa;$("cmpHa").value=CS.ha;
  $("cmpMb").value=CS.mb;$("cmpPb").value=CS.pb;$("cmpHb").value=CS.hb;
  $("cmpStickA").checked=CS.stickA;
@@ -1725,7 +1740,7 @@ function renderCompare(){
  $("cmpCardA").classList.toggle("win",winA);
  $("cmpCardB").classList.toggle("win",winB);
  const fillCard=(sfx,r,isWin)=>{
-  $(`cmpTag${sfx}`).textContent=isWin?"Lower carbon":"";void `${String(r.e.hw.cls).replace(/^(class|mix):/,'').replace(/\+/g,' + ').toUpperCase()}${!r.cacheWarm?", cold cache":""}`;
+  $(`cmpTag${sfx}`).textContent=[isWin?"Lower carbon":"",served(r.p,r.m)===false?"not offered here":""].filter(Boolean).join(" · ");void `${String(r.e.hw.cls).replace(/^(class|mix):/,'').replace(/\+/g,' + ').toUpperCase()}${!r.cacheWarm?", cold cache":""}`;
   $(`cmpKpi${sfx}`).innerHTML=
    `<div class="cmp-kpi"><div class="k">Meter energy</div><div class="v">${sig(r.meter*1000,2)} mWh</div><div class="s">${sig(r.meterLo*1000,2)}–${sig(r.meterHi*1000,2)} mWh</div></div>`
    +`<div class="cmp-kpi"><div class="k">Attributed CO₂e</div><div class="v">${sig(r.totMid,2)} mg</div><div class="s">${sig(r.totLo,2)}–${sig(r.totHi,2)} mg</div></div>`

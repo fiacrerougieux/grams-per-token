@@ -237,10 +237,10 @@
       "tps": 72
     },
     {
-      "name": "gemma_27b_google_eu_hourly_cfe",
-      "model": "google/gemma-3-27b-it",
+      "name": "mistral_small_google_europe_west4_hourly_cfe",
+      "model": "mistralai/mistral-small-3.1-24b-instruct",
       "provider_name": "Google",
-      "provider_tag": "google-vertex/europe",
+      "provider_tag": "google-vertex/europe-west4",
       "hardware": "auto",
       "uncached_in": 2000,
       "cached_in": 0,

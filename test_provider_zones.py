@@ -112,5 +112,50 @@ class ProviderZones(unittest.TestCase):
         self.assertIsNone(tc._pinned_tag({"only": ["amazon-bedrock/eu-west-1", "azure/swedencentral"]}))
 
 
+class ServedModelsTests(unittest.TestCase):
+    """Dated served-model catalogues for direct cloud presets (Bedrock, Vertex, Azure)."""
+
+    def test_catalogues_are_well_formed(self):
+        for name, e in tc.PROVIDER_ZONES.items():
+            sv = e.get("serves")
+            if not sv:
+                continue
+            with self.subTest(provider=name):
+                self.assertRegex(sv["as_of"], r"^\d{4}-\d{2}-\d{2}$")
+                self.assertTrue(sv["sources"])
+                for tag, cat in sv.items():
+                    if tag in ("as_of", "sources"):
+                        continue
+                    self.assertIn(tag, e["tags"], f"{name}: serves tag {tag!r} has no zone mapping")
+                    for slug in cat["models"] + list(cat.get("notes", {})):
+                        self.assertIn(slug, tc.MODELS, f"{name}/{tag}: unknown model {slug!r}")
+
+    def test_stockholm_preset(self):
+        self.assertEqual(tc.provider_zones("Amazon Bedrock", "amazon-bedrock/eu-north-1")[0], ["aws:eu-north-1"])
+        self.assertEqual(tc.provider_pue_band("Amazon Bedrock", zones=["aws:eu-north-1"])[0], (1.07, 1.09, 1.12))
+        self.assertTrue(tc.provider_serves("Amazon Bedrock", "amazon-bedrock/eu-north-1", "z-ai/glm-5")[0])
+        self.assertFalse(tc.provider_serves("Amazon Bedrock", "amazon-bedrock/eu-north-1",
+                                            "meta-llama/llama-3.3-70b-instruct")[0])
+
+    def test_azure_open_models_are_global_only(self):
+        self.assertEqual(tc.provider_serves("Azure", "azure/swedencentral", "moonshotai/kimi-k2.5")[0], False)
+        ok, note, as_of = tc.provider_serves("Azure", "azure/global", "deepseek/deepseek-r1")
+        self.assertTrue(ok)
+        self.assertIn("V3.2", note)
+        self.assertEqual(as_of, "2026-12-10")
+
+    def test_unchecked_presets_are_not_gated(self):
+        self.assertEqual(tc.provider_serves("Mistral", "mistral/eu", "qwen/qwen3-32b"), (None, None, None))
+        self.assertEqual(tc.provider_serves("Amazon Bedrock", "amazon-bedrock/us-east-1", "qwen/qwen3-32b")[0], None)
+
+    def test_footprint_notes_unserved_pairing(self):
+        from unittest import mock
+        gen = {"model": "meta-llama/llama-3.3-70b-instruct", "provider_name": "Amazon Bedrock",
+               "tokens_prompt": 1000, "tokens_completion": 200, "generation_time": 5000}
+        with mock.patch("grid.intensity", return_value=None), \
+             mock.patch("grid.data_centers", return_value={"aws-eu-north-1": {"zoneKey": "SE-SE3"}}):
+            fp = tc.footprint(gen, endpoint_tag="amazon-bedrock/eu-north-1")
+        self.assertTrue(any("does not offer" in n for n in fp.notes), fp.notes)
+
 if __name__ == "__main__":
     unittest.main()
