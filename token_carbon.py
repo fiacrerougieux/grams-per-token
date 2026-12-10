@@ -160,6 +160,8 @@ MODELS: dict[str, tuple[float, float]] = {
     "google/gemma-2-27b-it": (27.2, 27.2),
     "google/gemma-3-12b-it": (12.2, 12.2),            # ML.ENERGY v3 anchored
     "google/gemma-3-27b-it": (27.4, 27.4),
+    "google/gemma-4-31b-it": (30.7, 30.7),            # HF model card: 30.7B dense
+    "google/gemma-4-26b-a4b-it": (25.2, 3.8),         # HF model card: 25.2B total, 3.8B active
     "openai/gpt-oss-120b": (117, 5.1),
     "openai/gpt-oss-20b": (21, 3.6),
     "moonshotai/kimi-k2": (1000, 32),
@@ -216,6 +218,8 @@ MODEL_L_STAR: dict[str, float] = {
     "qwen/qwen-2.5-72b-instruct": 108_000.0,
     "meta-llama/llama-3.1-405b-instruct": 120_000.0,
     "google/gemma-3-27b-it": 669_000.0,
+    "google/gemma-4-31b-it": 187_000.0,               # 30.7e9 / (10 global * 32 heads * 512 global head dim)
+    "google/gemma-4-26b-a4b-it": 93_000.0,            # 3.8e9 active / (5 global * 16 heads * 512)
 }
 
 # Architecture-level defaults: (L_star, L_kv).
@@ -273,6 +277,8 @@ MODEL_KV_BYTES_PER_TOK: dict[str, int] = {
     "google/gemma-2-27b-it": 188_416,                  # 2*23*16*128*2 (23 global of 46 alternating 4k window)
     "google/gemma-3-12b-it": 65_536,                   # 2*8*8*256*2 (8 global of 48; 5:1 local-1024:global)
     "google/gemma-3-27b-it": 81_920,                   # 2*10*16*128*2 (10 global of 62; 5:1 local-1024:global)
+    "google/gemma-4-31b-it": 81_920,                   # 2*10*4*512*2 (10 global of 60; attention_k_eq_v not credited)
+    "google/gemma-4-26b-a4b-it": 20_480,               # 2*5*2*512*2 (5 global of 30; attention_k_eq_v not credited)
     "openai/gpt-oss-120b": 36_864,                     # 2*18*8*64*2 (18 full-attn of 36 alternating 128-tok window)
     "openai/gpt-oss-20b": 24_576,                      # 2*12*8*64*2 (12 full-attn of 24 alternating 128-tok window)
     "moonshotai/kimi-k2": 70_272,                      # 61*(512+64)*2 MLA latent
@@ -305,6 +311,7 @@ MOE_ROUTING: dict[str, tuple[int, int, float, float]] = {
     "mistralai/mixtral-8x22b-instruct": (8, 2, 2.0, 2.0), # mistralai/Mixtral-8x22B-Instruct-v0.1 config.json
     "meta-llama/llama-4-maverick": (128, 1, 1.0, 2.0),    # Llama-4-Maverick-17B-128E (top-1 router)
     "meta-llama/llama-4-scout": (16, 1, 2.0, 2.0),        # Llama-4-Scout-17B-16E (top-1 router)
+    "google/gemma-4-26b-a4b-it": (128, 8, 2.0, 2.0),      # google/gemma-4-26b-a4b-it config.json (+1 shared expert, BF16)
 }
 
 # Models trained/released natively at lower precision (avoids 32-GPU FP16 inflation).
@@ -426,6 +433,8 @@ MODEL_KV_LOCAL: dict[str, tuple[float, float]] = {
     "google/gemma-2-27b-it": (188_416.0, 4096.0),     # 2*23*16*128*2 (23 local layers, 4096-token window)
     "google/gemma-3-12b-it": (327_680.0, 1024.0),     # 2*40*8*256*2 (40 local layers, 1024-token window)
     "google/gemma-3-27b-it": (425_984.0, 1024.0),     # 2*52*16*128*2 (52 local layers, 1024-token window)
+    "google/gemma-4-31b-it": (819_200.0, 1024.0),     # 2*50*16*256*2 (50 local layers, 1024-token window)
+    "google/gemma-4-26b-a4b-it": (204_800.0, 1024.0), # 2*25*8*256*2 (25 local layers, 1024-token window)
     "openai/gpt-oss-120b": (36_864.0, 128.0),         # 2*18*8*64*2 (18 banded layers, 128-token window)
     "openai/gpt-oss-20b": (24_576.0, 128.0),          # 2*12*8*64*2 (12 banded layers, 128-token window)
 }

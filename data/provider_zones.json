@@ -139,6 +139,19 @@
       "procurement": {"matching": "hourly", "instruments": ["PPA"], "unbundled_recs": false, "claim": "100% annual renewable match; hourly carbon-free energy about 65% fleet-wide (2025), published per Cloud region", "report_year": 2025, "source": "https://sustainability.google/files/6b09a7cbecbf228f4d30ad089301578eb599425e/alphabet-fy2025-environmental-indicators-assurance-letter.pdf", "hourly_cfe": "google"},
       "zones": ["@GLOBAL"], "pue": 1.09, "pue_band": [1.06, 1.09, 1.14], "pue_class": "hyperscaler",
       "pue_source": "https://www.google.com/about/datacenters/efficiency/", "confidence": "unknown",
+      "tags": {"global": ["@GLOBAL"]},
+      "serves": {
+        "as_of": "2026-12-11",
+        "sources": ["https://gemma.ai/deployment/gemini-api/", "https://aistudio.google.com/docs/pricing"],
+        "global": {
+          "models": ["google/gemma-4-31b-it", "google/gemma-4-26b-a4b-it"],
+          "notes": {
+            "google/gemma-4-31b-it": "free tier only; no paid price",
+            "google/gemma-4-26b-a4b-it": "free tier only; no paid price",
+            "google/gemma-3-27b-it": "no longer listed; the Gemini API hosts Gemma 4 only"
+          }
+        }
+      },
       "basis": "Google global fleet; no region published. Fleet-wide PUE 1.09 (band 1.06-1.14 across campuses, Google 2026 Environmental Report).", "sources": []
     },
     "OpenAI": {
