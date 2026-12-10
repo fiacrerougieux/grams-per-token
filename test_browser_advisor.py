@@ -31,7 +31,7 @@ class BrowserAdvisorTests(unittest.TestCase):
         anchor = '$("advDemo").addEventListener'
         self.assertIn(anchor, js)
         js = js.replace(anchor, "{const OUT={};" + body + ";console.log('@@'+JSON.stringify(OUT))}\n" + anchor, 1)
-        res = subprocess.run(["node", "-e", STUB + js],
+        res = subprocess.run(["node", "-"], input=STUB + js,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr[-2000:])
         line = next(l for l in res.stdout.splitlines() if l.startswith("@@"))

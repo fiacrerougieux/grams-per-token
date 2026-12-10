@@ -108,7 +108,7 @@ const out = CASES.map(c => {
 console.log(JSON.stringify(out));
 """
         )
-        res = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+        res = subprocess.run(["node", "-"], input=harness, capture_output=True, text=True, check=True)
         js_rows = {r["name"]: r for r in json.loads(res.stdout)}
 
         with mock.patch("grid.intensity", return_value=None), mock.patch("grid.data_centers", return_value=FAKE_DCS):
