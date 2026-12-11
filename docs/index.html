@@ -2285,13 +2285,16 @@ function runAdvisor(){
   const tOutR=advTok(r,["native_tokens_completion","tokens_completion","completion_tokens","output_tokens"],"completion_tokens");
   if(tInR===null&&tOutR===null){missing++;return;}
   const tIn=tInR??0,tOut=tOutR??0;
-  const tCac=Math.min(tIn,Math.max(0,+(r.native_tokens_cached??r.tokens_cached??r.cached_tokens??pd.cached_tokens??0)||0));
+  // An explicit zero is an observed cold prompt; an absent count is unknown (scored uncached, never counted as a miss).
+  const cRaw=[r.native_tokens_cached,r.tokens_cached,r.cached_tokens,r.prompt_cache_hit_tokens,pd.cached_tokens].find(v=>v!=null&&v!=="");
+  const cacObs=cRaw!==undefined&&Number.isFinite(+cRaw);
+  const tCac=Math.min(tIn,Math.max(0,Math.round(+(cRaw??0))||0));
   const tReas=Math.min(tOut,Math.max(0,+(r.native_tokens_reasoning??r.tokens_reasoning??r.reasoning_tokens??cd.reasoning_tokens??0)||0));
   const batchElig=r.batch_eligible===true||String(r.batch_eligible).toLowerCase()==="true";
   const base=advCallCarbon(mRow,pObj,tIn,tOut,tCac);
   // Only an explicit session id groups calls; untagged calls are independent.
   const sid=r.session_id??r.conversation_id??r.trace_id??r.thread_id;
-  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:sid?String(sid):`call-${idx}`,tIn,tOut,tCac,tReas,batchElig,base});
+  calls.push({idx,id,mRow,pObj,pName:pName||pObj.name,sess:sid?String(sid):`call-${idx}`,tIn,tOut,tCac,cacObs,tReas,batchElig,base});
  });
  if(!calls.length){
   $("advKpis").innerHTML="";
@@ -2333,14 +2336,15 @@ function runAdvisor(){
   if(clean.g<c.base.g)attrG+=c.base.g-clean.g;
  });
  // 2b & 3. Session cache misses and long agent tails
- const dropped=new Set();
+ const dropped=new Set();let unkG=0,unkN=0;
  const byS=new Map();calls.forEach(c=>{if(!byS.has(c.sess))byS.set(c.sess,[]);byS.get(c.sess).push(c);});
  for(const grp of byS.values()){
   for(let i=1;i<grp.length;i++){
    const pr=grp[i-1],cu=grp[i],sh=Math.min(pr.tIn,cu.tIn);
    if(sh>=1000&&cu.tCac<0.8*sh){
     const tC=Math.round(0.9*sh),alt=advCallCarbon(cu.mRow,cu.pObj,cu.tIn,cu.tOut,tC);
-    if(alt.g<cu.base.g){cacG+=cu.base.g-alt.g;cacN++;tCacMap.set(cu.idx,tC);if(pr.pName!==cu.pName)swN++;}
+    if(alt.g<cu.base.g&&!cu.cacObs){unkG+=cu.base.g-alt.g;unkN++;}
+    else if(alt.g<cu.base.g){cacG+=cu.base.g-alt.g;cacN++;tCacMap.set(cu.idx,tC);if(pr.pName!==cu.pName)swN++;}
    }
   }
   if(grp.length>10&&grp[grp.length-1].tIn>=grp[0].tIn*1.5){
@@ -2376,7 +2380,10 @@ function runAdvisor(){
   +`<div class="adv-kpi"><div class="k">Top physical lever</div><div class="v">${topPhys?"−"+(topPhys.g/totG*100).toFixed(0)+"%":"None"}</div><div class="s">${topPhys?esc(topPhys.t.split("(")[0].trim()):"Already lean"}</div></div>`
   +`<div class="adv-kpi attr"><div class="k">Grid shift (Scope 2)</div><div class="v">−${attrPct.toFixed(0)}%</div><div class="s">−${attrG.toFixed(1)} g, accounting only</div></div>`;
  const exNote=(closed.size?`<p class="small mute" style="margin:10px 0 0">Excluded ${[...closed.values()].reduce((a,b)=>a+b,0)} call(s) on models outside the browser catalog (sizes undisclosed or not modelled here).</p>`:"")
-  +(missing?`<p class="small mute" style="margin:4px 0 0">Skipped ${missing} record(s) with no token counts.</p>`:"");
+  +(missing?`<p class="small mute" style="margin:4px 0 0">Skipped ${missing} record(s) with no token counts.</p>`:"")
+  +(()=>{const n=calls.filter(c=>!c.cacObs).length;if(!n)return"";
+   return`<p class="small mute" style="margin:4px 0 0">${n} of ${calls.length} call(s) report no cached-token count and are scored as uncached, an upper estimate.`
+    +(unkG>0?` If the ${unkN} follow-up turn(s) among them reused 90% of the previous prompt, the footprint would be ${(totG-unkG).toFixed(1)} g, not ${totG.toFixed(1)} g; that difference is not counted as a caching saving.`:"")+`</p>`;})();
  $("advList").innerHTML=(levers.length?levers.map((l,i)=>{
   const pct=totG>0?l.g/totG*100:0;
   return`<div class="adv-item"><div class="adv-item-hd"><div><span class="adv-kind ${l.kind}">${l.kind==="phys"?"":"Accounting only · "}</span><b>${i+1}. ${esc(l.t)}</b></div><div class="val"><b>−${l.g.toFixed(1)} g</b> <span class="mute">−${pct.toFixed(0)}% · ${l.n} calls</span></div></div><div class="adv-bar"><i class="${l.kind==="attr"?"attr":""}" style="width:${Math.min(100,pct).toFixed(1)}%"></i></div><div class="small mute">${esc(l.d)}</div></div>`;

@@ -44,6 +44,34 @@ class AdvisorTests(unittest.TestCase):
         wrapped_json = json.dumps({"data": advisor.sample_agentic_logs()[:2]})
         self.assertEqual(len(advisor.parse_logs_text(wrapped_json)), 2)
 
+    def test_absent_cache_count_is_unknown_not_a_miss(self):
+        def session(cached):
+            rows = []
+            for i in range(4):
+                r = {"session_id": "s", "created_at": f"2026-12-08T10:0{i}:00Z",
+                     "model": "meta-llama/llama-3.3-70b-instruct", "provider_name": "DeepInfra",
+                     "native_tokens_prompt": 6000 + 500 * i, "native_tokens_completion": 200}
+                if cached is not None:
+                    r["native_tokens_cached"] = cached
+                rows.append(r)
+            return advisor.analyze_logs(rows, task="chat", min_quality=0.0, live_grid=False)
+
+        self.assertTrue(advisor.normalize_record({"native_tokens_cached": 0}).cache_observed)
+        self.assertTrue(advisor.normalize_record({"usage": {"prompt_tokens_details": {"cached_tokens": 0}}}).cache_observed)
+        self.assertFalse(advisor.normalize_record({"native_tokens_prompt": 10}).cache_observed)
+
+        cold, unknown = session(0), session(None)
+        # Both are scored uncached, so the footprint is identical...
+        self.assertAlmostEqual(cold.total_g_mid, unknown.total_g_mid, places=9)
+        # ...but only observed zeros count as cache misses.
+        self.assertIn("prompt_caching", [lv.lever for lv in cold.levers])
+        self.assertNotIn("prompt_caching", [lv.lever for lv in unknown.levers])
+        self.assertEqual((cold.n_cache_unreported, unknown.n_cache_unreported), (0, 4))
+        cache_lv = next(lv for lv in cold.levers if lv.lever == "prompt_caching")
+        self.assertAlmostEqual(unknown.cache_unreported_g_mid, cache_lv.saved_g_mid, places=9)
+        self.assertLess(unknown.combined_physical_saved_g, cold.combined_physical_saved_g)
+        self.assertTrue(any("report no cached-token count" in n for n in unknown.notes))
+
     def test_demo_ranks_physical_levers_and_waterfall_is_stacking_safe(self):
         rep = advisor.analyze_logs(
             advisor.sample_agentic_logs(),

@@ -1478,7 +1478,9 @@ def log_decision(
 
     A decision is a forecast. It becomes a realised claim only with execution evidence:
     pass `execution` with at least {"request_id", "success"}. Settlement also reads, when given:
-      prompt_tokens, completion_tokens, cached_tokens: observed usage; energy is re-estimated from it
+      prompt_tokens, completion_tokens, cached_tokens: observed usage; energy is re-estimated from it.
+        Report cached_tokens as 0 for a cold prompt; leave it out only when the provider did not say.
+        An absent count is settled as uncached and also re-estimated with the cache assumed here.
       provider_name, tag, model: what actually served the call (a fallback), if not the chosen endpoint
       accepted: whether the result passed the task's acceptance check (defaults to success)
       metered_energy_wh: a measured energy reading for the call, with
@@ -1588,8 +1590,24 @@ def _settle_side_intensity(side: dict, at_iso: str | None, *, live_grid: bool) -
     return statistics.median(mids.values()), len(live), len(attempted)
 
 
+def _cache_reported(ex: dict) -> bool:
+    """Whether execution evidence states a cached-token count (zero included)."""
+    v = ex.get("cached_tokens")
+    if v is None or v == "":
+        return False
+    try:
+        int(v)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _observed_usage(ex: dict) -> tuple[int, int, int] | None:
-    """(prompt, completion, cached) tokens from execution evidence, or None when not reported."""
+    """(prompt, completion, cached) tokens from execution evidence, or None when not reported.
+
+    A missing cached count is read as zero here; callers check _cache_reported to tell an observed
+    cold prompt from an unknown one.
+    """
     p_tok, o_tok = ex.get("prompt_tokens"), ex.get("completion_tokens")
     if p_tok is None or o_tok is None:
         return None
@@ -1783,6 +1801,10 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     rows: list[dict] = []
     basis_wh = {"metered": 0.0, "metered_it": 0.0, "modelled_observed": 0.0, "modelled_forecast": 0.0}
     meter_unused: dict[str, int] = {}
+    # Attempts with observed prompt and completion tokens but no cached count: settled as uncached,
+    # and re-estimated again with the cache the dispatcher assumed, to show what the gap could change.
+    cache_unk = {"n": 0, "chosen_wh_uncached": 0.0, "chosen_wh_dispatch_cache": 0.0,
+                 "n_with_dispatch_cache": 0, "n_saving_sign_changes": 0}
     tasks: dict[tuple[str, str], dict] = {}
     weeks: dict[str, dict] = {}
     boundaries: set[str] = set()
@@ -1812,6 +1834,8 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         basis = "modelled_forecast"
         row_notes: list[str] = []
         usage = _observed_usage(ex) if dispatched else None
+        cache_status = None
+        cache_alt = None
         if usage is not None:
             re_c = _reestimate_side(chosen, rec, usage, provider=ex.get("provider_name"),
                                     tag=ex.get("tag"), model=ex.get("model"))
@@ -1819,8 +1843,26 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             if re_c is not None and re_b is not None:
                 served, base_s = re_c, re_b
                 basis = "modelled_observed"
+                cache_status = "observed" if _cache_reported(ex) else "not_reported"
             else:
                 row_notes.append("model size unknown for observed usage; forecast energy kept")
+        if cache_status == "not_reported":
+            cache_unk["n"] += 1
+            row_notes.append("cached tokens not reported; settled as uncached")
+            assumed = max(0, min(int(rec.get("cached_tokens") or 0), usage[0]))
+            if assumed > 0:
+                warm = (usage[0], usage[1], assumed)
+                w_c = _reestimate_side(chosen, rec, warm, provider=ex.get("provider_name"),
+                                       tag=ex.get("tag"), model=ex.get("model"))
+                w_b = _reestimate_side(base, rec, warm)
+                if w_c is not None and w_b is not None:
+                    cold_save = float(re_b["energy_wh_mid"]) - float(re_c["energy_wh_mid"])
+                    warm_save = float(w_b["energy_wh_mid"]) - float(w_c["energy_wh_mid"])
+                    flips = (cold_save > 0) != (warm_save > 0)
+                    cache_alt = {"cached_tokens": assumed,
+                                 "chosen_wh": round(float(w_c["energy_wh_mid"]), 6),
+                                 "baseline_wh": round(float(w_b["energy_wh_mid"]), 6),
+                                 "saving_sign_changes": flips}
         c_wh_call = float(served["energy_wh_mid"])
         meter = _meter_reading(ex, served.get("pue_mid")) if dispatched else None
         if meter is not None:
@@ -1879,6 +1921,16 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             accepted = (acc is True) if acc is not None else (ex.get("success") is True)
             task_id = str(rec.get("task_id") or ex.get("task_id") or ex.get("request_id"))
             basis_wh[basis] += c_wh_call
+            if cache_status == "not_reported":
+                cache_unk["chosen_wh_uncached"] += c_wh_call
+                if cache_alt is not None:
+                    cache_unk["n_with_dispatch_cache"] += 1
+                    cache_unk["n_saving_sign_changes"] += int(cache_alt["saving_sign_changes"])
+                    # A meter reading, if used, already replaced the model; keep it on both sides.
+                    cache_unk["chosen_wh_dispatch_cache"] += (
+                        c_wh_call if basis in ("metered", "metered_it") else cache_alt["chosen_wh"])
+                else:
+                    cache_unk["chosen_wh_dispatch_cache"] += c_wh_call
             t = tasks.setdefault((str(rec.get("arm")), task_id), {
                 "task_id": task_id, "arm": rec.get("arm"), "first_ts": ts, "attempts": 0,
                 "accepted": False, "acceptance_observed": False, "wh": 0.0, "g": 0.0,
@@ -1910,6 +1962,8 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             "task_id": task_id,
             "arm": rec.get("arm"),
             "energy_basis": basis,
+            "cache_tokens": cache_status,
+            "cache_alternative": cache_alt,
             "meter": meter,
             "chosen_model": chosen.get("model"),
             "chosen_tag": chosen.get("tag"),
@@ -1983,6 +2037,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         "share": {k: (round(v / dispatched_wh, 4) if dispatched_wh > 0 else 0.0) for k, v in basis_wh.items()},
         "metered_boundaries": sorted(boundaries),
         "meter_readings_unused": dict(sorted(meter_unused.items())),
+        "cache_not_reported": {k: (round(v, 6) if isinstance(v, float) else v) for k, v in cache_unk.items()},
     }
     return {
         "ledger_path": str(p),
@@ -2079,6 +2134,15 @@ def format_settlement(rep: dict) -> str:
         ]
         if oc["wh_saved_per_accepted_pct"] is not None:
             lines.append(f"  Energy saved per result  : {oc['wh_saved_per_accepted_pct']:+.1f}% vs that baseline")
+        cu = rep["energy_basis"].get("cache_not_reported") or {}
+        if cu.get("n"):
+            msg = (f"  Cache use not reported   : {cu['n']} attempts settled as uncached "
+                   f"({cu['chosen_wh_uncached']:.4f} Wh)")
+            if cu["n_with_dispatch_cache"]:
+                msg += (f"; {cu['chosen_wh_dispatch_cache']:.4f} Wh with the cache assumed at dispatch "
+                        f"on {cu['n_with_dispatch_cache']}, and the energy saving changes sign on "
+                        f"{cu['n_saving_sign_changes']}")
+            lines.append(msg + "; report cached_tokens, 0 for a cold prompt")
         if oc["n_acceptance_from_api_success"]:
             lines.append(f"  Acceptance not observed  : {oc['n_acceptance_from_api_success']} tasks counted as accepted "
                          "or not from API success alone; pass accepted to record the task's own check")

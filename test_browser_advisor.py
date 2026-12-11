@@ -45,6 +45,18 @@ class BrowserAdvisorTests(unittest.TestCase):
         m = re.search(r"Physical reduction [-−]([\d.]+)%", out["k"])
         self.assertGreater(float(m.group(1)), 20.0)
 
+    def test_absent_cache_count_is_unknown_not_a_miss(self):
+        out = self._node('''
+          const rows=c=>{let r=[];for(let t=0;t<4;t++){const o={session_id:"s",model:"meta-llama/llama-3.3-70b-instruct",
+            provider_name:"DeepInfra",native_tokens_prompt:6000+500*t,native_tokens_completion:200};
+            if(c!==null)o.native_tokens_cached=c;r.push(JSON.stringify(o));}return r.join("\\n");};
+          run(rows(0),"0");OUT.cold=String($("advList").innerHTML);
+          run(rows(null),"0");OUT.unk=String($("advList").innerHTML);''')
+        self.assertIn("Prompt caching", out["cold"])
+        self.assertNotIn("report no cached-token count", out["cold"])
+        self.assertNotIn("Prompt caching", out["unk"])
+        self.assertIn("4 of 4 call(s) report no cached-token count", out["unk"])
+
     def test_imports(self):
         out = self._node('''
           OUT.env=run(JSON.stringify({data:{model:"meta-llama/llama-3.1-8b-instruct",provider_name:"DeepInfra",

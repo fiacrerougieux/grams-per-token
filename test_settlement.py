@@ -92,6 +92,27 @@ class SettlementTests(unittest.TestCase):
         self.assertGreater(oc["total_wh"], 0.0)
         self.assertIn("n/a (nothing accepted)", router.format_settlement(rep))
 
+    def test_cached_count_absent_is_not_reported_not_zero(self, *_):
+        small, large = _ep("DeepInfra", "deepinfra/fp8", SMALL), _ep("DeepInfra", "deepinfra/fp8", LARGE)
+        obs = {"success": True, "prompt_tokens": 2000, "completion_tokens": 500}
+        self._log(small, large, cached_tokens=1500, execution={"request_id": "r0", "cached_tokens": 0, **obs})
+        self._log(small, large, cached_tokens=1500, execution={"request_id": "r1", **obs})
+        self._log(small, large, execution={"request_id": "r2", **obs})
+        rep = router.settle_decisions(self.led, live_grid=False)
+        rows = rep["decisions"]
+        self.assertEqual([r["cache_tokens"] for r in rows], ["observed", "not_reported", "not_reported"])
+        # Settled as uncached either way, so the observed zero and the unknown agree on energy.
+        self.assertAlmostEqual(rows[0]["attempt_wh"], rows[1]["attempt_wh"], places=9)
+        self.assertIsNone(rows[0]["cache_alternative"])
+        alt = rows[1]["cache_alternative"]
+        self.assertEqual(alt["cached_tokens"], 1500)
+        self.assertLess(alt["chosen_wh"], rows[1]["attempt_wh"])
+        self.assertIsNone(rows[2]["cache_alternative"])  # nothing assumed at dispatch to compare with
+        cu = rep["energy_basis"]["cache_not_reported"]
+        self.assertEqual((cu["n"], cu["n_with_dispatch_cache"]), (2, 1))
+        self.assertLess(cu["chosen_wh_dispatch_cache"], cu["chosen_wh_uncached"])
+        self.assertIn("Cache use not reported   : 2 attempts", router.format_settlement(rep))
+
     def _metered(self, rid: str, reading: float | None = 0.5, **meter):
         small, large = _ep("DeepInfra", "deepinfra/fp8", SMALL), _ep("DeepInfra", "deepinfra/fp8", LARGE)
         if reading is not None:

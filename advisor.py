@@ -191,6 +191,9 @@ class NormalizedCall:
     generation_time_ms: float | None = None
     streamed: bool = False
     batch_eligible: bool = False
+    # False when the record carries no cached-token count at all. Such a call is scored as
+    # uncached (the upper estimate) but is never counted as an observed cache miss.
+    cache_observed: bool = True
 
 
 @dataclass
@@ -255,6 +258,8 @@ class AdvisorReport:
     attributional_grid_saved_g: float
     attributional_grid_saved_pct: float
     cost_coverage_calls: int = 0          # scored calls whose cost is known (total_cost_usd covers only these)
+    n_cache_unreported: int = 0           # scored calls with no cached-token count (scored as uncached)
+    cache_unreported_g_mid: float = 0.0   # how much lower the total is if those follow-up turns reused their prefix
     levers: list[LeverFinding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -368,10 +373,14 @@ def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
     t_out = _to_int(_first_present(rec, (
         "native_tokens_completion", "tokens_completion", "completion_tokens", "output_tokens",
     )) or usage.get("completion_tokens"))
-    t_cached = _to_int(_first_present(rec, (
+    cached_raw = _first_present(rec, (
         "native_tokens_cached", "tokens_cached", "cached_tokens", "prompt_cache_hit_tokens",
-    )) or p_det.get("cached_tokens"))
-    t_cached = min(t_cached, t_in)
+    ))
+    if cached_raw is None and p_det.get("cached_tokens") not in (None, ""):
+        cached_raw = p_det.get("cached_tokens")
+    # An explicit zero is an observed cold prompt; an absent count is unknown.
+    cache_observed = _to_float(cached_raw) is not None
+    t_cached = min(_to_int(cached_raw), t_in)
     t_reas = _to_int(_first_present(rec, (
         "native_tokens_reasoning", "tokens_reasoning", "reasoning_tokens",
     )) or c_det.get("reasoning_tokens"))
@@ -402,6 +411,7 @@ def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
         tokens_out=t_out,
         tokens_cached=t_cached,
         tokens_reasoning=t_reas,
+        cache_observed=cache_observed,
         cost_usd=cost_usd,
         created_at=created_s,
         timestamp_s=ts_s,
@@ -921,6 +931,10 @@ def analyze_logs(
     cache_misses_tokens = 0
     provider_switch_misses = 0
     provider_switch_g = 0.0
+    # Follow-up turns whose log has no cached-token count: the same saving, if they really ran
+    # cold. Kept apart and out of the combined total, since they may already have been cached.
+    unk_cache_g_mid = 0.0
+    unk_cache_affected = 0
     for sess in sessions:
         if len(sess) < 2:
             continue
@@ -941,7 +955,10 @@ def analyze_logs(
                     grid_cache=grid_cache,
                 )
                 dg = max(0.0, cur.carbon_g_mid - alt.carbon_g_mid)
-                if dg > 0:
+                if dg > 0 and not cur.call.cache_observed:
+                    unk_cache_affected += 1
+                    unk_cache_g_mid += dg
+                elif dg > 0:
                     cache_affected += 1
                     cache_misses_tokens += max(0, target_cached - cur.call.tokens_cached)
                     cache_g_mid += dg
@@ -1300,6 +1317,15 @@ def analyze_logs(
             f"Sum of call medians = {tot_g_mid:.3f} g vs. lognormal expected mean = {tot_g_mean:.3f} g "
             f"(mean = median * exp(sigma^2/2) for skewed multiplicative uncertainty)."
         )
+    n_cache_unk = sum(1 for sc in scored if not sc.call.cache_observed)
+    if n_cache_unk:
+        msg = (f"{n_cache_unk}/{len(scored)} call(s) report no cached-token count and are scored as uncached, "
+               f"an upper estimate.")
+        if unk_cache_g_mid > 0:
+            msg += (f" If the {unk_cache_affected} follow-up turn(s) among them reused 90% of the previous prompt, "
+                    f"the footprint would be {tot_g_mid - unk_cache_g_mid:.3f} g, not {tot_g_mid:.3f} g; "
+                    f"that {unk_cache_g_mid:.3f} g is not counted as a caching saving.")
+        notes.append(msg)
     notes.append("Individual levers can overlap; use the stacking-safe combined physical total rather than summing levers directly.")
 
     return AdvisorReport(
@@ -1322,6 +1348,8 @@ def analyze_logs(
         total_embodied_g=tot_emb,
         total_cost_usd=tot_cost,
         cost_coverage_calls=len(costs),
+        n_cache_unreported=n_cache_unk,
+        cache_unreported_g_mid=unk_cache_g_mid,
         combined_physical_saved_g=comb_saved_g,
         combined_physical_saved_pct=round(comb_saved_pct, 1),
         combined_physical_saved_wh=comb_saved_wh,
