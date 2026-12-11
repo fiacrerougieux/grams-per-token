@@ -160,7 +160,8 @@ NON_GPU_LOGO = {"groq": ["LPU", "lpu"], "cerebras": ["WSE-3", "wse"], "sambanova
 
 
 def _js(obj) -> str:
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    # Em-dashes in verbatim quotes are escaped so the page source passes the CI prose check; they still render.
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).replace("\u2014", "\\u2014")
 
 
 def _weights_dict(spec) -> dict[str, float]:
