@@ -11,12 +11,18 @@ Backends, tried in order for a zone:
     5. Open Electricity          Australia (NEM regions + WEM), 5-min, free key, CC BY-NC 4.0 (production-based)
 Returns None if nothing works; the caller decides on a fallback.
 
+Offline mode (env GPT_OFFLINE=1, or `with offline_mode():`) skips every backend and the region-map
+download: intensity() returns None and data_centers() reads only the local cache, so callers fall back
+to the annual table with no network request and no timeout.
+
 Accounting note: ENTSO-E, EIA and Open Electricity backends are production-based (no cross-border flow
 tracing), whereas Electricity Maps and UK NESO are consumption-based (including imports).
 All backends respect the requested `basis` ("lifecycle" default, or "direct").
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import http.client
 import json
@@ -65,6 +71,26 @@ OE_TZ = {"NEM": timezone(timedelta(hours=10)), "WEM": timezone(timedelta(hours=8
 _CODES = json.loads((HERE / "zone_codes.json").read_text())
 _mem: dict[tuple, tuple[float, dict]] = {}   # key -> (stored monotonic time, record)
 LIVE_TTL_S = 300.0   # a live reading is reused for at most 5 minutes
+
+_OFFLINE: contextvars.ContextVar[bool | None] = contextvars.ContextVar("grams_per_token_offline", default=None)
+
+
+def is_offline() -> bool:
+    """True inside offline_mode(True), or when GPT_OFFLINE is set to 1/true/yes and no override is active."""
+    v = _OFFLINE.get()
+    if v is not None:
+        return v
+    return os.environ.get("GPT_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+@contextlib.contextmanager
+def offline_mode(on: bool = True):
+    """Within the block, no grid lookup or region-map download touches the network (on=False forces online)."""
+    tok = _OFFLINE.set(on)
+    try:
+        yield
+    finally:
+        _OFFLINE.reset(tok)
 
 
 @functools.lru_cache(maxsize=None)
@@ -299,7 +325,12 @@ def _openelectricity(zone: str, at: datetime, live: bool, basis: str) -> dict | 
 
 # --- public -----------------------------------------------------------------
 def intensity(zone: str, at: str | datetime | None = None, basis: str = "lifecycle") -> dict | None:
-    """Carbon intensity (gCO2e/kWh) for an Electricity Maps zone key at time `at` (default now)."""
+    """Carbon intensity (gCO2e/kWh) for an Electricity Maps zone key at time `at` (default now).
+
+    Returns None in offline mode without trying any backend.
+    """
+    if is_offline():
+        return None
     live = at is None
     t = _parse_at(at)
     # Live reads (which may be forecasts) and historical reads never share a key. Historical reads
@@ -341,6 +372,7 @@ def data_centers(max_age_days: int = 7, *, offline: bool = False) -> dict:
     A download is validated as a JSON object before it atomically replaces the cache, so a partial
     or malformed response never overwrites a good map. A corrupt cache reads as {}.
     """
+    offline = offline or is_offline()
     f = CACHE / "data_centers.json"
     stale = not f.exists() or time.time() - f.stat().st_mtime > max_age_days * 86400
     if stale and not offline:
@@ -368,6 +400,7 @@ def data_centers(max_age_days: int = 7, *, offline: bool = False) -> dict:
 
 
 def resolve_zone(z: str, *, offline: bool = False) -> str:
+    # offline_mode() / GPT_OFFLINE also apply here through data_centers().
     """Accepts a zone key ('SE-SE3') or a cloud region ('aws:us-east-1', 'gcp-us-central1')."""
     key = z.replace(":", "-").lower()
     if key.split("-")[0] in {"aws", "gcp", "azure", "ovh", "meta"}:

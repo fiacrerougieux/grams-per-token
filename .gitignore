@@ -10,3 +10,6 @@ build/
 
 # Licensed standards (not for redistribution)
 standards/
+
+# Usage report output (personal data)
+grams-per-token-report/

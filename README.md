@@ -15,6 +15,7 @@ Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter L
 - **Interactive calculator & Reduction Advisor:** [fiacrerougieux.github.io/grams-per-token](https://fiacrerougieux.github.io/grams-per-token/) (one page: [docs/index.html](./docs/index.html), the story first, then the calculator and tools; includes a zero-upload client-side Reduction Advisor for OpenRouter logs; Python-to-JS **fidelity** is verified in [`test_calculator_parity.py`](./test_calculator_parity.py), while empirical **accuracy** against external measurements is verified in [`test_calibration.py`](./test_calibration.py) and [`scripts/validate_model.py`](./scripts/validate_model.py))
 - **Physical CO2e Reduction Advisor:** [`advisor.py`](./advisor.py) ingests real OpenRouter generation logs (JSONL, JSON, or Activity CSV) and ranks verifiable **physical** load reductions (model right-sizing, reasoning-token caps, prompt cache misses & session stickiness, context compaction, agent loop trimming, async batch tiers, and avoidable calls: exact repeats and turns after a task passed, when the logs record them) separately from **attributional** provider/grid shifts.
 - **Carbon-aware & quality-floored router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by full per-request **attributed** operational CO2e (`IT energy x PUE x harmonised lifecycle grid intensity`), supports quality-floored multi-model routing (`--models ... --task coding --min-quality 0.70`) optimizing **gCO2e per resolved task**, logs settleable decisions (`--log-decision`), and replays logged decisions against historical grid data (`router.py settle`), labelled a forecast replay unless an execution record shows the routed call ran. With observed tokens, the serving provider and a task ID in that record, settlement re-estimates energy for what ran and reports energy and CO2e per accepted result, per trial arm and per week, each figure labelled metered or modelled. `router.py record-execution` attaches what ran to a logged decision (from flags or an OpenRouter response file), and `--dispatch` sends a prompt to the chosen endpoint and logs it. Every decision records the estimator version, code revision and input-file hashes.
+- **Usage report:** [`report.py`](./report.py) turns your existing Claude Code, Codex CLI and OpenRouter logs into a local HTML report of what that usage cost in carbon and money, with ranges, sources and the top three reductions. No key, no network, nothing uploaded; see [Usage report](#usage-report).
 - **Request footprint:** [`token_carbon.py`](./token_carbon.py) wraps OpenRouter calls and estimates operational and amortized hardware CO2e per request from measured GPU sweeps, hardware multipliers, prompt/cache/output token counts, facility PUE, and grid or on-site gas intensity.
 - **Grid intensity:** [`grid.py`](./grid.py) fetches live average grid carbon intensity from public operators and falls back to annual zone averages offline.
 - **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
@@ -24,6 +25,9 @@ Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter L
 ```bash
 git clone https://github.com/fiacrerougieux/grams-per-token
 cd grams-per-token
+
+# 0. Report on your own AI coding: finds Claude Code and Codex logs, asks, then writes ./grams-per-token-report/
+python3 report.py
 
 # 1. Rank verifiable physical CO2e reductions on OpenRouter usage logs (or built-in demo)
 python3 advisor.py --demo
@@ -47,6 +51,24 @@ python3 token_carbon.py "Explain PUE in one line" \
 # 4. Run the fully offline test suite (unit, calibration, advisor, settlement, JS parity)
 python3 -m unittest discover -v
 ```
+
+### Usage report
+
+`python3 report.py` reads the logs AI coding tools already keep and writes `report.html` (one self-contained page) and `report.json` (the same numbers).
+
+| Source | Where it looks | Flag |
+| :--- | :--- | :--- |
+| Claude Code | `$CLAUDE_CONFIG_DIR/projects`, `~/.claude/projects`, `~/.config/claude/projects` | `--claude-dir`, `--no-claude` |
+| Codex CLI | `$CODEX_HOME/sessions`, `~/.codex/sessions` | `--codex-dir`, `--no-codex` |
+| OpenRouter | Activity CSV exported from the website (or generation JSON/JSONL) | `--openrouter-csv FILE` |
+
+- **Private by default.** The first screen lists what was found and asks before importing (`--yes` skips the question). Only model names, token counts, timestamps and hashed project and session ids are read; message text never is. Nothing is sent anywhere: grid intensity is each zone's annual average (offline mode), unless you pass `--online`. The page has a strict Content-Security-Policy and renders every logged value as text. `--share` writes a version for posting or coursework, with projects as letters and dates to the week; `--project-names` shows folder names instead of hashes on your own copy.
+- **One record per call.** Claude Code lines are deduplicated on message and request id, and cache reads and writes are added back to the prompt; Codex uses its per-response usage records (or the per-call counts, never the running totals). Unknown lines are skipped and counted in the report.
+- **Closed models** (Claude, GPT, Gemini) are run through `footprint()` three times, at the low, mid and high size pairs of their tier in [`data/closed_model_sizes.json`](./data/closed_model_sizes.json); the range runs from the low run's low to the high run's high. The pairs are stated assumptions anchored to published open-weight sizes, and the report says how much of the total rests on them. Open-weight models use their published sizes.
+- **Totals** add low, mid and high across calls separately, never root-sum-square, and never from summed tokens. Embodied hardware is its own line. Cost uses list prices pinned from OpenRouter ([`data/list_prices.json`](./data/list_prices.json), refreshed by `scripts/update_list_prices.py`), shown as API-equivalent for subscription use.
+- **Advice** reruns your own calls as what-ifs: compacting contexts above 100k tokens, running subagents on a mid-tier model, and keeping the prompt cache through short breaks; open-weight OpenRouter calls also get the Reduction Advisor's levers.
+- **Fast re-runs.** Normalised calls and estimates are cached in `~/.cache/grams-per-token/usage_report.sqlite`; only new or changed log files are read again.
+- `GPT_OFFLINE=1` (or `footprint(..., offline=True)`) gives the same offline behaviour to any other use of the estimator.
 
 ### Public data refreshes
 

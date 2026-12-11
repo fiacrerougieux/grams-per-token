@@ -1,0 +1,570 @@
+"""Read local AI usage logs into one clean record per model call, for the usage report.
+
+Sources (v0.1):
+    Claude Code   session JSONL under $CLAUDE_CONFIG_DIR/projects, ~/.claude/projects, ~/.config/claude/projects
+    Codex CLI     session JSONL under $CODEX_HOME/sessions or ~/.codex/sessions
+    OpenRouter    Activity CSV (or generation JSON/JSONL) exported from the website
+
+Normalising rules (each has a fixture test in test_report.py):
+    - One record per call. Claude Code writes one JSONL line per content block, all carrying the same
+      usage: deduplicate on message.id + requestId. Codex token_count events carry running totals: use
+      token_usage_record (one per response_id) when the file has them, else token_count's
+      last_token_usage, skipping events whose running total did not change.
+    - Cached tokens added back. Anthropic-style input_tokens exclude cache reads and writes, so
+      prompt = input + cache read + cache write and cached = cache read. OpenAI/Codex input already
+      includes cached tokens.
+    - Provider names match data/provider_zones.json ("Anthropic", "OpenAI"); OpenRouter keeps the upstream
+      provider, never "OpenRouter".
+    - Model ids become OpenRouter slugs (claude-opus-5-5 -> anthropic/claude-opus-5.5).
+    - Each call keeps its own timestamp; generation time is taken only from OpenRouter records.
+    - Unknown or malformed lines are skipped and counted, never fatal.
+
+Only numbers are kept: model, provider, token counts, timestamps, and hashed project and session ids.
+Message text is never read into a record. Standard library only.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable, Iterator
+
+SCHEMA_VERSION = 1
+AGENTS = ("claude-code", "codex", "openrouter")
+AGENT_LABEL = {"claude-code": "Claude Code", "codex": "Codex CLI", "openrouter": "OpenRouter"}
+
+CODEX_PROVIDERS = {"openai": "OpenAI", "azure": "Azure", "openrouter": None}
+LOCAL_CODEX_PROVIDERS = {"ollama", "lmstudio", "oss", "local"}
+
+
+def short_hash(text: str, n: int = 12) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:n]
+
+
+@dataclass
+class Call:
+    call_id: str
+    agent: str
+    model_raw: str
+    model: str
+    provider: str | None
+    created_at: str | None            # aware UTC ISO 8601
+    tokens_prompt: int                # every prompt token sent, cached ones included
+    tokens_cached: int                # cache reads
+    tokens_cache_write: int = 0
+    tokens_out: int = 0               # output tokens, reasoning included
+    tokens_reasoning: int = 0
+    generation_time_ms: float | None = None
+    latency_ms: float | None = None
+    streamed: bool = False
+    project_hash: str = ""
+    session_hash: str = ""
+    subagent: bool = False
+    logged_cost_usd: float | None = None
+    file_key: str = ""
+
+
+@dataclass
+class ParseStats:
+    lines: int = 0
+    calls: int = 0
+    duplicates: int = 0               # repeated lines for a call already read in this file
+    skipped: int = 0                  # unreadable or unusable lines (bad JSON, missing usage, synthetic, errors)
+    skipped_reasons: dict[str, int] = field(default_factory=dict)
+
+    def skip(self, why: str) -> None:
+        self.skipped += 1
+        self.skipped_reasons[why] = self.skipped_reasons.get(why, 0) + 1
+
+    def merge(self, other: "ParseStats") -> None:
+        self.lines += other.lines
+        self.calls += other.calls
+        self.duplicates += other.duplicates
+        self.skipped += other.skipped
+        for k, v in other.skipped_reasons.items():
+            self.skipped_reasons[k] = self.skipped_reasons.get(k, 0) + v
+
+
+# --- names ---------------------------------------------------------------------
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest)$")
+_VERSION_PAIR = re.compile(r"(?<=-)(\d{1,2})-(\d{1,2})(?=-|$)")
+
+
+def model_slug(raw: str, maker: str) -> str:
+    """Map an agent's model name to an OpenRouter slug.
+
+    claude-opus-5-5 -> anthropic/claude-opus-5.5; claude-3-5-sonnet-20241022 -> anthropic/claude-3.5-sonnet;
+    gpt-5.4 -> openai/gpt-5.4. Names that already carry a maker prefix are kept.
+    """
+    s = (raw or "").strip().lower()
+    s = re.sub(r"\[[^\]]*\]$", "", s)          # claude-opus-4-6[1m]
+    if not s:
+        return ""
+    if "/" in s:
+        return s
+    s = _DATE_SUFFIX.sub("", s)
+    if maker == "anthropic":
+        s = _VERSION_PAIR.sub(r"\1.\2", s)
+    return f"{maker}/{s}"
+
+
+def _iso(ts) -> str | None:
+    if ts in (None, ""):
+        return None
+    try:
+        if isinstance(ts, (int, float)):
+            t = float(ts)
+            dt = datetime.fromtimestamp(t / 1000 if t > 1e11 else t, tz=timezone.utc)
+        else:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _int(v) -> int:
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+# --- discovery -------------------------------------------------------------------
+def _home() -> Path:
+    return Path.home()
+
+
+def claude_dirs() -> list[Path]:
+    """Claude Code project folders that exist, most specific first, without duplicates."""
+    cands: list[Path] = []
+    for d in (os.environ.get("CLAUDE_CONFIG_DIR") or "").split(","):
+        if d.strip():
+            cands.append(Path(d.strip()).expanduser() / "projects")
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        cands.append(Path(xdg) / "claude" / "projects")
+    cands += [_home() / ".claude" / "projects", _home() / ".config" / "claude" / "projects"]
+    return _unique_existing(cands)
+
+
+def codex_dirs() -> list[Path]:
+    cands = []
+    if os.environ.get("CODEX_HOME"):
+        cands.append(Path(os.environ["CODEX_HOME"]).expanduser() / "sessions")
+    cands.append(_home() / ".codex" / "sessions")
+    return _unique_existing(cands)
+
+
+def _unique_existing(paths: Iterable[Path]) -> list[Path]:
+    out, seen = [], set()
+    for p in paths:
+        try:
+            r = p.resolve()
+        except OSError:
+            continue
+        if r.is_dir() and r not in seen:
+            seen.add(r)
+            out.append(r)
+    return out
+
+
+def session_files(dirs: Iterable[Path]) -> list[Path]:
+    files: set[Path] = set()
+    for d in dirs:
+        files.update(p for p in Path(d).rglob("*.jsonl") if p.is_file())
+    return sorted(files)
+
+
+@dataclass
+class SourceSummary:
+    agent: str
+    folders: list[str]
+    files: list[Path]
+    first: str | None
+    last: str | None
+
+    def describe(self) -> str:
+        span = f"{self.first} to {self.last}" if self.first else "no dates"
+        return (f"{AGENT_LABEL[self.agent]}: {len(self.files)} session file(s) in "
+                f"{', '.join(self.folders) or '(none)'}; files modified {span}")
+
+
+def summarise(agent: str, folders: list[Path], files: list[Path]) -> SourceSummary:
+    mt = []
+    for f in files:
+        try:
+            mt.append(f.stat().st_mtime)
+        except OSError:
+            pass
+    day = lambda t: datetime.fromtimestamp(t).date().isoformat()   # noqa: E731
+    return SourceSummary(agent, [str(f) for f in folders], files,
+                         day(min(mt)) if mt else None, day(max(mt)) if mt else None)
+
+
+# --- parsers ---------------------------------------------------------------------
+def _lines(path: Path) -> Iterator[tuple[int, str]]:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for i, line in enumerate(fh):
+            if line.strip():
+                yield i, line
+
+
+def parse_claude_code(path: Path, *, provider: str = "Anthropic", file_key: str = "",
+                      names: dict[str, str] | None = None) -> tuple[list[Call], ParseStats]:
+    """One Call per assistant response in a Claude Code session file."""
+    st = ParseStats()
+    calls: dict[str, Call] = {}
+    sub_file = "subagents" in Path(path).parts
+    for _i, line in _lines(path):
+        st.lines += 1
+        try:
+            o = json.loads(line)
+        except ValueError:
+            st.skip("bad JSON")
+            continue
+        if not isinstance(o, dict) or o.get("type") != "assistant":
+            continue
+        msg = o.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        model = msg.get("model") if isinstance(msg, dict) else None
+        if not isinstance(usage, dict) or not model:
+            st.skip("assistant line without usage or model")
+            continue
+        if model == "<synthetic>" or o.get("isApiErrorMessage"):
+            st.skip("synthetic or API error message")
+            continue
+        mid = msg.get("id") or o.get("uuid") or ""
+        cid = f"claude-code:{mid}:{o.get('requestId') or ''}"
+        if cid in calls:
+            st.duplicates += 1
+            continue
+        cache_read = _int(usage.get("cache_read_input_tokens"))
+        cache_write = _int(usage.get("cache_creation_input_tokens"))
+        out = _int(usage.get("output_tokens"))
+        det = usage.get("output_tokens_details") if isinstance(usage.get("output_tokens_details"), dict) else {}
+        cwd = str(o.get("cwd") or Path(path).parent.name)
+        p_hash = short_hash(cwd)
+        if names is not None:
+            names.setdefault(p_hash, Path(cwd).name or cwd)
+        calls[cid] = Call(
+            call_id=cid, agent="claude-code", model_raw=str(model), model=model_slug(str(model), "anthropic"),
+            provider=provider, created_at=_iso(o.get("timestamp")),
+            tokens_prompt=_int(usage.get("input_tokens")) + cache_read + cache_write,
+            tokens_cached=cache_read, tokens_cache_write=cache_write, tokens_out=out,
+            tokens_reasoning=min(_int(det.get("thinking_tokens") or det.get("reasoning_tokens")), out),
+            project_hash=p_hash, session_hash=short_hash(str(o.get("sessionId") or path)),
+            subagent=bool(o.get("isSidechain")) or sub_file, file_key=file_key,
+        )
+    st.calls = len(calls)
+    return list(calls.values()), st
+
+
+def parse_codex(path: Path, *, file_key: str = "",
+                names: dict[str, str] | None = None) -> tuple[list[Call], ParseStats]:
+    """One Call per model response in a Codex CLI session (rollout) file."""
+    st = ParseStats()
+    model = ""
+    cwd = ""
+    session = str(path)
+    provider: str | None = "OpenAI"
+    local = False
+    records: list[tuple[str, dict, str, str | None]] = []     # (id, usage, model, timestamp)
+    counts: list[tuple[str, dict, str, str | None]] = []
+    prev_total = None
+    repeated_totals = 0
+    for i, line in _lines(path):
+        st.lines += 1
+        try:
+            o = json.loads(line)
+        except ValueError:
+            st.skip("bad JSON")
+            continue
+        if not isinstance(o, dict):
+            st.skip("not a JSON object")
+            continue
+        t = o.get("type")
+        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+        if t == "session_meta":
+            cwd = str(p.get("cwd") or cwd)
+            session = str(p.get("id") or p.get("session_id") or session)
+            mp = str(p.get("model_provider") or "openai").lower()
+            local = mp in LOCAL_CODEX_PROVIDERS
+            provider = CODEX_PROVIDERS.get(mp, mp)
+        elif t == "turn_context":
+            model = str(p.get("model") or model)
+            cwd = str(p.get("cwd") or cwd)
+        elif t == "token_usage_record":
+            u = p.get("usage")
+            if not isinstance(u, dict):
+                st.skip("usage record without usage")
+                continue
+            rid = str(p.get("response_id") or f"{session}:{o.get('ordinal', i)}")
+            records.append((f"codex:{rid}", u, str(p.get("model") or model), o.get("timestamp")))
+        elif t == "event_msg" and p.get("type") == "token_count":
+            info = p.get("info")
+            if not isinstance(info, dict):
+                continue                               # rate-limit-only update, not a call
+            tot, last = info.get("total_token_usage"), info.get("last_token_usage")
+            if not isinstance(last, dict):
+                st.skip("token_count without last_token_usage")
+                continue
+            if tot is not None and tot == prev_total:
+                repeated_totals += 1                   # repeated running total: no new call
+                continue
+            prev_total = tot
+            counts.append((f"codex:{session}:{o.get('ordinal', i)}", last, model, o.get("timestamp")))
+    if local:
+        st.skip("local model session (estimated separately from v0.3)")
+        return [], st
+    chosen = records if records else counts
+    if not records:
+        st.duplicates += repeated_totals
+    p_hash = short_hash(cwd or str(Path(path).parent))
+    if names is not None and cwd:
+        names.setdefault(p_hash, Path(cwd).name or cwd)
+    calls: dict[str, Call] = {}
+    for cid, u, mdl, ts in chosen:
+        if cid in calls:
+            st.duplicates += 1
+            continue
+        if not mdl:
+            st.skip("call before any model was named")
+            continue
+        out = _int(u.get("output_tokens"))
+        prompt = _int(u.get("input_tokens"))
+        calls[cid] = Call(
+            call_id=cid, agent="codex", model_raw=mdl, model=model_slug(mdl, "openai"), provider=provider,
+            created_at=_iso(ts), tokens_prompt=prompt,
+            tokens_cached=min(_int(u.get("cached_input_tokens")), prompt),
+            tokens_cache_write=min(_int(u.get("cache_write_input_tokens")), prompt),
+            tokens_out=out, tokens_reasoning=min(_int(u.get("reasoning_output_tokens")), out),
+            project_hash=p_hash, session_hash=short_hash(session), file_key=file_key,
+        )
+    st.calls = len(calls)
+    return list(calls.values()), st
+
+
+def codex_logged_totals(path: Path) -> dict[str, int]:
+    """Codex's own running totals at the end of a session (for checking the importer)."""
+    last: dict = {}
+    for _i, line in _lines(path):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        p = o.get("payload") if isinstance(o, dict) and isinstance(o.get("payload"), dict) else {}
+        if o.get("type") == "token_usage_record" and isinstance(p.get("thread_token_usage"), dict):
+            last = p["thread_token_usage"]
+        elif o.get("type") == "event_msg" and p.get("type") == "token_count" and isinstance(p.get("info"), dict):
+            last = p["info"].get("total_token_usage") or last
+    return {k: _int(v) for k, v in last.items()}
+
+
+def parse_openrouter(path: Path, *, file_key: str = "",
+                     names: dict[str, str] | None = None) -> tuple[list[Call], ParseStats]:
+    """OpenRouter Activity CSV, or generation records as JSON/JSONL (parsed by advisor.py)."""
+    import advisor
+    st = ParseStats()
+    recs = advisor.load_records(path)
+    calls: dict[str, Call] = {}
+    for i, rec in enumerate(recs):
+        st.lines += 1
+        try:
+            n = advisor.normalize_record(rec, i)
+        except (ValueError, TypeError) as e:
+            st.skip(f"unreadable record ({type(e).__name__})")
+            continue
+        if not n.model:
+            st.skip("record without model")
+            continue
+        gid = rec.get("generation_id") or rec.get("id")
+        if not gid:
+            gid = short_hash(json.dumps([n.created_at, n.model, n.provider, n.tokens_in, n.tokens_out, i]), 16)
+        cid = f"openrouter:{gid}"
+        if cid in calls:
+            st.duplicates += 1
+            continue
+        app = str(rec.get("app_name") or rec.get("app") or "OpenRouter")
+        p_hash = short_hash(f"openrouter:{app}")
+        if names is not None:
+            names.setdefault(p_hash, app)
+        calls[cid] = Call(
+            call_id=cid, agent="openrouter", model_raw=n.raw_model, model=n.model, provider=n.provider,
+            created_at=n.created_at, tokens_prompt=n.tokens_in, tokens_cached=n.tokens_cached,
+            tokens_out=n.tokens_out, tokens_reasoning=n.tokens_reasoning,
+            generation_time_ms=n.generation_time_ms, latency_ms=n.latency_ms, streamed=n.streamed,
+            project_hash=p_hash, session_hash=short_hash(f"openrouter:{n.session_id or app}"),
+            logged_cost_usd=n.cost_usd, file_key=file_key,
+        )
+    st.calls = len(calls)
+    return list(calls.values()), st
+
+
+# --- cache -----------------------------------------------------------------------
+def default_cache_path() -> Path:
+    base = Path(os.environ.get("GRAMS_PER_TOKEN_CACHE", _home() / ".cache" / "grams-per-token"))
+    return base / "usage_report.sqlite"
+
+
+def file_key(agent: str, path: Path) -> str:
+    """Stable id for a log file that does not store its path (paths carry project names)."""
+    return f"{agent}:{short_hash(str(Path(path).resolve()), 20)}"
+
+
+_CALL_COLS = [f.name for f in fields(Call)]
+
+
+class UsageStore:
+    """SQLite cache of normalised calls and estimates; only new or changed files are re-read."""
+
+    def __init__(self, path: Path | str | None):
+        self.path = Path(path) if path else None
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(self.path) if self.path else ":memory:")
+        self.db.execute("PRAGMA journal_mode=WAL") if self.path else None
+        self._init()
+
+    def _init(self) -> None:
+        cur = self.db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+        row = cur.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
+        if row and int(row[0]) != SCHEMA_VERSION:
+            for t in ("files", "calls", "estimates"):
+                self.db.execute(f"DROP TABLE IF EXISTS {t}")
+        cols = ", ".join(f"{c} {'TEXT PRIMARY KEY' if c == 'call_id' else ''}" for c in _CALL_COLS)
+        self.db.executescript(f"""
+            CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime_ns INTEGER,
+                                              calls INTEGER, duplicates INTEGER, skipped INTEGER, reasons TEXT);
+            CREATE TABLE IF NOT EXISTS calls ({cols});
+            CREATE INDEX IF NOT EXISTS calls_file ON calls(file_key);
+            CREATE TABLE IF NOT EXISTS estimates (call_id TEXT, method TEXT, variant TEXT, payload TEXT,
+                                                  PRIMARY KEY (call_id, method, variant));
+        """)
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+        self.db.commit()
+
+    def get_meta(self, k: str) -> str | None:
+        row = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, k: str, v: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (k, v))
+        self.db.commit()
+
+    def unchanged(self, key: str, path: Path) -> ParseStats | None:
+        row = self.db.execute("SELECT size, mtime_ns, calls, duplicates, skipped, reasons FROM files WHERE key=?",
+                              (key,)).fetchone()
+        try:
+            s = Path(path).stat()
+        except OSError:
+            return None
+        if row and row[0] == s.st_size and row[1] == s.st_mtime_ns:
+            return ParseStats(calls=row[2], duplicates=row[3], skipped=row[4],
+                              skipped_reasons=json.loads(row[5] or "{}"))
+        return None
+
+    def replace_file(self, key: str, agent: str, path: Path, calls: list[Call], st: ParseStats) -> int:
+        """Store a file's calls; returns how many were already stored from another file (cross-file duplicates)."""
+        s = Path(path).stat()
+        self.db.execute("DELETE FROM calls WHERE file_key=?", (key,))
+        before = self.db.total_changes
+        q = f"INSERT OR IGNORE INTO calls ({', '.join(_CALL_COLS)}) VALUES ({', '.join('?' * len(_CALL_COLS))})"
+        self.db.executemany(q, [tuple(getattr(c, k) for k in _CALL_COLS) for c in calls])
+        inserted = self.db.total_changes - before
+        self.db.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (key, agent, s.st_size, s.st_mtime_ns, st.calls, st.duplicates, st.skipped,
+                         json.dumps(st.skipped_reasons)))
+        self.db.commit()
+        return len(calls) - inserted
+
+    def calls_for(self, keys: Iterable[str]) -> list[Call]:
+        keys = list(keys)
+        out: list[Call] = []
+        for i in range(0, len(keys), 500):
+            chunk = keys[i:i + 500]
+            q = f"SELECT {', '.join(_CALL_COLS)} FROM calls WHERE file_key IN ({', '.join('?' * len(chunk))})"
+            for row in self.db.execute(q, chunk):
+                c = Call(**dict(zip(_CALL_COLS, row)))
+                c.streamed, c.subagent = bool(c.streamed), bool(c.subagent)
+                out.append(c)
+        return out
+
+    def get_estimates(self, method: str, variant: str, ids: list[str]) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            q = (f"SELECT call_id, payload FROM estimates WHERE method=? AND variant=? "
+                 f"AND call_id IN ({', '.join('?' * len(chunk))})")
+            for cid, payload in self.db.execute(q, [method, variant, *chunk]):
+                out[cid] = json.loads(payload)
+        return out
+
+    def put_estimates(self, method: str, variant: str, rows: dict[str, dict]) -> None:
+        self.db.executemany("INSERT OR REPLACE INTO estimates VALUES (?, ?, ?, ?)",
+                            [(cid, method, variant, json.dumps(p)) for cid, p in rows.items()])
+        self.db.commit()
+
+    def close(self) -> None:
+        self.db.close()
+
+
+PARSERS = {"claude-code": parse_claude_code, "codex": parse_codex, "openrouter": parse_openrouter}
+
+
+@dataclass
+class ImportResult:
+    calls: list[Call]
+    stats: dict[str, ParseStats]
+    files_read: int
+    files_cached: int
+    cross_file_duplicates: int
+    project_names: dict[str, str]
+
+
+def import_files(store: UsageStore, files: dict[str, list[Path]], *, claude_provider: str = "Anthropic",
+                 force: bool = False, want_names: bool = False, progress=None) -> ImportResult:
+    """Read new or changed files into the store and return every call from the given files."""
+    stats = {a: ParseStats() for a in files}
+    names: dict[str, str] = {}
+    keys: list[str] = []
+    read = cached = xdup = 0
+    for agent, paths in files.items():
+        for path in paths:
+            key = file_key(agent, path)
+            keys.append(key)
+            hit = None if (force or want_names) else store.unchanged(key, path)
+            if hit is not None:
+                stats[agent].merge(hit)
+                cached += 1
+                continue
+            kw = {"file_key": key, "names": names if want_names else None}
+            if agent == "claude-code":
+                kw["provider"] = claude_provider
+            try:
+                calls, st = PARSERS[agent](path, **kw)
+            except (OSError, ValueError, UnicodeDecodeError) as e:
+                stats[agent].skip(f"unreadable file ({type(e).__name__})")
+                continue
+            xdup += store.replace_file(key, agent, path, calls, st)
+            stats[agent].merge(st)
+            read += 1
+            if progress:
+                progress(read)
+    calls = store.calls_for(keys)
+    return ImportResult(calls, stats, read, cached, xdup, names)
+
+
+def as_dict(c: Call) -> dict:
+    return asdict(c)
+
+
+def now_iso() -> str:
+    return datetime.fromtimestamp(time.time(), tz=timezone.utc).isoformat()

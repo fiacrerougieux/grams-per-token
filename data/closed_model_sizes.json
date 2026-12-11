@@ -1,0 +1,46 @@
+{
+ "_meta": {
+  "version": "2026-12-11",
+  "status": "assumption",
+  "purpose": "Low, mid and high (total_b, active_b) pairs for models whose makers publish no parameter counts. The usage report runs footprint() once at each pair: the reported low is the low run's low, the high is the high run's high, and the mid is the mid run's mid.",
+  "how_a_model_gets_a_tier": "A model named in this table keeps its listed tier. Any other closed model gets its tier from its list price per million output tokens: flagship at $20 or more, mid at $5 or more, small below that. A model with no price falls into 'unknown', which spans the small tier's low to the flagship tier's high.",
+  "caveat": "No closed-model maker publishes parameter counts. These pairs are bounds chosen to bracket the published open-weight models a closed model of that price class competes with; they are not estimates of any one model, and list price is only a rough proxy for size. Totals dominated by these models carry that uncertainty, and the report says so.",
+  "open_weight_anchors": [
+   {"model": "moonshotai/kimi-k2.5", "total_b": 1000, "active_b": 32, "source": "https://huggingface.co/moonshotai/Kimi-K2-Instruct"},
+   {"model": "z-ai/glm-5", "total_b": 744, "active_b": 40, "source": "token_carbon.MODELS"},
+   {"model": "deepseek/deepseek-v3.1", "total_b": 671, "active_b": 37, "source": "https://huggingface.co/deepseek-ai/DeepSeek-V3"},
+   {"model": "mistralai/mistral-large-3", "total_b": 675, "active_b": 41, "source": "https://mistral.ai/news/mistral-3"},
+   {"model": "qwen/qwen3.5-397b-a17b", "total_b": 397, "active_b": 17, "source": "token_carbon.MODELS"},
+   {"model": "openai/gpt-oss-120b", "total_b": 117, "active_b": 5.1, "source": "https://openai.com/index/introducing-gpt-oss/"}
+  ],
+  "other_reference_points": [
+   {"what": "Epoch AI energy estimate for GPT-4o assumes about 100B active parameters", "source": "https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use"}
+  ]
+ },
+ "price_rule": {
+  "unit": "USD per million output tokens, list price",
+  "flagship_at_or_above": 20.0,
+  "mid_at_or_above": 5.0
+ },
+ "tiers": {
+  "flagship": {
+   "low": [600, 30], "mid": [1800, 70], "high": [3000, 200],
+   "basis": "Low sits at the largest open-weight MoEs (DeepSeek V3 671B/37B, GLM-5 744B/40B); mid assumes a frontier model about twice their active size; high allows a 3T-parameter MoE with 200B active, three times Kimi K2 (1T/32B) and twice Epoch AI's ~100B-active GPT-4o assumption."
+  },
+  "mid": {
+   "low": [200, 12], "mid": [700, 35], "high": [2000, 90],
+   "basis": "Brackets the open-weight MoEs at similar list prices: low near Qwen3-235B-A22B and Llama 4 Maverick (400B/17B) with fewer active parameters, mid at DeepSeek V3 scale, high about Epoch AI's ~100B-active GPT-4o assumption."
+  },
+  "small": {
+   "low": [30, 3], "mid": [100, 8], "high": [400, 25],
+   "basis": "Low near gpt-oss-20b (21B/3.6B); mid near gpt-oss-120b (117B/5.1B) with more active parameters; high allows a Llama 4 Maverick-sized MoE (400B) with 25B active."
+  },
+  "unknown": {
+   "low": [30, 3], "mid": [700, 35], "high": [3000, 200],
+   "basis": "No size tier and no list price: spans the small tier's low to the flagship tier's high, with the mid tier's central pair."
+  }
+ },
+ "models": {
+  "openai/codex-auto-review": "unknown"
+ }
+}

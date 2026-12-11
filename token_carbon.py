@@ -1966,6 +1966,20 @@ def _grid_factor_provenance(valid_grid: list[dict]) -> dict:
 
 
 def footprint(gen: dict, total_b: float | None = None, active_b: float | None = None,
+              *args, offline: bool | None = None, **kwargs) -> Footprint:
+    """Build a footprint from an OpenRouter /generation record.
+
+    offline=True uses only data/annual_intensity.json and the cached cloud-region map (no network);
+    offline=False forces online lookups even when GPT_OFFLINE is set; None follows GPT_OFFLINE.
+    Every other argument is passed to _footprint() unchanged.
+    """
+    if offline is None:
+        return _footprint(gen, total_b, active_b, *args, **kwargs)
+    with grid.offline_mode(offline):
+        return _footprint(gen, total_b, active_b, *args, **kwargs)
+
+
+def _footprint(gen: dict, total_b: float | None = None, active_b: float | None = None,
               zones: list[str] | None = None, pue: float | None = None,
               endpoint_tag: str | None = None, quantization: str | None = None,
               usage: dict | None = None, hardware: str | None = None,
