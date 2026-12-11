@@ -48,7 +48,7 @@ SPEEDS_FILE = DATA / "model_speeds.json"
 TEMPLATE_FILE = DATA / "report_template.html"
 REPORT_VERSION = "0.1.0"
 # Bump when the per-call estimate payload or its rules change; cached estimates under another key are ignored.
-ESTIMATE_RULES = "3"
+ESTIMATE_RULES = "4"
 
 SIZES = json.loads(SIZES_FILE.read_text(encoding="utf-8"))
 PRICES = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
@@ -203,6 +203,22 @@ def _usage_frac(f: tc.Footprint) -> float:
     return f.usage_g_mid / tot if tot > 0 else 0.0
 
 
+def combine_bands(size_lo: float, serve_lo: float, mid: float, serve_hi: float, size_hi: float) -> tuple[float, float]:
+    """Low and high for one call when model size and serving conditions vary independently.
+
+    Each band is a factor around the mid. Taking the low of one and the low of the other assumes both
+    unknowns land at their extremes together; for independent unknowns the factors add in quadrature
+    on a log scale, as their spreads would in a Monte Carlo of the product.
+    """
+    if mid <= 0:
+        return serve_lo, serve_hi
+    def width(x: float) -> float:
+        return abs(math.log(x / mid)) if x > 0 else 0.0
+    down = math.hypot(width(size_lo), width(serve_lo))
+    up = math.hypot(width(size_hi), width(serve_hi))
+    return mid * math.exp(-down), mid * math.exp(up)
+
+
 def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = True) -> dict:
     """Low/mid/high usage gCO2e and Wh for one call (or a what-if variant of it)."""
     v = variant or {}
@@ -221,8 +237,13 @@ def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = Tr
     except (ValueError, RuntimeError, KeyError) as e:
         return {"err": f"{type(e).__name__}: {e}"[:200]}
     m = runs["mid"]
-    out = {"lo": runs["low"].usage_g_low, "mid": m.usage_g_mid, "hi": runs["high"].usage_g_high,
-           "wh_lo": runs["low"].energy_wh_low, "wh_mid": m.energy_wh, "wh_hi": runs["high"].energy_wh_high,
+    lo, hi = combine_bands(runs["low"].usage_g_mid, m.usage_g_low, m.usage_g_mid, m.usage_g_high,
+                           runs["high"].usage_g_mid)
+    wh_lo, wh_hi = combine_bands(runs["low"].energy_wh, m.energy_wh_low, m.energy_wh, m.energy_wh_high,
+                                 runs["high"].energy_wh)
+    out = {"lo": lo, "mid": m.usage_g_mid, "hi": hi, "wh_lo": wh_lo, "wh_mid": m.energy_wh, "wh_hi": wh_hi,
+           # the old envelope: smallest model at the best serving case, largest at the worst
+           "env_lo": runs["low"].usage_g_low, "env_hi": runs["high"].usage_g_high,
            "emb": m.embodied_g, "kind": kind, "tier": tier,
            # footprint()'s split shares usage + embodied grams; keep only the usage part
            "split": [m.token_split_g.get(k, 0.0) * _usage_frac(m) for k in SPLIT_KEYS]}
@@ -375,7 +396,7 @@ def _week(d: date) -> date:
 
 
 def _blank() -> dict:
-    return {"calls": 0, "lo": 0.0, "mid": 0.0, "hi": 0.0, "emb": 0.0, "wh_lo": 0.0, "wh_mid": 0.0, "wh_hi": 0.0,
+    return {"calls": 0, "lo": 0.0, "mid": 0.0, "hi": 0.0, "env_lo": 0.0, "env_hi": 0.0, "emb": 0.0, "wh_lo": 0.0, "wh_mid": 0.0, "wh_hi": 0.0,
             "usd": 0.0, "usd_calls": 0, "prompt": 0, "cached": 0, "write": 0, "out": 0, "reasoning": 0,
             "g_split": [0.0] * len(SPLIT_TYPES), "usd_split": [0.0] * len(SPLIT_TYPES)}
 
@@ -384,6 +405,8 @@ def _add(acc: dict, c: ui.Call, e: dict, usd: float | None, usd_split: list[floa
     acc["calls"] += 1
     for k in ("lo", "mid", "hi", "emb", "wh_lo", "wh_mid", "wh_hi"):
         acc[k] += e[k]
+    acc["env_lo"] += e.get("env_lo", e["lo"])
+    acc["env_hi"] += e.get("env_hi", e["hi"])
     sp = e.get("split")
     if sp:
         uncached = max(0, c.tokens_prompt - c.tokens_cached - c.tokens_cache_write)
@@ -400,6 +423,15 @@ def _add(acc: dict, c: ui.Call, e: dict, usd: float | None, usd_split: list[floa
     acc["write"] += c.tokens_cache_write
     acc["out"] += c.tokens_out
     acc["reasoning"] += c.tokens_reasoning
+
+
+def _g(g: float) -> str:
+    """Grams as a short human figure: 42 kg, 1.2 t."""
+    for div, unit in ((1e6, "t"), (1e3, "kg"), (1, "g")):
+        if g >= div:
+            v = g / div
+            return f"{v:.2g} {unit}" if v < 10 else f"{v:,.0f} {unit}"
+    return f"{g:.2g} g"
 
 
 def _round(obj):
@@ -527,6 +559,9 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
             + "; renewable-energy claims are not subtracted.",
             "Attributional: a call's share of server energy is set by its own tokens; servers' idle and spare "
             "capacity is spread over calls through a fixed overhead band.",
+            "Range: model size and serving conditions (load, hardware, data-centre overhead, grid) are treated "
+            "as independent unknowns, so their spreads combine rather than both landing at their extremes; "
+            f"with every extreme at once the range would be {_g(total['env_lo'])} to {_g(total['env_hi'])}.",
             "Embodied hardware and model training are not in the range.",
             f"Method key {method}.",
         ],

@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import tempfile
@@ -195,6 +196,25 @@ class GoogleAgentsImport(unittest.TestCase):
         self.assertEqual(report.size_tier("google/gemini-4-neon"), "mid")
 
 
+class RangeCombination(unittest.TestCase):
+    def test_independent_bands_combine_in_quadrature(self):
+        # size x2 either way, serving x2 either way: each factor alone spans 4x, both together 2^sqrt2 each side
+        lo, hi = report.combine_bands(50, 50, 100, 200, 200)
+        self.assertAlmostEqual(lo, 100 / 2 ** math.sqrt(2), places=6)
+        self.assertAlmostEqual(hi, 100 * 2 ** math.sqrt(2), places=6)
+        # no size uncertainty (a published model): the serving band is unchanged
+        lo, hi = report.combine_bands(100, 40, 100, 300, 100)
+        self.assertAlmostEqual(lo, 40.0)
+        self.assertAlmostEqual(hi, 300.0)
+
+    def test_combined_range_sits_inside_the_old_envelope(self):
+        e = report.estimate_call(_call())
+        self.assertLess(e["env_lo"], e["lo"])
+        self.assertLess(e["lo"], e["mid"])
+        self.assertLess(e["mid"], e["hi"])
+        self.assertLess(e["hi"], e["env_hi"])
+
+
 class Timing(unittest.TestCase):
     def _write(self, rows) -> Path:
         d = Path(tempfile.mkdtemp()) / "s.jsonl"
@@ -333,7 +353,9 @@ class Estimation(unittest.TestCase):
         lo = tc.footprint(gen, *pairs["low"], usage=usage, offline=True)
         mid = tc.footprint(gen, *pairs["mid"], usage=usage, offline=True)
         hi = tc.footprint(gen, *pairs["high"], usage=usage, offline=True)
-        self.assertEqual((e["lo"], e["mid"], e["hi"]), (lo.usage_g_low, mid.usage_g_mid, hi.usage_g_high))
+        self.assertEqual((e["env_lo"], e["mid"], e["env_hi"]), (lo.usage_g_low, mid.usage_g_mid, hi.usage_g_high))
+        self.assertEqual((e["lo"], e["hi"]), report.combine_bands(lo.usage_g_mid, mid.usage_g_low, mid.usage_g_mid,
+                                                                  mid.usage_g_high, hi.usage_g_mid))
         self.assertLess(e["lo"], e["mid"])
         self.assertLess(e["mid"], e["hi"])
         self.assertEqual((e["kind"], e["tier"]), ("estimated", "flagship"))
