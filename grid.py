@@ -399,12 +399,34 @@ def data_centers(max_age_days: int = 7, *, offline: bool = False) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+# Grid zones for the cloud regions named in data/provider_zones.json, from each provider's published
+# region location, so a fresh install resolves them offline before any region map is cached. The cached
+# map (electricitymaps-contrib, AGPL-3.0, never redistributed) wins when present.
+REGION_FALLBACK = {
+    "aws-us-east-1": "US-MIDA-PJM",        # Northern Virginia
+    "aws-us-east-2": "US-MIDA-PJM",        # Ohio
+    "aws-us-west-2": "US-NW-PACW",         # Oregon
+    "aws-eu-west-1": "IE",                 # Ireland
+    "aws-eu-north-1": "SE-SE3",            # Stockholm
+    "azure-eastus": "US-MIDA-PJM",         # Virginia
+    "azure-eastus2": "US-MIDA-PJM",        # Virginia
+    "azure-westeurope": "NL",              # Netherlands
+    "azure-swedencentral": "SE-SE3",       # Gavle and Sandviken
+    "gcp-us-central1": "US-CENT-SWPP",     # Council Bluffs, Iowa
+    "gcp-us-east5": "US-MIDA-PJM",         # Columbus, Ohio
+    "gcp-europe-west1": "BE",              # St. Ghislain, Belgium
+    "gcp-europe-west4": "NL",              # Eemshaven, Netherlands
+}
+
+
 def resolve_zone(z: str, *, offline: bool = False) -> str:
     # offline_mode() / GPT_OFFLINE also apply here through data_centers().
     """Accepts a zone key ('SE-SE3') or a cloud region ('aws:us-east-1', 'gcp-us-central1')."""
     key = z.replace(":", "-").lower()
     if key.split("-")[0] in {"aws", "gcp", "azure", "ovh", "meta"}:
         dc = data_centers(offline=offline).get(key)
+        if not dc and key in REGION_FALLBACK:
+            return REGION_FALLBACK[key]
         if not dc:
             raise KeyError(f"Unknown data centre {z!r}; see {CACHE / 'data_centers.json'}")
         return dc["zoneKey"]

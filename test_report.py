@@ -177,6 +177,23 @@ class Offline(unittest.TestCase):
                          (ref.usage_g_low, ref.usage_g_mid, ref.usage_g_high))
         self.assertTrue(all(z["source"].startswith("fallback") for z in off.zones if z["carbonIntensity"]))
 
+    def test_fresh_install_resolves_provider_regions_offline(self):
+        import re as _re
+        regions = set(_re.findall(r'"((?:aws|gcp|azure):[a-z0-9-]+)"', (Path(tc.DATA) / "provider_zones.json").read_text()))
+        with mock.patch.object(grid, "data_centers", return_value={}):
+            for r in regions:
+                self.assertNotIn(":", grid.resolve_zone(r, offline=True), r)
+            with mock.patch.object(urllib.request, "urlopen", side_effect=_no_network):
+                f = tc.footprint({**self.GEN, "model": "anthropic/claude-sonnet-5.5", "provider_name": "Amazon Bedrock"},
+                                 total_b=700, active_b=35, offline=True)
+        self.assertGreater(f.usage_g_mid, 0)
+
+    def test_fallback_agrees_with_cached_map(self):
+        dc = grid.data_centers(offline=True)
+        for k, zone in grid.REGION_FALLBACK.items():
+            if k in dc:
+                self.assertEqual(dc[k]["zoneKey"], zone, k)
+
     def test_env_switch_and_override(self):
         with mock.patch.dict(os.environ, {"GPT_OFFLINE": "1"}):
             self.assertTrue(grid.is_offline())

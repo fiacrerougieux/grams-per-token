@@ -161,7 +161,7 @@ class GridTests(unittest.TestCase):
     def test_unresolved_cloud_region_does_not_crash(self, _):
         gen = {"model": "meta-llama/llama-3.1-8b-instruct", "provider_name": "X", "tokens_prompt": 10,
                "tokens_completion": 100, "generation_time": 1000, "created_at": "2026-11-03T05:00:00Z"}
-        with mock.patch("grid.data_centers", return_value={}):
+        with mock.patch("grid.data_centers", return_value={}), mock.patch.dict("grid.REGION_FALLBACK", {}, clear=True):
             fp = tc.footprint(gen, zones=["aws:us-east-1", "FR"])
         self.assertAlmostEqual(fp.usage_g_mid, tc.FALLBACK_INTENSITY["FR"] * fp.energy_wh / 1000)
         self.assertTrue(any("aws:us-east-1" in n for n in fp.notes))

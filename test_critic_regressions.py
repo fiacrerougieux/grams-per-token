@@ -17,6 +17,7 @@ class RegressionTests(unittest.TestCase):
 
     @mock.patch("grid.intensity", return_value=None)
     @mock.patch("grid.data_centers", return_value={"aws-us-east-1": {"zoneKey": "US-MIDA-PJM"}})
+    @mock.patch.dict("grid.REGION_FALLBACK", {}, clear=True)
     def test_partial_data_is_not_pinned(self, *_):
         # Bedrock (untagged) has 3 candidate regions; only one resolves.
         s = router.score_endpoint({"provider_name": "Amazon Bedrock", "tag": "amazon-bedrock", "status": 0})
