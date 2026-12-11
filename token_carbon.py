@@ -2418,7 +2418,8 @@ if __name__ == "__main__":
                                        serving_regime=a.regime, batch=a.batch,
                                        speculative=a.speculative, **kw)
     if a.json:
-        print(json.dumps(asdict(fp), indent=2))
+        import provenance
+        print(json.dumps({**asdict(fp), "provenance": provenance.record()}, indent=2))
     else:
         print(resp["choices"][0]["message"]["content"].strip(), "\n", file=sys.stderr)
         print(fp.summary())

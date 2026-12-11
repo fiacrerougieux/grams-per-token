@@ -238,5 +238,56 @@ class QualityRoutingAndSettlementTests(unittest.TestCase):
             self.assertIn("Attributional grid shift", out)
 
 
+class AvoidableCallTests(unittest.TestCase):
+    M = "deepseek/deepseek-chat"
+
+    def _rec(self, i, **kw):
+        r = {"id": f"g{i}", "created_at": f"2026-12-08T10:{i:02d}:00Z", "model": self.M, "provider_name": "DeepInfra",
+             "tokens_prompt": 3000, "tokens_completion": 400, "tokens_cached": 0, "cost_total": 0.01}
+        r.update(kw)
+        return r
+
+    def _lever(self, rep):
+        return next((l for l in rep.levers if l.lever == "avoidable_calls"), None)
+
+    def test_exact_repeats_are_counted_after_the_first_success(self):
+        msgs = [{"role": "user", "content": "summarise this"}]
+        rows = [self._rec(0, messages=msgs), self._rec(1, messages=msgs), self._rec(2, messages=msgs),
+                self._rec(3, messages=[{"role": "user", "content": "something else"}])]
+        rep = advisor.analyze_logs(rows, task="chat", live_grid=False)
+        lv = self._lever(rep)
+        self.assertEqual(lv.details["repeat_calls"], [1, 2])
+        self.assertEqual(lv.affected_calls, 2)
+        self.assertAlmostEqual(lv.saved_usd, 0.02)
+        self.assertEqual(lv.details["calls_with_prompt_hash"], 4)
+
+    def test_a_failed_first_call_is_not_the_original(self):
+        rows = [self._rec(0, prompt_hash="h", error={"code": 502}), self._rec(1, prompt_hash="h"),
+                self._rec(2, prompt_hash="h")]
+        lv = self._lever(advisor.analyze_logs(rows, task="chat", live_grid=False))
+        self.assertEqual(lv.details["repeat_calls"], [2])
+
+    def test_same_prompt_on_another_model_is_not_a_repeat(self):
+        rows = [self._rec(0, prompt_hash="h"), self._rec(1, prompt_hash="h", model="openai/gpt-oss-120b")]
+        rep = advisor.analyze_logs(rows, task="chat", live_grid=False)
+        self.assertEqual(rep.n_scored, 2)
+        self.assertIsNone(self._lever(rep))
+
+    def test_turns_after_acceptance_are_avoidable(self):
+        rows = [self._rec(i, session_id="s1", accepted=(i == 2)) for i in range(5)]
+        rows += [self._rec(10 + i, session_id="s2", accepted=False) for i in range(3)]
+        rep = advisor.analyze_logs(rows, task="coding", live_grid=False)
+        lv = self._lever(rep)
+        self.assertEqual(lv.details["post_acceptance_calls"], [3, 4])
+        self.assertEqual(lv.details["sessions_with_acceptance"], 2)
+        self.assertGreater(lv.saved_g_mid, 0)
+        self.assertGreaterEqual(rep.combined_physical_saved_g, lv.saved_g_mid - 1e-9)
+
+    def test_logs_without_evidence_say_so(self):
+        rep = advisor.analyze_logs([self._rec(0), self._rec(1)], task="chat", live_grid=False)
+        self.assertIsNone(self._lever(rep))
+        self.assertTrue(any("Avoidable calls not checked" in n for n in rep.notes))
+
+
 if __name__ == "__main__":
     unittest.main()

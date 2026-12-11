@@ -4,7 +4,14 @@
 Usage:
     python3 scripts/audit_router_baselines.py --write-report
     python3 scripts/audit_router_baselines.py --save-snapshot --write-report
-    python3 scripts/audit_router_baselines.py --offline --write-report
+    python3 scripts/audit_router_baselines.py --offline --write-report   # also writes the manifest
+    python3 scripts/audit_router_baselines.py --verify                   # rebuild the published audit offline
+
+An offline report comes with a manifest (`reports/Router baseline audit.manifest.json`): the
+workload, the snapshot and estimator input hashes, the code revision and a digest of the result.
+`--verify` reruns the audit from the manifest. With unchanged inputs the digest must match; when an
+input has changed it names the files and reports the new digest as a separate re-estimate, which
+the published numbers do not cover until the report is regenerated.
 """
 from __future__ import annotations
 
@@ -21,11 +28,71 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import provenance
 import router
 import token_carbon as tc
 
 DEFAULT_SNAPSHOT = ROOT / "data" / "openrouter_endpoints_snapshot.json"
 DEFAULT_REPORT = ROOT / "reports" / "Router baseline audit.md"
+DEFAULT_MANIFEST = ROOT / "reports" / "Router baseline audit.manifest.json"
+MANIFEST_VERSION = 1
+
+
+def _rel(p: Path) -> str:
+    try:
+        return str(p.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(p)
+
+
+def result_digest(audit: dict) -> str:
+    """Digest of the audit's numbers, without the run date."""
+    return provenance.digest({k: v for k, v in audit.items() if k != "generated"})
+
+
+def build_manifest(audit: dict, snapshot: Path) -> dict:
+    snap_meta = json.loads(snapshot.read_text()).get("_meta", {})
+    return {
+        "manifest_version": MANIFEST_VERSION,
+        "generated": audit["generated"],
+        "command": "python3 scripts/audit_router_baselines.py --offline --write-report",
+        "workload": audit["workload"],
+        "grid": "annual average (offline)",
+        "snapshot": {"path": _rel(snapshot), "checked": snap_meta.get("checked"),
+                     "sha256": provenance.file_sha256(snapshot)},
+        "provenance": provenance.record(),
+        "result_digest": result_digest(audit),
+        "headline": {"strategy": "high", "n_models": audit["summary_high"].get("n_models"),
+                     "n_abstain": audit["summary_high"].get("n_abstain")},
+    }
+
+
+def verify_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> dict:
+    """Rebuild an offline audit from its manifest and say whether it reproduces.
+
+    status: 'reproduced' (same inputs, same digest); 'inputs_changed' (an input's bytes differ, so the
+    new digest is a re-estimate, not a reproduction); 'mismatch' (same inputs, different digest: the
+    code changed the numbers).
+    """
+    man = json.loads(manifest_path.read_text())
+    snapshot = ROOT / man["snapshot"]["path"]
+    now = provenance.record()
+    changed = provenance.changed_inputs(man["provenance"], now)
+    if provenance.file_sha256(snapshot) != man["snapshot"]["sha256"]:
+        changed.append(man["snapshot"]["path"])
+    audit = run_audit(json.loads(snapshot.read_text())["models"],
+                      prompt_tokens=man["workload"]["prompt_tokens"],
+                      output_tokens=man["workload"]["output_tokens"], offline_grid=True)
+    got = result_digest(audit)
+    if got == man["result_digest"]:
+        status = "reproduced"
+    elif changed:
+        status = "inputs_changed"
+    else:
+        status = "mismatch"
+    return {"status": status, "recorded_digest": man["result_digest"], "digest": got,
+            "changed_inputs": changed, "recorded_commit": man["provenance"]["code"]["commit"],
+            "commit": now["code"]["commit"]}
 
 
 def fetch_catalog_ids(host: str = "https://openrouter.ai", timeout: int = 30) -> set[str]:
@@ -210,6 +277,8 @@ def render_markdown(audit: dict, source_note: str) -> str:
         "",
         f"*Generated: {audit['generated']} (`grams-per-token v{tc.__version__}`) by `scripts/audit_router_baselines.py`.*",
         f"*Source: {source_note}. Representative workload: `{w['prompt_tokens']}` prompt / `{w['output_tokens']}` output tokens (operational CO2e).*",
+        *([f"*Replay: `python3 scripts/audit_router_baselines.py --verify` rebuilds these numbers offline from `Router baseline audit.manifest.json` (input hashes, code revision, result digest).*"]
+          if "saved snapshot" in source_note else []),
         "",
         "## 1. Executive summary",
         "",
@@ -319,7 +388,18 @@ def main() -> None:
     ap.add_argument("--report", type=Path, default=DEFAULT_REPORT, help="Report output path")
     ap.add_argument("--in-tokens", type=int, default=router.DEFAULT_PROMPT_TOKENS)
     ap.add_argument("--out-tokens", type=int, default=router.DEFAULT_OUTPUT_TOKENS)
+    ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="Manifest path (offline reports)")
+    ap.add_argument("--verify", action="store_true",
+                    help="Rebuild the published offline audit from its manifest and compare digests")
     args = ap.parse_args()
+
+    if args.verify:
+        res = verify_manifest(args.manifest)
+        print(json.dumps(res, indent=2))
+        if res["status"] == "inputs_changed":
+            print(f"Inputs changed since {res['recorded_commit']}: {', '.join(res['changed_inputs'])}. "
+                  "The digest above is a re-estimate; regenerate the report to publish it.", file=sys.stderr)
+        sys.exit(0 if res["status"] == "reproduced" else 1)
 
     if args.offline:
         snap = json.loads(args.snapshot.read_text())
@@ -350,6 +430,9 @@ def main() -> None:
     if args.write_report:
         args.report.write_text(md)
         print(f"Wrote {args.report}")
+        if args.offline:
+            args.manifest.write_text(json.dumps(build_manifest(audit, args.snapshot), indent=2) + "\n")
+            print(f"Wrote {args.manifest}")
     else:
         print(md)
 

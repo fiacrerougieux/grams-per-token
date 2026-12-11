@@ -16,15 +16,18 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import statistics
 import sys
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 import grid
+import provenance
 import token_carbon as tc
 
 CONFIDENCE_RANK = {
@@ -1047,7 +1050,7 @@ def format_table(scores: list[EndpointScore], *, show_baselines: bool = True,
 # ----------------------------------------------------------------------------
 # Quality-floored multi-model routing (Lever 1: gCO2e per resolved task)
 # ----------------------------------------------------------------------------
-DECISION_LEDGER_VERSION = "1.0"
+DECISION_LEDGER_VERSION = "1.1"  # 1.1: per-record provenance (estimator version, code, input hashes)
 
 
 @dataclass
@@ -1516,6 +1519,7 @@ def log_decision(
     settleable = chosen_snap.get("energy_wh_mid") is not None and base_snap.get("energy_wh_mid") is not None
     rec = {
         "ledger_version": DECISION_LEDGER_VERSION,
+        "decision_id": uuid.uuid4().hex,
         "timestamp_utc": ts,
         "task": task,
         "prompt_tokens": prompt_tokens,
@@ -1533,6 +1537,7 @@ def log_decision(
         "arm": arm,
         "batch_requested": batch,
         "notes": list(notes or []),
+        "provenance": provenance.record(),
     }
     if settleable:
         c_div = _side_divisor(chosen_snap, metric)
@@ -1549,6 +1554,93 @@ def log_decision(
     with p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
     return rec
+
+
+EXECUTION_FIELDS = (
+    "request_id", "success", "accepted", "prompt_tokens", "completion_tokens", "cached_tokens",
+    "provider_name", "tag", "model", "metered_energy_wh", "metered_scope", "metered_attribution",
+    "metered_share", "metered_boundary", "metered_source", "metered_window_s",
+)
+
+
+def execution_from_openrouter(resp: dict) -> dict:
+    """Execution evidence from an OpenRouter chat completion response.
+
+    The cached-token count is kept only when the response states it (0 included), so settlement can
+    tell a cold prompt from one the provider did not report.
+    """
+    usage = resp.get("usage") or {}
+    choices = resp.get("choices") or []
+    finish = (choices[0].get("finish_reason") if choices else None) or ""
+    ex: dict = {
+        "request_id": resp.get("id"),
+        "success": bool(choices) and not resp.get("error") and finish != "error",
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "provider_name": resp.get("provider"),
+        "model": resp.get("model"),
+    }
+    details = usage.get("prompt_tokens_details") or {}
+    if details.get("cached_tokens") is not None:
+        ex["cached_tokens"] = details["cached_tokens"]
+    return {k: v for k, v in ex.items() if v is not None}
+
+
+def attach_execution(path: str | Path, execution: dict, *, decision_id: str | None = None) -> dict:
+    """Attach execution evidence to a logged decision and rewrite the ledger atomically.
+
+    decision_id picks the record; without it, the last record. A record that already holds execution
+    evidence is never overwritten: the evidence is appended as a new attempt (a copy of the decision
+    with a fresh decision_id and attempt_of), so retries and fallbacks all count toward the task.
+    Returns the record written.
+    """
+    unknown = sorted(set(execution) - set(EXECUTION_FIELDS))
+    if unknown:
+        raise ValueError(f"Unknown execution fields {unknown}; expected some of {list(EXECUTION_FIELDS)}")
+    if "request_id" not in execution or "success" not in execution:
+        raise ValueError("execution evidence needs at least request_id and success")
+    p = Path(path)
+    lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    recs = [json.loads(ln) for ln in lines]
+    if not recs:
+        raise ValueError(f"No decisions in {p}")
+    if decision_id is None:
+        idx = len(recs) - 1
+    else:
+        hits = [i for i, r in enumerate(recs) if r.get("decision_id") == decision_id]
+        if not hits:
+            raise ValueError(f"No decision {decision_id!r} in {p}")
+        idx = hits[0]
+    target = recs[idx]
+    if target.get("execution"):
+        new = {**target, "decision_id": uuid.uuid4().hex,
+               "attempt_of": target.get("attempt_of") or target.get("decision_id"),
+               "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+               "execution": dict(execution)}
+        recs.append(new)
+        out = new
+    else:
+        target["execution"] = dict(execution)
+        out = target
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    os.replace(tmp, p)
+    return out
+
+
+def dispatch_decision(chosen: EndpointScore, prompt: str, *, max_tokens: int,
+                      client=None) -> tuple[dict, dict]:
+    """Send one prompt to the chosen endpoint only (no fallbacks) and return (response, execution).
+
+    This is a paid OpenRouter call made with the caller's key.
+    """
+    client = client or tc.CarbonOpenRouter()
+    resp, _fp = client.chat(chosen.model, [{"role": "user", "content": prompt}],
+                            max_tokens=max_tokens, provider=chosen.provider_preference(),
+                            serving_regime=chosen.serving_regime, batch=chosen.batch)
+    ex = execution_from_openrouter(resp)
+    ex.setdefault("tag", chosen.tag)
+    return resp, ex
 
 
 def _settle_side_intensity(side: dict, at_iso: str | None, *, live_grid: bool) -> tuple[float, int, int]:
@@ -2039,9 +2131,28 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         "meter_readings_unused": dict(sorted(meter_unused.items())),
         "cache_not_reported": {k: (round(v, 6) if isinstance(v, float) else v) for k, v in cache_unk.items()},
     }
+    now_prov = provenance.record()
+    changed_files: set[str] = set()
+    n_inputs_changed = n_no_prov = 0
+    for e in entries:
+        if not e.get("provenance"):
+            n_no_prov += 1
+            continue
+        ch = provenance.changed_inputs(e["provenance"], now_prov)
+        if ch or e["provenance"].get("estimator_version") != now_prov["estimator_version"]:
+            n_inputs_changed += 1
+            changed_files.update(ch)
+    inputs_since_dispatch = {
+        "n_changed": n_inputs_changed,
+        "n_without_provenance": n_no_prov,
+        "changed_files": sorted(changed_files),
+        "estimator_version": now_prov["estimator_version"],
+        "code": now_prov["code"],
+    }
     return {
         "ledger_path": str(p),
         "n_decisions": len(entries),
+        "inputs_since_dispatch": inputs_since_dispatch,
         "n_settled": n_settled,
         "n_unsettleable": n_unsettleable,
         "n_executed": n_executed,
@@ -2103,6 +2214,14 @@ def format_settlement(rep: dict) -> str:
     if rep.get("settled_embodied_g"):
         lines.append(f"  Embodied difference      : {rep['settled_embodied_g']:+.4f} g")
     lines.append(f"  Combined settled delta   : {rep['settled_total_delta_g']:+.4f} g")
+    isd = rep.get("inputs_since_dispatch") or {}
+    if isd.get("n_changed"):
+        lines.append(f"  Inputs since dispatch    : {isd['n_changed']}/{rep['n_decisions']} decisions were logged with "
+                     f"different estimator inputs ({', '.join(isd['changed_files']) or 'estimator version'}); "
+                     "re-estimates use today's inputs, dispatch figures keep the logged ones")
+    if isd.get("n_without_provenance"):
+        lines.append(f"  Inputs since dispatch    : {isd['n_without_provenance']} decisions predate provenance "
+                     "(ledger 1.0); whether their inputs changed is unknown")
 
     oc = rep.get("outcomes")
     if oc:
@@ -2188,6 +2307,60 @@ if __name__ == "__main__":
         print(json.dumps(srep, indent=2) if sa.json else format_settlement(srep))
         raise SystemExit(0)
 
+    if len(sys.argv) >= 2 and sys.argv[1] == "record-execution":
+        rp = argparse.ArgumentParser(
+            prog="router.py record-execution",
+            description="Attach execution evidence (what actually ran) to a logged decision. A decision that "
+                        "already has evidence gets a new attempt record, so retries and fallbacks all count.")
+        rp.add_argument("ledger", help="JSONL decision ledger")
+        rp.add_argument("--decision-id", default=None, help="Decision to attach to (default: the last one)")
+        rp.add_argument("--from-response", default=None,
+                        help="OpenRouter chat completion JSON file: request id, tokens, cache count, provider")
+        rp.add_argument("--request-id", default=None)
+        g = rp.add_mutually_exclusive_group()
+        g.add_argument("--success", dest="success", action="store_true", default=None, help="The call succeeded")
+        g.add_argument("--failed", dest="success", action="store_false", help="The call failed")
+        g2 = rp.add_mutually_exclusive_group()
+        g2.add_argument("--accepted", dest="accepted", action="store_true", default=None,
+                        help="The result passed the task's acceptance check")
+        g2.add_argument("--rejected", dest="accepted", action="store_false",
+                        help="The result failed the task's acceptance check")
+        rp.add_argument("--prompt-tokens", type=int, default=None)
+        rp.add_argument("--completion-tokens", type=int, default=None)
+        rp.add_argument("--cached-tokens", type=int, default=None,
+                        help="Cached prompt tokens the provider reported; 0 for a cold prompt, omit if not reported")
+        rp.add_argument("--provider-name", default=None, help="Provider that actually served the call")
+        rp.add_argument("--tag", default=None, help="Endpoint tag that actually served the call")
+        rp.add_argument("--served-model", default=None, help="Model that actually served the call")
+        rp.add_argument("--metered-energy-wh", type=float, default=None, help="Measured energy for the call (Wh)")
+        rp.add_argument("--metered-scope", choices=["facility", "it", "gpu"], default=None)
+        rp.add_argument("--metered-attribution", choices=["request", "allocated", "shared_window"], default=None)
+        rp.add_argument("--metered-share", type=float, default=None, help="This request's share of a shared window")
+        rp.add_argument("--metered-boundary", default=None)
+        rp.add_argument("--metered-source", default=None)
+        rp.add_argument("--metered-window-s", type=float, default=None)
+        ra = rp.parse_args(sys.argv[2:])
+        ex: dict = {}
+        if ra.from_response:
+            ex.update(execution_from_openrouter(json.loads(Path(ra.from_response).read_text())))
+        flags = {
+            "request_id": ra.request_id, "success": ra.success, "accepted": ra.accepted,
+            "prompt_tokens": ra.prompt_tokens, "completion_tokens": ra.completion_tokens,
+            "cached_tokens": ra.cached_tokens, "provider_name": ra.provider_name, "tag": ra.tag,
+            "model": ra.served_model, "metered_energy_wh": ra.metered_energy_wh,
+            "metered_scope": ra.metered_scope, "metered_attribution": ra.metered_attribution,
+            "metered_share": ra.metered_share, "metered_boundary": ra.metered_boundary,
+            "metered_source": ra.metered_source, "metered_window_s": ra.metered_window_s,
+        }
+        ex.update({k: v for k, v in flags.items() if v is not None})
+        try:
+            rec = attach_execution(ra.ledger, ex, decision_id=ra.decision_id)
+        except ValueError as e:
+            rp.error(str(e))
+        kind = "new attempt of " + rec["attempt_of"] if rec.get("attempt_of") else "decision"
+        print(f"Recorded execution on {kind} {rec['decision_id']} in {ra.ledger}")
+        raise SystemExit(0)
+
     p = argparse.ArgumentParser(description="Rank OpenRouter endpoints for a model or quality-floored model set by full task carbon")
     p.add_argument("model", nargs="?", default=None, help="OpenRouter model id, e.g. openai/gpt-oss-120b (omit when using --models)")
     p.add_argument("--models", default=None, help="Comma-separated open-weight models for quality-floored multi-model routing (Lever 1)")
@@ -2196,6 +2369,11 @@ if __name__ == "__main__":
     p.add_argument("--quality-map", default=None, help="Custom quality overrides: model=score,model2=score2")
     p.add_argument("--baseline-model", default=None, help="Reference baseline model for physical savings delta and --log-decision")
     p.add_argument("--log-decision", default=None, help="Append this routing decision to a settleable JSONL ledger (verify later with `router.py settle`)")
+    p.add_argument("--task-id", default=None, help="With --log-decision: groups attempts at one piece of work")
+    p.add_argument("--arm", default=None, help="With --log-decision: trial arm label, to compare policies per accepted result")
+    p.add_argument("--dispatch", default=None, metavar="PROMPT",
+                   help="Send PROMPT to the top-ranked endpoint only (paid OpenRouter call with your key, max "
+                        "--out-tokens) and log the observed usage as execution evidence (needs --log-decision)")
     p.add_argument("--host", default="https://openrouter.ai",
                    help="OpenRouter host (https://openrouter.ai, https://eu.openrouter.ai, https://us.openrouter.ai)")
     p.add_argument("--strategy", choices=["high", "mid", "low"], default="high",
@@ -2252,7 +2430,7 @@ if __name__ == "__main__":
         if a.log_decision and q_res["routes"]:
             best_r = q_res["routes"][0]
             base_r = next((r for r in q_res["routes"] if r.model == q_res.get("baseline_model")), best_r)
-            log_decision(
+            logged = log_decision(
                 a.log_decision,
                 best_r.endpoint,
                 baseline=base_r.endpoint,
@@ -2264,8 +2442,10 @@ if __name__ == "__main__":
                 baseline_quality=base_r.quality_score,
                 include_embodied=a.include_embodied,
                 metric="per_resolved",
+                task_id=a.task_id, arm=a.arm, batch=a.batch,
                 notes=["forecast: no request was dispatched by router.py; attach execution evidence to settle as realised"],
             )
+            print(f"Logged decision {logged['decision_id']} to {a.log_decision}", file=sys.stderr)
         if a.json:
             payload = {**q_res, "routes": [asdict(r) for r in q_res["routes"]]}
             print(json.dumps(payload, indent=2))
@@ -2275,6 +2455,8 @@ if __name__ == "__main__":
 
     if not a.model:
         p.error("Provide a model id, pass --models m1,m2,..., or run `router.py settle <ledger.jsonl>`.")
+    if a.dispatch and not a.log_decision:
+        p.error("--dispatch records what ran, so it needs --log-decision LEDGER")
 
     cap_excl: list = []
     ranked = rank_model(
@@ -2295,7 +2477,7 @@ if __name__ == "__main__":
         # Baseline is OpenRouter carbon-blind median endpoint when single-model routing.
         by_mid = sorted(ranked, key=lambda s: (s.carbon_g_mid is None, s.carbon_g_mid or float("inf"), s.tag))
         base_ep = by_mid[len(by_mid) // 2]
-        log_decision(
+        logged = log_decision(
             a.log_decision,
             ranked[0],
             baseline=base_ep,
@@ -2304,9 +2486,23 @@ if __name__ == "__main__":
             cached_tokens=a.cached_tokens,
             include_embodied=a.include_embodied,
             metric="per_attempt",
-            notes=["single-model routing baseline: median active endpoint",
-                   "forecast: no request was dispatched by router.py; attach execution evidence to settle as realised"],
+            task_id=a.task_id, arm=a.arm, batch=a.batch,
+            notes=["single-model routing baseline: median active endpoint"]
+            + ([] if a.dispatch else
+               ["forecast: no request was dispatched by router.py; attach execution evidence to settle as realised"]),
         )
+        if not a.dispatch:
+            print(f"Logged decision {logged['decision_id']} to {a.log_decision}; attach what ran with "
+                  "`router.py record-execution`", file=sys.stderr)
+        if a.dispatch:
+            resp, ex = dispatch_decision(ranked[0], a.dispatch, max_tokens=a.out_tokens)
+            rec = attach_execution(a.log_decision, ex)
+            print(f"Dispatched to {ranked[0].tag}: request {ex.get('request_id')}, "
+                  f"{ex.get('prompt_tokens')} in / {ex.get('completion_tokens')} out tokens; "
+                  f"logged as decision {rec['decision_id']}", file=sys.stderr)
+            if not a.json:
+                msg = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                print(msg.strip(), "\n", file=sys.stderr)
     if a.json:
         if a.compare_baselines:
             print(json.dumps({"baselines": compare_policies(ranked, strategy=a.strategy),

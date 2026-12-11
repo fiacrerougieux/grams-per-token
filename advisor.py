@@ -18,7 +18,10 @@ shifts:
      and trim excessive tool-loop turns via early stopping.
   6. Batch / flex tiers (physical): shift non-interactive bulk workloads onto
      async batch APIs (higher serving batch, lower idle overhead, ~50% cheaper).
-  7. Provider & grid routing (attributional): shown separately with explicit
+  7. Avoidable calls (physical, observed): exact repeats of an earlier request
+     (same model, same prompt hash) and session turns after the task already
+     passed its acceptance check, when the logs record either.
+  8. Provider & grid routing (attributional): shown separately with explicit
      capacity-backfill caveat (Scope 2 demand signal, not guaranteed abatement).
 
 Zero third-party dependencies (Python stdlib only).
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import statistics
@@ -194,6 +198,12 @@ class NormalizedCall:
     # False when the record carries no cached-token count at all. Such a call is scored as
     # uncached (the upper estimate) but is never counted as an observed cache miss.
     cache_observed: bool = True
+    # Avoidable-call evidence. prompt_hash comes from a logged hash or is computed locally from the
+    # logged messages/prompt (the text never leaves this process). accepted is the task's acceptance
+    # outcome when the log records it; failed marks an errored or cancelled call.
+    prompt_hash: str | None = None
+    accepted: bool | None = None
+    failed: bool = False
 
 
 @dataclass
@@ -398,6 +408,15 @@ def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
     # One normalised form for every later use: an aware UTC ISO timestamp.
     created_s = datetime.fromtimestamp(ts_s, tz=timezone.utc).isoformat() if ts_s is not None else None
 
+    p_hash = _first_present(rec, ("prompt_hash", "request_hash", "input_hash"))
+    if p_hash is None:
+        body = _first_present(rec, ("messages", "prompt", "input"))
+        if body not in (None, ""):
+            p_hash = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    acc_raw = _first_present(rec, ("accepted", "task_accepted", "tests_passed", "acceptance_passed"))
+    accepted = None if acc_raw in (None, "") else _to_bool(acc_raw)
+    failed = bool(rec.get("error")) or _to_bool(_first_present(rec, ("cancelled", "canceled", "failed")) or False)
+
     sess = _first_present(rec, ("session_id", "conversation_id", "trace_id", "thread_id"))
     quant = _first_present(rec, ("quantization", "precision"))
     hw = _first_present(rec, ("hardware", "gpu"))
@@ -422,6 +441,9 @@ def normalize_record(rec: dict[str, Any], idx: int = 0) -> NormalizedCall:
         generation_time_ms=_to_float(_first_present(rec, ("generation_time", "generation_time_ms"))),
         streamed=_to_bool(_first_present(rec, ("streamed", "is_streamed"))),
         batch_eligible=_to_bool(_first_present(rec, ("batch_eligible", "async", "non_interactive"))),
+        prompt_hash=str(p_hash).strip() if p_hash not in (None, "") else None,
+        accepted=accepted,
+        failed=failed,
     )
 
 
@@ -1054,6 +1076,47 @@ def analyze_logs(
                 ag_wh += sc.energy_wh_mid
 
     # ------------------------------------------------------------------
+    # Lever: Avoidable calls (observed in the logs, never inferred)
+    # ------------------------------------------------------------------
+    av_g_mid = av_g_lo = av_g_hi = av_wh = 0.0
+    av_cost = 0.0
+    av_has_cost = False
+    av_repeat: list[int] = []
+    av_after: list[int] = []
+    seen_ok: dict[tuple[str, str], int] = {}
+    for sc in sorted(scored, key=lambda s: (s.call.timestamp_s if s.call.timestamp_s is not None
+                                            else float(s.call.idx), s.call.idx)):
+        c = sc.call
+        if not c.prompt_hash:
+            continue
+        k = (c.model, c.prompt_hash)
+        if k in seen_ok:
+            av_repeat.append(c.idx)
+        elif not c.failed:
+            seen_ok[k] = c.idx   # a failed call is a reason to resend, so it is not the original
+    for sess in sessions:
+        if len(sess) < 2 or not sess[0].call.session_id:
+            continue
+        done = next((i for i, sc in enumerate(sess) if sc.call.accepted), None)
+        if done is not None:
+            av_after += [sc.call.idx for sc in sess[done + 1:]]
+    av_idx = set(av_repeat) | set(av_after)
+    for sc in scored:
+        if sc.call.idx not in av_idx:
+            continue
+        call_dropped.add(sc.call.idx)
+        av_g_mid += sc.carbon_g_mid
+        av_g_lo += sc.carbon_g_low
+        av_g_hi += sc.carbon_g_high
+        av_wh += sc.energy_wh_mid
+        if sc.call.cost_usd is not None:
+            av_has_cost = True
+            av_cost += sc.call.cost_usd
+    n_hashed = sum(1 for sc in scored if sc.call.prompt_hash)
+    n_acc_sessions = sum(1 for sess in sessions
+                         if sess and sess[0].call.session_id and any(sc.call.accepted is not None for sc in sess))
+
+    # ------------------------------------------------------------------
     # Lever 4: Async batch / flex tiers (physical: larger batch + zero idle)
     # ------------------------------------------------------------------
     batch_g_mid = batch_g_lo = batch_g_hi = batch_wh = 0.0
@@ -1288,6 +1351,30 @@ def analyze_logs(
             details={"eligible_calls": batch_affected},
         ))
 
+    if av_g_mid > 0:
+        parts = []
+        if av_repeat:
+            parts.append(f"{len(av_repeat)} repeated an earlier request exactly (same model and prompt hash)")
+        if av_after:
+            parts.append(f"{len(av_after)} ran after their session's task had passed its acceptance check")
+        levers.append(LeverFinding(
+            lever="avoidable_calls",
+            title="Avoidable calls (repeats and post-acceptance turns)",
+            kind="physical",
+            affected_calls=len(av_idx),
+            saved_g_mid=av_g_mid,
+            saved_g_low=av_g_lo,
+            saved_g_high=av_g_hi,
+            saved_pct=_pct(av_g_mid),
+            saved_energy_wh=av_wh,
+            saved_usd=round(av_cost, 6) if av_has_cost else None,
+            summary=f"{len(av_idx)}/{len(scored)} calls look avoidable: " + "; ".join(parts) + ".",
+            recommendation=("Serve exact repeats from an application-side response cache (unless the repeat is "
+                            "deliberate sampling, such as best-of-n) and stop agent loops once the task's "
+                            "acceptance check passes."),
+            details={"repeat_calls": sorted(av_repeat), "post_acceptance_calls": sorted(av_after),
+                     "calls_with_prompt_hash": n_hashed, "sessions_with_acceptance": n_acc_sessions},
+        ))
     # Rank physical levers largest-first; always append attributional provider routing clearly separated at the end.
     levers.sort(key=lambda x: x.saved_g_mid, reverse=True)
     if attr_g_mid > 0:
@@ -1326,6 +1413,10 @@ def analyze_logs(
                     f"the footprint would be {tot_g_mid - unk_cache_g_mid:.3f} g, not {tot_g_mid:.3f} g; "
                     f"that {unk_cache_g_mid:.3f} g is not counted as a caching saving.")
         notes.append(msg)
+    if not n_hashed and not n_acc_sessions:
+        notes.append("Avoidable calls not checked: the logs carry no prompt hash or messages (for repeats) and no "
+                     "per-call acceptance outcome with a session id (for turns after the task passed). Add "
+                     "`prompt_hash` and `accepted` fields to check them.")
     notes.append("Individual levers can overlap; use the stacking-safe combined physical total rather than summing levers directly.")
 
     return AdvisorReport(

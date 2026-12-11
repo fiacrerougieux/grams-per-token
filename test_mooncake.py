@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
 
 import replay_mooncake as rm  # noqa: E402
+import stay_or_switch as sos  # noqa: E402
 
 # reports/Comparable repositories and validation experiments.md, section 3.
 PUBLISHED = {
@@ -54,6 +55,41 @@ class MooncakeReplay(unittest.TestCase):
         self.assertEqual(rm.replay(reqs, 1, 60)["reused_tokens"], 2 * 512)   # third has expired
         self.assertEqual(rm.replay(reqs, 2, None)["reused_tokens"], 2 * 512)  # 1st and 3rd share a cache
         self.assertAlmostEqual(rm.replay(reqs, 1, None)["reused_pct"], 100 * 2048 / total)
+
+
+class StayOrSwitch(unittest.TestCase):
+    """The router's per-request cold-switch charge against trace-measured reuse after a switch."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.res = sos.run(lifetimes=(None, 10))
+
+    def _row(self, trace, life):
+        return {r["lifetime_s"]: r for r in self.res["traces"][trace]["by_lifetime"]}[life]
+
+    def test_offline_and_reproducible_counts(self):
+        self.assertEqual(self.res["n_models"], 17)
+        self.assertEqual(self.res["snapshot_checked"], "2026-12-05")
+        for trace in ("conversation", "toolagent"):
+            self.assertEqual(self._row(trace, None)["pairs"], 97)
+            self.assertEqual(self._row(trace, None)["contested"], 71)
+        self.assertEqual(self._row("toolagent", None)["router_stay_contested"], 13)
+        self.assertEqual(self._row("toolagent", 10)["router_stay_contested"], 12)
+        self.assertEqual(self._row("toolagent", 10)["trace_stay_contested"], 0)
+        self.assertEqual(self._row("conversation", 10)["router_stay_contested"], 0)
+
+    def test_router_assumption_keeps_more_sessions_than_trace_reuse(self):
+        for trace in ("conversation", "toolagent"):
+            for life in (None, 10):
+                r = self._row(trace, life)
+                self.assertGreaterEqual(r["router_stay_contested"], r["trace_stay_contested"], (trace, life))
+
+    def test_ties_on_carbon_stay(self):
+        class S:
+            def __init__(self, tag, g):
+                self.tag, self.carbon_g_high, self.carbon_g_mid, self.carbon_g_low = tag, g, g, g
+        self.assertEqual(sos._choose(S("inc", 1.0), [S("a", 1.0), S("b", 2.0)], "high"), ("inc", True))
+        self.assertEqual(sos._choose(S("inc", 1.0), [S("a", 0.9)], "high"), ("a", False))
 
 
 if __name__ == "__main__":

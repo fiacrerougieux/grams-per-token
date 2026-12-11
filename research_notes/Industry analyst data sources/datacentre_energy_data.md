@@ -17,7 +17,14 @@ These sources give regional or national averages: PUE by region and operator typ
 
 **LBNL US Data Center Energy Usage Report (2024) and 2025 Update (published June 2026)**
 - The 2024 report (Dec 19, 2024), mandated by the Energy Act of 2020, gives US data-centre use of 58 TWh (2014) → 176 TWh (2023), projected 325–580 TWh by 2028 — [DOE release](https://www.energy.gov/articles/doe-releases-new-report-evaluating-increase-electricity-demand-data-centers); [LBNL PDF](https://eta-publications.lbl.gov/sites/default/files/2024-12/us_data_center_energy_usage_report_lbnl-2001637.pdf)
-- **2025 Update, LBNL-2001758, dated 06/2026** (Smith, Hubbard, Newkirk et al.): a bottom-up model from equipment shipments and per-device energy, estimating data centres could reach 11.8% of US electricity by 2030 — [LBNL publication record](https://eta-publications.lbl.gov/publications/united-states-data-center-energy-2025?stream=top); [DOE document page](https://www.energy.gov/documents/united-states-data-center-energy-usage-report-2025-update) [snippet only; I did not read the PDF, so its PUE/WUE tables are unconfirmed]
+- **2025 Update, LBNL-2001758, dated 06/2026** (Smith, Hubbard, Newkirk, Ganeshalingam, Holecek, Sartor, Mills & Shehabi), a bottom-up model built from equipment shipments and per-device energy — [LBNL publication record](https://eta-publications.lbl.gov/publications/united-states-data-center-energy-2025?stream=top); [DOE PDF](https://www.energy.gov/documents/united-states-data-center-energy-usage-report-2025-update); DOI https://doi.org/10.71468/P1RP4F. PDF read 11 Dec 2026; page numbers are the report's own.
+  - 2024 use: **192 TWh, 4.7% of US electricity**, "at the low end of the estimated range in the 2024 Report". The downward revision comes from fewer GPU shipments in 2023–24 and revised power assumptions for AI inference servers (p. 7).
+  - 2030: Reference Case **649 TWh (11.8%)**; compounded range **521–843 TWh (9.5–15.3%)**. The 2024 report gave 6.7–12.0% by 2028 (abstract).
+  - **PUE:** "an average national PUE of **1.145 in 2024 for facilities serving AI equipment**, declining modestly to 1.136 in 2030" (s. 3.5). The national average across all data centres went from **1.55 (2018) to 1.45 (2024)**, reaching **1.36 in 2030** in the Reference Case, "primarily" because more server energy runs in liquid-cooled AI facilities (s. 3.6, p. 23–24). PUE is held fixed across scenarios. The text gives no PUE split by class beyond this; the class assumptions stay as in the 2024 report.
+  - **Inference utilisation (Table 1, s. 3.4.3):** AI inference servers average **20% utilisation by 2030** (High Inference Energy scenario: 30%), down from **40%** in the 2024 report, because "inference workloads are largely user-facing … requiring systems to be provisioned for peak usage". Training: 80% (75–85%). LBNL says there is still "a lack of verifiable data" on inference utilisation.
+  - **Idle power (s. 3.4.2):** AI servers at **20% of rated power** when idle (sensitivity 30%). Industry experts suggested up to 50% for latency-sensitive inference; a chip-maker architect confirmed 20%.
+  - Accelerator lifetime: 5 years (sensitivity 4, range 4–5.5).
+  - **No WUE figures** appear in the text.
 - Free, US-government work. Granularity is national, split by data-centre class (hyperscale, colo, enterprise, etc.) and by GPU vs CPU servers. The 2024 report's PUE/WUE-by-class assumptions are the most defensible public US priors (from prior knowledge of the 2024 report, not re-verified this session).
 
 **EPRI**
@@ -42,7 +49,7 @@ These sources give regional or national averages: PUE by region and operator typ
 
 ### Gaps
 - Whether IEA released a 2026 Observatory data refresh. Not confirmed.
-- The exact PUE/WUE assumptions in the LBNL 2025 Update. PDF not read.
+- LBNL 2025 Update: PDF read (see Q1). It gives no WUE and no class-level PUE table; those remain the 2024 report's, which has not been re-read.
 - EPRI 2025–26 products were not verified.
 - Whether EIA-872 microdata will be published per facility or only aggregated. Not stated in sources found.
 
