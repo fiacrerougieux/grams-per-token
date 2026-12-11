@@ -25,7 +25,9 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
+import re
 import statistics
 import sys
 import time
@@ -42,13 +44,16 @@ HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 SIZES_FILE = DATA / "closed_model_sizes.json"
 PRICES_FILE = DATA / "list_prices.json"
+SPEEDS_FILE = DATA / "model_speeds.json"
 TEMPLATE_FILE = DATA / "report_template.html"
 REPORT_VERSION = "0.1.0"
 # Bump when the per-call estimate payload or its rules change; cached estimates under another key are ignored.
-ESTIMATE_RULES = "1"
+ESTIMATE_RULES = "3"
 
 SIZES = json.loads(SIZES_FILE.read_text(encoding="utf-8"))
 PRICES = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
+SPEEDS = json.loads(SPEEDS_FILE.read_text(encoding="utf-8"))
+MIN_TIMED_OUT = 200             # calls with fewer output tokens are too short to time generation
 
 # Lever settings (stated in the report beside each saving).
 CONTEXT_CAP = 100_000           # prompt tokens a compacted context is assumed to keep
@@ -61,7 +66,7 @@ def method_key() -> str:
     """Changes whenever anything that decides an estimate changes, so stale cached estimates are not reused."""
     parts = {"rules": ESTIMATE_RULES, "inputs": provenance.input_hashes(),
              "code": {f: provenance.file_sha256(HERE / f) for f in ("token_carbon.py", "grid.py")},
-             "sizes": provenance.file_sha256(SIZES_FILE)}
+             "sizes": provenance.file_sha256(SIZES_FILE), "speeds": provenance.file_sha256(SPEEDS_FILE)}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -75,10 +80,13 @@ def is_published(model: str) -> bool:
 
 
 def size_tier(model: str) -> str:
-    """Tier for a closed model: explicit entry, else list output price, else 'unknown'."""
+    """Tier for a closed model: explicit entry, else a family pattern, else list output price, else 'unknown'."""
     explicit = SIZES["models"].get(model)
     if explicit:
         return explicit
+    for fam in SIZES.get("families", []):
+        if re.match(fam["pattern"], model):
+            return fam["tier"]
     p = list_price(model)
     if p and p.get("output") is not None:
         rule = SIZES["price_rule"]
@@ -90,9 +98,38 @@ def size_tier(model: str) -> str:
     return "unknown"
 
 
-def tier_pairs(tier: str) -> dict[str, tuple[float, float]]:
+def size_floor(model: str | None) -> float | None:
+    """Published lower bound on a model's total parameters (billions), if any."""
+    if not model:
+        return None
+    floors = SIZES.get("floors", {})
+    return floors.get(model) or floors.get(tc.resolve_model_id(model))
+
+
+def tier_pairs(tier: str, model: str | None = None) -> dict[str, tuple[float, float]]:
+    """(total_b, active_b) at low, mid and high; totals below the model's published floor are raised to it."""
     t = SIZES["tiers"][tier]
-    return {k: tuple(t[k]) for k in ("low", "mid", "high")}
+    floor = size_floor(model) or 0
+    return {k: (max(t[k][0], floor), t[k][1]) for k in ("low", "mid", "high")}
+
+
+# Token types for the "what you paid for" split, same order for carbon and cost: fresh input, cache writes,
+# cache reads, output (reasoning included). Carbon comes from footprint()'s mid split by token type; a cache
+# write is processed like fresh input, so footprint()'s uncached share is divided between the two by tokens.
+SPLIT_KEYS = ("input_uncached", "input_cached", "output", "reasoning")
+SPLIT_TYPES = ("fresh", "cache_write", "cache_read", "output")
+
+
+def cost_split(c: ui.Call) -> list[float] | None:
+    """List-price USD by token type: fresh input, cache write, cache read, output (reasoning is billed as output)."""
+    p = list_price(c.model)
+    if not p:
+        return None
+    uncached = max(0, c.tokens_prompt - c.tokens_cached - c.tokens_cache_write)
+    cr = p["cache_read"] if p.get("cache_read") is not None else p["input"]
+    cw = p["cache_write"] if p.get("cache_write") is not None else p["input"]
+    return [uncached * p["input"] / 1e6, c.tokens_cache_write * cw / 1e6, c.tokens_cached * cr / 1e6,
+            c.tokens_out * p["output"] / 1e6]
 
 
 def call_cost(c: ui.Call) -> tuple[float | None, str]:
@@ -102,12 +139,47 @@ def call_cost(c: ui.Call) -> tuple[float | None, str]:
     p = list_price(c.model)
     if not p:
         return None, "unpriced"
-    uncached = max(0, c.tokens_prompt - c.tokens_cached - c.tokens_cache_write)
-    cr = p["cache_read"] if p.get("cache_read") is not None else p["input"]
-    cw = p["cache_write"] if p.get("cache_write") is not None else p["input"]
-    usd = (uncached * p["input"] + c.tokens_cached * cr + c.tokens_cache_write * cw
-           + c.tokens_out * p["output"]) / 1e6
-    return usd, "list"
+    return sum(cost_split(c)), "list"
+
+
+# --- generation speed -----------------------------------------------------------
+def speed_table(calls: list[ui.Call]) -> dict[str, dict]:
+    """Seconds per output token for each model: the median of its timed calls in these logs, else a public figure."""
+    per: dict[str, list[float]] = defaultdict(list)
+    for c in calls:
+        if c.generation_time_ms and c.tokens_out >= MIN_TIMED_OUT:
+            per[c.model].append(c.generation_time_ms / 1000 / c.tokens_out)
+    out: dict[str, dict] = {}
+    for m in {c.model for c in calls}:
+        if len(per[m]) >= 5:
+            spt = statistics.median(per[m])
+            out[m] = {"s_per_tok": spt, "tps": round(1 / spt), "source": "your timed calls", "n": len(per[m])}
+        elif (pub := SPEEDS["models"].get(m) or SPEEDS["models"].get(tc.resolve_model_id(m))):
+            out[m] = {"s_per_tok": 1 / pub["tps"], "tps": pub["tps"], "source": pub["source"], "n": 0}
+    return out
+
+
+def fill_speeds(calls: list[ui.Call], table: dict[str, dict]) -> tuple[list[ui.Call], dict[str, int]]:
+    """Give untimed calls a duration from their model's speed; returns the calls and how each was timed."""
+    from dataclasses import replace
+    out, how = [], defaultdict(int)
+    for c in calls:
+        if c.generation_time_ms:
+            how["timed"] += 1
+            out.append(c)
+        elif c.model in table and c.tokens_out > 0:
+            how["model speed"] += 1
+            out.append(replace(c, generation_time_ms=round(c.tokens_out * table[c.model]["s_per_tok"] * 1000, 1)))
+        else:
+            how["estimator default"] += 1
+            out.append(c)
+    return out, dict(how)
+
+
+def speed_key(table: dict[str, dict]) -> str:
+    """Part of the cache key: estimates change when a model's speed changes by more than about 5%."""
+    snap = {m: round(math.log(v["s_per_tok"]) / math.log(1.05)) for m, v in sorted(table.items())}
+    return hashlib.sha256(json.dumps(snap, sort_keys=True).encode()).hexdigest()[:8]
 
 
 # --- estimation ------------------------------------------------------------------
@@ -126,6 +198,11 @@ def _gen(c: ui.Call, v: dict) -> tuple[dict, dict]:
     return gen, {"prompt_tokens_details": {"cache_write_tokens": write}}
 
 
+def _usage_frac(f: tc.Footprint) -> float:
+    tot = f.usage_g_mid + f.embodied_g
+    return f.usage_g_mid / tot if tot > 0 else 0.0
+
+
 def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = True) -> dict:
     """Low/mid/high usage gCO2e and Wh for one call (or a what-if variant of it)."""
     v = variant or {}
@@ -137,7 +214,7 @@ def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = Tr
             kind, tier, pairs = "published", None, None
         else:
             tier = v.get("tier") or size_tier(c.model)
-            pairs = tier_pairs(tier)
+            pairs = tier_pairs(tier, c.model)
             runs = {k: tc.footprint(gen, total_b=p[0], active_b=p[1], usage=usage, offline=offline)
                     for k, p in pairs.items()}
             kind = "estimated"
@@ -146,7 +223,9 @@ def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = Tr
     m = runs["mid"]
     out = {"lo": runs["low"].usage_g_low, "mid": m.usage_g_mid, "hi": runs["high"].usage_g_high,
            "wh_lo": runs["low"].energy_wh_low, "wh_mid": m.energy_wh, "wh_hi": runs["high"].energy_wh_high,
-           "emb": m.embodied_g, "kind": kind, "tier": tier}
+           "emb": m.embodied_g, "kind": kind, "tier": tier,
+           # footprint()'s split shares usage + embodied grams; keep only the usage part
+           "split": [m.token_split_g.get(k, 0.0) * _usage_frac(m) for k in SPLIT_KEYS]}
     if not v:
         out["zones"] = sorted({z["zone"]: z for z in m.zones if z.get("carbonIntensity") is not None})
         out["grid"] = {z["zone"]: [round(z["carbonIntensity"], 1), z.get("source")] for z in m.zones
@@ -296,17 +375,26 @@ def _week(d: date) -> date:
 
 
 def _blank() -> dict:
-    return {"calls": 0, "lo": 0.0, "mid": 0.0, "hi": 0.0, "emb": 0.0, "wh_mid": 0.0, "usd": 0.0,
-            "usd_calls": 0, "prompt": 0, "cached": 0, "write": 0, "out": 0, "reasoning": 0}
+    return {"calls": 0, "lo": 0.0, "mid": 0.0, "hi": 0.0, "emb": 0.0, "wh_lo": 0.0, "wh_mid": 0.0, "wh_hi": 0.0,
+            "usd": 0.0, "usd_calls": 0, "prompt": 0, "cached": 0, "write": 0, "out": 0, "reasoning": 0,
+            "g_split": [0.0] * len(SPLIT_TYPES), "usd_split": [0.0] * len(SPLIT_TYPES)}
 
 
-def _add(acc: dict, c: ui.Call, e: dict, usd: float | None) -> None:
+def _add(acc: dict, c: ui.Call, e: dict, usd: float | None, usd_split: list[float] | None = None) -> None:
     acc["calls"] += 1
-    for k in ("lo", "mid", "hi", "emb", "wh_mid"):
+    for k in ("lo", "mid", "hi", "emb", "wh_lo", "wh_mid", "wh_hi"):
         acc[k] += e[k]
+    sp = e.get("split")
+    if sp:
+        uncached = max(0, c.tokens_prompt - c.tokens_cached - c.tokens_cache_write)
+        w = c.tokens_cache_write / (uncached + c.tokens_cache_write) if c.tokens_cache_write else 0.0
+        for i, v in enumerate((sp[0] * (1 - w), sp[0] * w, sp[1], sp[2] + sp[3])):
+            acc["g_split"][i] += v
     if usd is not None:
         acc["usd"] += usd
         acc["usd_calls"] += 1
+    for i, v in enumerate(usd_split or ()):
+        acc["usd_split"][i] += v
     acc["prompt"] += c.tokens_prompt
     acc["cached"] += c.tokens_cached
     acc["write"] += c.tokens_cache_write
@@ -326,7 +414,7 @@ def _round(obj):
 
 def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict], *, sources: list[dict],
                  skipped: dict, names: dict[str, str] | None, share: bool, notes: list[str],
-                 method: str) -> dict:
+                 method: str, speeds: dict[str, dict] | None = None, timing: dict[str, int] | None = None) -> dict:
     total = _blank()
     by_day: dict[date, dict] = defaultdict(_blank)
     by_week: dict[date, dict] = defaultdict(_blank)
@@ -347,18 +435,19 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
             continue
         usd, basis = call_cost(c)
         cost_basis[basis] += 1
+        us = cost_split(c) if basis == "list" else None
         d = _local_day(c.created_at)
-        _add(total, c, e, usd)
+        _add(total, c, e, usd, us)
         if d:
             first = min(first or d, d)
             last = max(last or d, d)
-            _add(by_day[d], c, e, usd)
-            _add(by_week[_week(d)], c, e, usd)
-        _add(by_model[c.model], c, e, usd)
-        _add(by_project[c.project_hash], c, e, usd)
-        _add(by_agent[c.agent], c, e, usd)
+            _add(by_day[d], c, e, usd, us)
+            _add(by_week[_week(d)], c, e, usd, us)
+        _add(by_model[c.model], c, e, usd, us)
+        _add(by_project[c.project_hash], c, e, usd, us)
+        _add(by_agent[c.agent], c, e, usd, us)
         sk = (c.agent, c.session_hash)
-        _add(sessions[sk], c, e, usd)
+        _add(sessions[sk], c, e, usd, us)
         sm = sess_meta.setdefault(sk, {"start": c.created_at, "project": c.project_hash, "models": defaultdict(int)})
         if c.created_at and (not sm["start"] or c.created_at < sm["start"]):
             sm["start"] = c.created_at
@@ -403,9 +492,11 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
                "hardware": sorted(x for x in mm["hw"] if x),
                "located_calls": mm["located"],
                "data_quality": {k: round(statistics.median(v)) for k, v in mm["dq"].items()},
-               "price": list_price(m)}
+               "price": list_price(m),
+               "speed": {k: v for k, v in (speeds or {}).get(m, {}).items() if k != "s_per_tok"} or None}
         if mm["kind"] == "estimated":
-            row["sizes"] = {k: list(v) for k, v in tier_pairs(mm["tier"]).items()}
+            row["sizes"] = {k: list(v) for k, v in tier_pairs(mm["tier"], m).items()}
+            row["size_floor_b"] = size_floor(m)
         models_out.append(row)
 
     sess_out = []
@@ -428,6 +519,17 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
         "version": {"report": REPORT_VERSION, "estimator": provenance.record().get("estimator_version"), "method_key": method,
                     "sizes": SIZES["_meta"]["version"], "prices_as_of": PRICES["_meta"]["as_of"]},
         "share": share,
+        "split_types": list(SPLIT_TYPES),
+        "timing": timing or {},
+        "basis": [
+            "Location-based: each provider region's grid average "
+            + ("for the hour of the call where available" if method.endswith("-online") else "for the year")
+            + "; renewable-energy claims are not subtracted.",
+            "Attributional: a call's share of server energy is set by its own tokens; servers' idle and spare "
+            "capacity is spread over calls through a fixed overhead band.",
+            "Embodied hardware and model training are not in the range.",
+            f"Method key {method}.",
+        ],
         "range": {"first": (str(_week(first)) if share else str(first)) if first else None,
                   "last": (str(_week(last)) if share else str(last)) if last else None},
         "sources": sources,
@@ -449,6 +551,8 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
         "size_table": {"meta": {k: SIZES["_meta"][k] for k in ("status", "caveat", "how_a_model_gets_a_tier",
                                                                 "open_weight_anchors", "other_reference_points")},
                        "price_rule": SIZES["price_rule"],
+                       "families": SIZES.get("families", []),
+                       "floors_source": SIZES["_meta"].get("floors_source"),
                        "tiers": {t: SIZES["tiers"][t] for t in used_tiers}},
         "excluded": ["model training (amortised training is a separate line in grams-per-token, not added here)",
                      "cooling water", "network transfer", "your own computer and screen",
@@ -507,6 +611,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="OpenRouter Activity CSV or generation JSON/JSONL export (repeatable)")
     ap.add_argument("--no-claude", action="store_true", help="skip Claude Code logs")
     ap.add_argument("--no-codex", action="store_true", help="skip Codex logs")
+    ap.add_argument("--gemini-dir", action="append", default=[], help="Gemini CLI tmp folder (repeatable)")
+    ap.add_argument("--antigravity-dir", action="append", default=[],
+                    help="Antigravity CLI brain folder (repeatable)")
+    ap.add_argument("--no-gemini", action="store_true", help="skip Gemini CLI logs")
+    ap.add_argument("--no-antigravity", action="store_true", help="skip Antigravity CLI logs")
     ap.add_argument("--claude-provider", default="Anthropic",
                     help="who served your Claude Code calls, as named in data/provider_zones.json "
                          "(for example 'Amazon Bedrock' or 'Google'); default Anthropic")
@@ -536,6 +645,15 @@ def main(argv: list[str] | None = None) -> int:
         dirs = [Path(d).expanduser() for d in a.codex_dir] or ui.codex_dirs()
         found["codex"] = ui.session_files(dirs)
         summaries.append(ui.summarise("codex", dirs, found["codex"]))
+    for agent, flag, given, default in (("gemini-cli", a.no_gemini, a.gemini_dir, ui.gemini_dirs),
+                                        ("antigravity", a.no_antigravity, a.antigravity_dir, ui.antigravity_dirs)):
+        if flag:
+            continue
+        dirs = [Path(d).expanduser() for d in given] or default()
+        files = ui.session_files(dirs, agent)
+        if files or given:
+            found[agent] = files
+            summaries.append(ui.summarise(agent, dirs, files))
     if a.openrouter_csv:
         found["openrouter"] = [Path(p).expanduser() for p in a.openrouter_csv]
         summaries.append(ui.summarise("openrouter", [p.parent for p in found["openrouter"]], found["openrouter"]))
@@ -572,7 +690,9 @@ def main(argv: list[str] | None = None) -> int:
         print("No model calls in the selected logs and dates.", file=sys.stderr)
         return 1
 
-    method = method_key() + ("-online" if a.online else "")
+    speeds = speed_table(calls)
+    calls, timing = fill_speeds(calls, speeds)
+    method = method_key() + "-" + speed_key(speeds) + ("-online" if a.online else "")
     prog = lambda n: print(f"\r  estimated {n:,} calls", end="", file=sys.stderr)   # noqa: E731
     base = estimate_all(store, calls, method=method, offline=not a.online, progress=prog)
     total_mid = sum(e["mid"] for e in base.values() if "err" not in e)
@@ -591,19 +711,26 @@ def main(argv: list[str] | None = None) -> int:
 
     sources = [{"agent": ui.AGENT_LABEL[s.agent], "files": len(s.files),
                 "calls": res.stats[s.agent].calls if s.agent in res.stats else 0} for s in summaries]
-    skipped = {ui.AGENT_LABEL[k]: {"lines": v.skipped, "reasons": v.skipped_reasons, "duplicate_lines": v.duplicates}
+    skipped = {ui.AGENT_LABEL[k]: {"lines": v.skipped, "reasons": v.skipped_reasons, "duplicate_lines": v.duplicates,
+                                   "totals_checked": v.totals_checked, "totals_off": v.totals_off}
                for k, v in res.stats.items()}
     if res.cross_file_duplicates:
         notes.append(f"{res.cross_file_duplicates} calls appeared in more than one log file and were counted once.")
     if not a.online:
         notes.append("Offline: grid intensity is each zone's annual average (data/annual_intensity.json), "
                      "not the hour of the call; cloud regions resolve from the cached region map only.")
+    if "antigravity" in found:
+        notes.append("Antigravity CLI logs no thinking-token count. Shown thinking appears to be counted in its "
+                     "output tokens; whether hidden thinking is counted cannot be checked from the logs.")
+    if "codex" in found:
+        notes.append("Codex replies are timed from what triggered them to their usage record, so client-side "
+                     "delays count as generation time; older Codex files are untimed.")
     if "claude-code" in found and a.claude_provider == "Anthropic":
         notes.append("Claude Code calls are assumed to be served by Anthropic's own API "
                      "(use --claude-provider for Bedrock or Vertex).")
     rep = build_report(calls, base, advice, sources=sources, skipped=skipped,
                        names=res.project_names if a.project_names else None, share=a.share, notes=notes,
-                       method=method)
+                       method=method, speeds=speeds, timing=timing)
     out = Path(a.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

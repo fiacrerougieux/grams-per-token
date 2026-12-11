@@ -1,0 +1,18 @@
+{
+ "_meta": {
+  "version": "2026-12-12",
+  "status": "public measurements, mostly secondary",
+  "unit": "output tokens per second, as measured end to end by Artificial Analysis or reported from it",
+  "use": "Only for a model none of whose calls in your own logs are timed. A model with timed calls uses the median speed of those calls instead. Duration = output tokens / speed.",
+  "caveat": "Public speeds are measured on the provider's API at one point in time and vary with load and settings. Several figures come from secondary write-ups of Artificial Analysis pages that could not be opened directly."
+ },
+ "models": {
+  "anthropic/claude-opus-5.5": {"tps": 96, "source": "Artificial Analysis model page (max effort), via research notes 2026-12-11"},
+  "anthropic/claude-opus-5": {"tps": 54, "source": "Artificial Analysis, 51-57 tok/s, via research notes 2026-12-11"},
+  "openai/gpt-5.6-sol": {"tps": 64, "source": "Artificial Analysis, 54-73 tok/s, via research notes 2026-12-11"},
+  "openai/gpt-6-sol": {"tps": 110, "source": "Artificial Analysis, 97-121 tok/s across efforts, via research notes 2026-12-11"},
+  "openai/gpt-6-astra": {"tps": 45, "source": "Artificial Analysis, 43-48 tok/s across efforts, via research notes 2026-12-11"},
+  "google/gemini-4-neon": {"tps": 101, "source": "Artificial Analysis at 'high' effort as reported by datastudios.org and ustechautomations.com (110 at xhigh); AA page not opened directly"},
+  "google/gemini-3.1-pro-preview": {"tps": 108, "source": "Artificial Analysis, via research notes 2026-12-11"}
+ }
+}

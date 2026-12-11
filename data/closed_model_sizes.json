@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "version": "2026-12-11",
+  "version": "2026-12-12",
   "status": "assumption",
   "purpose": "Low, mid and high (total_b, active_b) pairs for models whose makers publish no parameter counts. The usage report runs footprint() once at each pair: the reported low is the low run's low, the high is the high run's high, and the mid is the mid run's mid.",
-  "how_a_model_gets_a_tier": "A model named in this table keeps its listed tier. Any other closed model gets its tier from its list price per million output tokens: flagship at $20 or more, mid at $5 or more, small below that. A model with no price falls into 'unknown', which spans the small tier's low to the flagship tier's high.",
+  "how_a_model_gets_a_tier": "A model named in 'models' keeps its listed tier. Otherwise the first matching 'families' pattern decides it, because list price misplaces some families (Gemini Flash, Haiku). Any other closed model gets its tier from its list price per million output tokens: flagship at $20 or more, mid at $5 or more, small below that. A model with no price falls into 'unknown', which spans the small tier's low to the flagship tier's high. Where 'floors' gives a published lower bound on a model's total parameters, any tier pair below it is raised to it (total parameters only; active parameters are unchanged).",
   "caveat": "No closed-model maker publishes parameter counts. These pairs are bounds chosen to bracket the published open-weight models a closed model of that price class competes with; they are not estimates of any one model, and list price is only a rough proxy for size. Totals dominated by these models carry that uncertainty, and the report says so.",
   "open_weight_anchors": [
    {"model": "moonshotai/kimi-k2.5", "total_b": 1000, "active_b": 32, "source": "https://huggingface.co/moonshotai/Kimi-K2-Instruct"},
@@ -14,8 +14,10 @@
    {"model": "openai/gpt-oss-120b", "total_b": 117, "active_b": 5.1, "source": "https://openai.com/index/introducing-gpt-oss/"}
   ],
   "other_reference_points": [
-   {"what": "Epoch AI energy estimate for GPT-4o assumes about 100B active parameters", "source": "https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use"}
-  ]
+   {"what": "Epoch AI energy estimate for GPT-4o assumes about 100B active parameters", "source": "https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use"},
+   {"what": "Knowledge-probe size estimates (total parameters, 90% intervals about 3x either way): GPT-5.5 about 4.7T (1.5-15.1T), Claude Opus 4.6 about 1.6T (0.5-5.1T), Claude Sonnet 4.6 about 766B (240B-2.5T). GPT-5.5's point estimate is above the flagship high of 3T; the ceiling is kept because the interval is too wide to move it on one study.", "source": "Li, Incompressible Knowledge Probes, arXiv:2604.24827 v2", "url": "https://arxiv.org/html/2604.24827v2"}
+  ],
+  "floors_source": {"what": "Memorisation-based lower bounds on total parameters (inferred, one-sided; not estimates of size)", "source": "Nikolić, arXiv:2605.29223 v2", "url": "https://arxiv.org/html/2605.29223v2"}
  },
  "price_rule": {
   "unit": "USD per million output tokens, list price",
@@ -39,6 +41,32 @@
    "low": [30, 3], "mid": [700, 35], "high": [3000, 200],
    "basis": "No size tier and no list price: spans the small tier's low to the flagship tier's high, with the mid tier's central pair."
   }
+ },
+ "families": [
+  {"pattern": "^google/gemini-[0-9.]+-flash-lite", "tier": "small", "why": "Priced like small models; floors of 27B (2.5 Flash Lite) to 124B (3.1 Flash Lite) are applied per model."},
+  {"pattern": "^google/gemini-[0-9.]+-flash(?!-lite)", "tier": "mid", "why": "Priced like small models, but Gemini 3 Flash's memorisation lower bound (405B) is above the whole small tier and Gemini 2.5 Flash's (104B) is above its mid pair."},
+  {"pattern": "^anthropic/claude-(?:[0-9.]+-)?haiku", "tier": "small", "why": "Haiku 4.5 is priced at exactly $5 per million output tokens, which the inclusive price rule puts with Sonnet; its lower bound is 49B and knowledge probes read the Haiku line as small."}
+ ],
+ "floors": {
+  "anthropic/claude-opus-4.6": 433,
+  "anthropic/claude-sonnet-4.6": 405,
+  "anthropic/claude-sonnet-4": 405,
+  "anthropic/claude-haiku-4.5": 49,
+  "anthropic/claude-3.5-haiku": 35,
+  "google/gemini-3-flash-preview": 405,
+  "google/gemini-3-flash": 405,
+  "google/gemini-3.1-flash-lite": 124,
+  "google/gemini-3.1-flash-lite-preview": 124,
+  "google/gemini-2.5-flash": 104,
+  "google/gemini-2.5-flash-lite": 27,
+  "openai/gpt-5.3-chat": 217,
+  "openai/gpt-5.4": 111,
+  "openai/gpt-4.1": 111,
+  "openai/gpt-4o": 111,
+  "openai/gpt-5.4-mini": 12,
+  "openai/gpt-4.1-mini": 12,
+  "openai/gpt-4.1-nano": 3,
+  "openai/gpt-5.4-nano": 2
  },
  "models": {
   "openai/codex-auto-review": "unknown"

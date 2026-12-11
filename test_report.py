@@ -26,6 +26,8 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "usage"
 CLAUDE = FIX / "claude" / "projects"
 CODEX = FIX / "codex" / "sessions"
 OR_CSV = FIX / "openrouter" / "activity.csv"
+GEMINI = FIX / "gemini" / "tmp"
+AGY = FIX / "antigravity" / "brain"
 
 
 def _no_network(*_a, **_kw):
@@ -53,6 +55,26 @@ class ModelNames(unittest.TestCase):
         self.assertEqual(report.size_tier("someone/never-heard-of-it"), "unknown")
         for model in ("anthropic/claude-opus-5.5", "openai/gpt-6.2-astra"):
             self.assertNotIn(model, tc.MODELS, "closed models must never be added to MODELS")
+
+    def test_family_rules_override_price(self):
+        # Haiku 4.5 is priced at exactly the mid threshold; Gemini Flash is priced like a small model.
+        self.assertEqual(report.list_price("anthropic/claude-haiku-4.5")["output"], 5.0)
+        self.assertEqual(report.size_tier("anthropic/claude-haiku-4.5"), "small")
+        self.assertEqual(report.size_tier("google/gemini-3-flash-preview"), "mid")
+        self.assertEqual(report.size_tier("google/gemini-2.5-flash"), "mid")
+        self.assertEqual(report.size_tier("google/gemini-3.1-flash-lite"), "small")
+        self.assertEqual(report.size_tier("openai/gpt-5.4-mini"), "small")
+        self.assertEqual(report.size_tier("anthropic/claude-sonnet-4.6"), "mid")
+
+    def test_published_floor_raises_total_only(self):
+        plain = report.tier_pairs("small")
+        lite = report.tier_pairs("small", "google/gemini-3.1-flash-lite")
+        self.assertEqual(lite["low"], (124, plain["low"][1]))
+        self.assertEqual(lite["mid"], (124, plain["mid"][1]))
+        self.assertEqual(lite["high"], plain["high"])
+        self.assertEqual(report.tier_pairs("mid", "anthropic/claude-sonnet-4.6")["low"][0], 405)
+        self.assertEqual(report.tier_pairs("flagship", "anthropic/claude-opus-4.6"), report.tier_pairs("flagship"))
+        self.assertEqual(report.tier_pairs("mid", "someone/unknown"), report.tier_pairs("mid"))
 
 
 class ClaudeCodeImport(unittest.TestCase):
@@ -123,6 +145,86 @@ class CodexImport(unittest.TestCase):
         own = ui.codex_logged_totals(path)
         self.assertEqual(sum(c.tokens_prompt for c in calls), own["input_tokens"])
         self.assertEqual({c.model for c in calls}, {"openai/gpt-5.4"})
+
+    def test_self_check_against_logged_totals(self):
+        for name in ("rollout-new.jsonl", "rollout-old.jsonl"):
+            _calls, st = ui.parse_codex(CODEX / "2026" / "11" / "02" / name)
+            self.assertEqual((st.totals_checked, st.totals_off), (1, 0), name)
+        src = (CODEX / "2026" / "11" / "02" / "rollout-old.jsonl").read_text(encoding="utf-8")
+        lines = [json.loads(x) for x in src.splitlines() if x.strip()]
+        totals = [o["payload"]["info"]["total_token_usage"] for o in lines
+                  if isinstance(o.get("payload"), dict) and isinstance(o["payload"].get("info"), dict)
+                  and isinstance(o["payload"]["info"].get("total_token_usage"), dict)]
+
+        def parse(objs):
+            d = Path(tempfile.mkdtemp()) / "rollout.jsonl"
+            d.write_text("\n".join(json.dumps(o) for o in objs) + "\n", encoding="utf-8")
+            return ui.parse_codex(d)
+
+        # A forked session's total starts from the parent's count: that baseline is not this file's usage.
+        for t in totals:
+            t["input_tokens"] += 5_000_000
+        calls, st = parse(lines)
+        self.assertEqual((len(calls), st.totals_checked, st.totals_off), (2, 1, 0))
+        # A total that grows by more than the calls did is flagged, not fatal.
+        totals[-1]["input_tokens"] += 50_000
+        calls, st = parse(lines)
+        self.assertEqual((len(calls), st.totals_checked, st.totals_off), (2, 1, 1))
+
+
+class GoogleAgentsImport(unittest.TestCase):
+    def test_gemini_cli_adds_thoughts_and_tool_tokens(self):
+        files = ui.session_files([GEMINI], "gemini-cli")
+        self.assertEqual(len(files), 1)
+        calls, st = ui.parse_gemini_cli(files[0])
+        first = next(c for c in calls if c.call_id.endswith(":g1"))
+        # Gemini's total is input + output + thoughts + tool: thinking is outside the output count.
+        self.assertEqual((first.tokens_prompt, first.tokens_cached, first.tokens_out, first.tokens_reasoning),
+                         (12000 + 500, 8000, 400 + 600, 600))
+        self.assertEqual((first.model, first.provider, first.agent), ("google/gemini-3-flash-preview", "Google", "gemini-cli"))
+        self.assertEqual(len(calls), 2)
+
+    def test_antigravity_adds_cache_reads_and_reads_one_transcript(self):
+        files = ui.session_files([AGY], "antigravity")
+        self.assertEqual([f.name for f in files], ["transcript_full.jsonl"])   # transcript.jsonl repeats it
+        calls, _st = ui.parse_antigravity(files[0])
+        neon = next(c for c in calls if c.model == "google/gemini-4-neon")     # effort suffix dropped
+        self.assertEqual((neon.tokens_prompt, neon.tokens_cached, neon.tokens_out), (153000, 150000, 900))
+        opus = next(c for c in calls if c.model_raw == "claude-opus-5-5-high")
+        self.assertEqual((opus.model, opus.provider), ("anthropic/claude-opus-5.5", "Google"))
+        self.assertEqual(report.size_tier("google/gemini-4-neon"), "mid")
+
+
+class Timing(unittest.TestCase):
+    def _write(self, rows) -> Path:
+        d = Path(tempfile.mkdtemp()) / "s.jsonl"
+        d.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        return d
+
+    def test_claude_code_request_to_last_block(self):
+        usage = {"input_tokens": 5, "cache_read_input_tokens": 1000, "output_tokens": 500}
+        msg = lambda kind: {"id": "msg_T", "model": "claude-opus-5-5", "usage": usage, "content": [{"type": kind}]}   # noqa: E731
+        rows = [{"type": "api-request", "timestamp": "2026-12-01T10:00:00.000Z"},
+                {"type": "assistant", "timestamp": "2026-12-01T10:00:02.000Z", "requestId": "r1", "message": msg("thinking")},
+                {"type": "assistant", "timestamp": "2026-12-01T10:00:05.000Z", "requestId": "r1", "message": msg("text")},
+                {"type": "assistant", "timestamp": "2026-12-01T10:00:09.000Z", "requestId": "r2",
+                 "message": {**msg("text"), "id": "msg_U"}}]            # no request line of its own: untimed
+        calls, _ = ui.parse_claude_code(self._write(rows))
+        by = {c.call_id.split(":")[1]: c for c in calls}
+        self.assertEqual(by["msg_T"].generation_time_ms, 5000.0)
+        self.assertIsNone(by["msg_U"].generation_time_ms)
+
+    def test_untimed_calls_take_their_models_median(self):
+        timed = [_call(call_id=f"t:{i}", tokens_out=1000, generation_time_ms=10_000.0) for i in range(5)]
+        untimed = _call(call_id="t:u", tokens_out=300)
+        table = report.speed_table(timed + [untimed])
+        self.assertEqual(table[untimed.model]["tps"], 100)
+        filled, how = report.fill_speeds(timed + [untimed], table)
+        self.assertEqual(next(c for c in filled if c.call_id == "t:u").generation_time_ms, 3000.0)
+        self.assertEqual(how, {"timed": 5, "model speed": 1})
+        # A model with no timed calls falls back to the public table.
+        pub = report.speed_table([_call(call_id="g", model="google/gemini-4-neon", tokens_out=500)])
+        self.assertEqual(pub["google/gemini-4-neon"]["tps"], 101)
 
 
 class OpenRouterImport(unittest.TestCase):
@@ -244,6 +346,20 @@ class Estimation(unittest.TestCase):
         for k in ("lo", "mid", "hi", "emb"):
             self.assertAlmostEqual(rep["total"][k], sum(e[k] for e in est.values()), delta=1e-5 * rep["total"][k])
 
+    def test_token_type_split_adds_up(self):
+        calls = [_call(call_id=f"s:{i}", tokens_prompt=40000, tokens_cached=30000 - 10000 * i,
+                       tokens_cache_write=5000 * i, tokens_out=800, tokens_reasoning=200 * i) for i in range(3)]
+        est = {c.call_id: report.estimate_call(c) for c in calls}
+        rep = report.build_report(calls, est, [], sources=[], skipped={}, names=None, share=False, notes=[], method="m")
+        t = rep["total"]
+        self.assertEqual(rep["split_types"], ["fresh", "cache_write", "cache_read", "output"])
+        self.assertAlmostEqual(sum(t["g_split"]), t["mid"], delta=1e-4 * t["mid"])
+        self.assertAlmostEqual(sum(t["usd_split"]), t["usd"], delta=1e-6)
+        self.assertGreater(t["g_split"][1], 0)                      # cache writes get their share of prefill
+        self.assertLessEqual(t["wh_lo"], t["wh_mid"])
+        self.assertLessEqual(t["wh_mid"], t["wh_hi"])
+        self.assertTrue(any("Location-based" in b for b in rep["basis"]))
+
     def test_list_price_cost(self):
         c = _call(tokens_prompt=1_000_000, tokens_cached=600_000, tokens_cache_write=100_000, tokens_out=10_000)
         p = report.list_price(c.model)
@@ -283,6 +399,7 @@ class EndToEnd(unittest.TestCase):
     def _run(self, *extra) -> tuple[str, dict]:
         d = tempfile.mkdtemp()
         args = ["--yes", "--no-cache", "--claude-dir", str(CLAUDE), "--codex-dir", str(CODEX),
+                "--gemini-dir", str(GEMINI), "--antigravity-dir", str(AGY),
                 "--openrouter-csv", str(OR_CSV), "--out", d, *extra]
         with mock.patch.object(urllib.request, "urlopen", side_effect=_no_network), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -291,9 +408,9 @@ class EndToEnd(unittest.TestCase):
 
     def test_report_numbers(self):
         _html, rep = self._run()
-        self.assertEqual(rep["total"]["calls"], 3 + 1 + 2 + 2 + 2)
+        self.assertEqual(rep["total"]["calls"], 3 + 1 + 2 + 2 + 2 + 2 + 2)
         self.assertEqual({s["agent"]: s["calls"] for s in rep["sources"]},
-                         {"Claude Code": 4, "Codex CLI": 4, "OpenRouter": 2})
+                         {"Claude Code": 4, "Codex CLI": 4, "Gemini CLI": 2, "Antigravity CLI": 2, "OpenRouter": 2})
         self.assertLessEqual(rep["total"]["lo"], rep["total"]["mid"])
         self.assertLessEqual(rep["total"]["mid"], rep["total"]["hi"])
         models = {m["model"]: m for m in rep["models"]}
@@ -326,7 +443,7 @@ class EndToEnd(unittest.TestCase):
         _h, named = self._run("--project-names")
         self.assertIn("alpha", {p["project"] for p in named["projects"]})
         html, shared = self._run("--share")
-        self.assertEqual({p["project"] for p in shared["projects"]}, {"Project A", "Project B", "Project C"})
+        self.assertEqual({p["project"] for p in shared["projects"]}, {"Project A", "Project B", "Project C", "Project D", "Project E"})
         self.assertEqual(set(shared["series"]), {"week"})
         self.assertTrue(all(s["when"].startswith("week of ") for s in shared["sessions"]))
         self.assertNotIn("T", shared["generated"])

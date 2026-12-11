@@ -47,6 +47,7 @@ section { border-top: 1px solid var(--rule); padding: 26px 0 8px; }
 .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 20px; }
 .stat b { display: block; font-size: 20px; font-weight: 600; }
 .stat span { color: var(--text-secondary); font-size: 12.5px; }
+.basis { margin-top: 18px; }
 .flag { border-left: 3px solid var(--accent); padding: 6px 0 6px 12px; margin: 16px 0 0; font-size: 13.5px; }
 .note { font-size: 12.5px; color: var(--text-secondary); }
 .controls { display: flex; gap: 6px; margin: 0 0 10px; }
@@ -306,10 +307,11 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
     el("div", { cls: "stat" }, [el("b", { text: fmtUSD(T.usd) }), el("span", { text: costLabel + (T.usd_calls < T.calls ? " (" + fmtN(T.calls - T.usd_calls) + " calls unpriced)" : "") })]),
     el("div", { cls: "stat" }, [el("b", { text: fmtN(T.calls) }), el("span", { text: "model calls" })]),
     el("div", { cls: "stat" }, [el("b", { text: fmtN(tokensAll) }), el("span", { text: "tokens (" + Math.round(100 * T.cached / Math.max(1, T.prompt)) + "% of input from cache)" })]),
-    el("div", { cls: "stat" }, [el("b", { text: sig(T.wh_mid / 1000) + " kWh" }), el("span", { text: "electricity, mid estimate" })])
+    el("div", { cls: "stat" }, [el("b", { text: sig(T.wh_lo / 1000) + "–" + sig(T.wh_hi / 1000) + " kWh" }), el("span", { text: "electricity (mid " + sig(T.wh_mid / 1000) + " kWh)" })])
   ]);
   hero.appendChild(stats);
   s1.appendChild(hero);
+  s1.appendChild(el("p", { cls: "note basis" }, [el("b", { text: "Basis: " }), R.basis.join(" ")]));
   if (R.estimated_share >= 0.5) {
     s1.appendChild(el("p", { cls: "flag" }, [Math.round(R.estimated_share * 100) + "% of the mid total comes from closed models whose sizes are assumed, not published. That assumption is the largest part of the range. ",
       el("a", { href: "#sizes", text: "See the size table." })]));
@@ -322,6 +324,39 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
       { h: "Cost", num: 1, f: function (r) { return fmtUSD(r.usd); } }
     ], R.by_agent));
   }
+
+  // --- what the tokens were ---
+  var s1b = section("mix", "What the tokens were", "Share of the mid CO₂e estimate and of the list-price cost by token type. Reasoning tokens count as output.");
+  var mixTok = [Math.max(0, T.prompt - T.cached - T.write), T.write, T.cached, T.out];
+  function shareBar(vals, label) {
+    var tot = vals.reduce(function (a, v) { return a + v; }, 0) || 1, W = 600, x = 0;
+    var svg = sv("svg", { width: "100%", height: 22, viewBox: "0 0 " + W + " 22", preserveAspectRatio: "none", role: "img",
+      "aria-label": label + ": " + MIX.map(function (m, i) { return m[0] + " " + Math.round(100 * vals[i] / tot) + "%"; }).join(", ") });
+    MIX.forEach(function (m, i) {
+      var w = W * vals[i] / tot;
+      if (w > 0.5) svg.appendChild(sv("rect", { x: x, y: 2, width: Math.max(0.5, w - 2), height: 18, rx: 2, fill: m[1] }));
+      x += w;
+    });
+    return svg;
+  }
+  s1b.appendChild(el("div", { cls: "legend" }, MIX.map(function (m) { return el("span", {}, [el("i", { style: "background:" + m[1] }), m[0]]); })));
+  var mixRows = [["CO₂e (mid)", T.g_split], ["Cost (list price)", T.usd_split], ["Tokens", mixTok]];
+  mixRows.forEach(function (r) {
+    s1b.appendChild(el("h3", { text: r[0] }));
+    s1b.appendChild(shareBar(r[1], r[0]));
+    var tot = r[1].reduce(function (a, v) { return a + v; }, 0) || 1;
+    s1b.appendChild(el("p", { cls: "note", text: MIX.map(function (m, i) { return m[0] + " " + Math.round(100 * r[1][i] / tot) + "%"; }).join(" · ") }));
+  });
+  function pct(v, tot) { return tot ? Math.round(100 * v / tot) + "%" : "–"; }
+  var gT = T.g_split.reduce(function (a, v) { return a + v; }, 0), uT = T.usd_split.reduce(function (a, v) { return a + v; }, 0),
+      kT = mixTok.reduce(function (a, v) { return a + v; }, 0);
+  s1b.appendChild(el("details", {}, [el("summary", { text: "Table" }), table([
+    { h: "Token type", f: function (r) { return r.name; } },
+    { h: "Tokens", num: 1, f: function (r) { return fmtN(r.tok) + " (" + pct(r.tok, kT) + ")"; } },
+    { h: "CO₂e, mid", num: 1, f: function (r) { return fmtG(r.g) + " (" + pct(r.g, gT) + ")"; } },
+    { h: "Cost", num: 1, f: function (r) { return fmtUSD(r.usd) + " (" + pct(r.usd, uT) + ")"; } }
+  ], MIX.map(function (m, i) { return { name: m[0], tok: mixTok[i], g: T.g_split[i], usd: T.usd_split[i] }; }))]));
+  if (R.cost_basis.billed) s1b.appendChild(el("p", { cls: "note", text: "The cost split covers list-priced calls only; calls with a billed cost from OpenRouter are not split." }));
 
   // --- over time ---
   var s2 = section("time", "Over time", "Bars are the mid estimate; lines show the low–high range. Hover for values.");
@@ -434,6 +469,9 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
   ], tiers.map(function (t) { return { t: t, v: R.size_table.tiers[t] }; })));
   sz.appendChild(el("p", { cls: "note", text: "Open-weight anchors: " + R.size_table.meta.open_weight_anchors.map(function (a) { return a.model + " " + a.total_b + "B/" + a.active_b + "B"; }).join(", ") +
     ". Tier from list output price: flagship ≥ $" + R.size_table.price_rule.flagship_at_or_above + ", mid ≥ $" + R.size_table.price_rule.mid_at_or_above + " per million tokens." }));
+  if (R.size_table.families.length) sz.appendChild(el("ul", {}, R.size_table.families.map(function (f) { return el("li", { cls: "note", text: "Name rule " + f.pattern + " → " + f.tier + ": " + f.why }); })));
+  if (R.size_table.floors_source) sz.appendChild(el("p", { cls: "note" }, ["Lower bounds: " + R.size_table.floors_source.what + ". ",
+    el("a", { href: R.size_table.floors_source.url, rel: "noreferrer", text: R.size_table.floors_source.source })]));
   s7.appendChild(sz);
 
   s7.appendChild(el("h3", { text: "Per model" }));
@@ -441,12 +479,14 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
     var d = el("details", { id: slug(m.model) }, [el("summary", { text: m.model })]);
     var dl = el("dl");
     function row(k, v) { dl.appendChild(el("dt", { text: k })); dl.appendChild(el("dd", { text: v })); }
-    row("Model size", m.kind === "estimated" ? "assumed, tier " + m.tier + ": low " + m.sizes.low.join("B/") + "B, mid " + m.sizes.mid.join("B/") + "B, high " + m.sizes.high.join("B/") + "B (total/active)" : "published (grams-per-token model table)");
+    row("Model size", m.kind === "estimated" ? "assumed, tier " + m.tier + ": low " + m.sizes.low.join("B/") + "B, mid " + m.sizes.mid.join("B/") + "B, high " + m.sizes.high.join("B/") + "B (total/active)" +
+      (m.size_floor_b ? "; total raised to at least the published lower bound of " + m.size_floor_b + "B" : "") : "published (grams-per-token model table)");
     row("Provider", Object.keys(m.providers).map(function (p) { return p + " (" + fmtN(m.providers[p]) + " calls)"; }).join(", "));
     row("Location", m.location.join("; ") || "unknown");
     row("Grid zones", Object.keys(m.zones).map(function (z) { return z + " " + Math.round(m.zones[z][0]) + " g/kWh (" + (m.zones[z][1] || "?") + ")"; }).join("; ") || "none");
     row("PUE band", m.pue.map(function (p) { return p.join("–"); }).join("; "));
     row("Hardware", m.hardware.join(", "));
+    row("Generation speed", m.speed ? m.speed.tps + " output tokens/s (" + (m.speed.n ? "median of " + fmtN(m.speed.n) + " of your timed calls" : m.speed.source) + "); untimed calls use it" : "not measured; the estimator's default duration is used");
     row("Data quality (1 measured – 5 rough default)", Object.keys(m.data_quality).map(function (k) { return k.replace(/_/g, " ") + " " + m.data_quality[k]; }).join(", "));
     if (m.price) row("List price", "$" + m.price.input + " in / $" + m.price.output + " out per million tokens" + (m.price.cache_read != null ? ", cache read $" + m.price.cache_read : ""));
     d.appendChild(dl);
@@ -462,9 +502,14 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
   var sk = el("ul");
   Object.keys(R.skipped).forEach(function (a) {
     var v = R.skipped[a], rs = Object.keys(v.reasons).map(function (k) { return k + " " + v.reasons[k]; }).join(", ");
-    sk.appendChild(el("li", { text: a + ": " + fmtN(v.lines) + " lines skipped" + (rs ? " (" + rs + ")" : "") + "; " + fmtN(v.duplicate_lines) + " repeated lines for calls already counted." }));
+    sk.appendChild(el("li", { text: a + ": " + fmtN(v.lines) + " lines skipped" + (rs ? " (" + rs + ")" : "") + "; " + fmtN(v.duplicate_lines) + " repeated lines for calls already counted." +
+      (v.totals_checked ? " Self-check against the agent's own running totals: " + fmtN(v.totals_checked - v.totals_off) + " of " + fmtN(v.totals_checked) +
+        " sessions match within 1%" + (v.totals_off ? " (a resumed or forked session can carry totals from an earlier file)" : "") + "." : "") }));
   });
   if (Object.keys(R.errors).length) sk.appendChild(el("li", { text: "Not estimated: " + Object.keys(R.errors).map(function (k) { return k + " " + R.errors[k]; }).join(", ") }));
+  var tm = R.timing || {};
+  if (tm.timed || tm["model speed"]) sk.appendChild(el("li", { text: "Call durations: " + fmtN(tm.timed || 0) + " timed from the logs, " + fmtN(tm["model speed"] || 0) +
+    " from their model's speed, " + fmtN(tm["estimator default"] || 0) + " from the estimator's default." }));
   R.notes.forEach(function (n) { sk.appendChild(el("li", { text: n })); });
   s7.appendChild(sk);
   s7.appendChild(el("p", { cls: "flag", text: R.disclaimer }));

@@ -35,9 +35,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-SCHEMA_VERSION = 1
-AGENTS = ("claude-code", "codex", "openrouter")
-AGENT_LABEL = {"claude-code": "Claude Code", "codex": "Codex CLI", "openrouter": "OpenRouter"}
+SCHEMA_VERSION = 3
+AGENTS = ("claude-code", "codex", "gemini-cli", "antigravity", "openrouter")
+AGENT_LABEL = {"claude-code": "Claude Code", "codex": "Codex CLI", "gemini-cli": "Gemini CLI",
+               "antigravity": "Antigravity CLI", "openrouter": "OpenRouter"}
+MAX_TIMED_S = 1800                    # a reply timed longer than this is treated as untimed (stalled or resumed)
 
 CODEX_PROVIDERS = {"openai": "OpenAI", "azure": "Azure", "openrouter": None}
 LOCAL_CODEX_PROVIDERS = {"ollama", "lmstudio", "oss", "local"}
@@ -60,7 +62,7 @@ class Call:
     tokens_cache_write: int = 0
     tokens_out: int = 0               # output tokens, reasoning included
     tokens_reasoning: int = 0
-    generation_time_ms: float | None = None
+    generation_time_ms: float | None = None   # request sent -> reply finished, as the agent logged it
     latency_ms: float | None = None
     streamed: bool = False
     project_hash: str = ""
@@ -77,6 +79,8 @@ class ParseStats:
     duplicates: int = 0               # repeated lines for a call already read in this file
     skipped: int = 0                  # unreadable or unusable lines (bad JSON, missing usage, synthetic, errors)
     skipped_reasons: dict[str, int] = field(default_factory=dict)
+    totals_checked: int = 0           # files whose own running totals were compared with the parsed calls
+    totals_off: int = 0               # ... of which input or output differed by more than 1%
 
     def skip(self, why: str) -> None:
         self.skipped += 1
@@ -87,6 +91,8 @@ class ParseStats:
         self.calls += other.calls
         self.duplicates += other.duplicates
         self.skipped += other.skipped
+        self.totals_checked += other.totals_checked
+        self.totals_off += other.totals_off
         for k, v in other.skipped_reasons.items():
             self.skipped_reasons[k] = self.skipped_reasons.get(k, 0) + v
 
@@ -163,6 +169,20 @@ def codex_dirs() -> list[Path]:
     return _unique_existing(cands)
 
 
+def gemini_dirs() -> list[Path]:
+    """Gemini CLI saves each chat as tmp/<project hash>/chats/*.json under ~/.gemini."""
+    cands = []
+    if os.environ.get("GEMINI_CLI_HOME"):
+        cands.append(Path(os.environ["GEMINI_CLI_HOME"]).expanduser() / ".gemini" / "tmp")
+    cands.append(_home() / ".gemini" / "tmp")
+    return _unique_existing(cands)
+
+
+def antigravity_dirs() -> list[Path]:
+    """The Antigravity CLI (agy) keeps one folder per conversation under ~/.gemini/antigravity-cli/brain."""
+    return _unique_existing([_home() / ".gemini" / "antigravity-cli" / "brain"])
+
+
 def _unique_existing(paths: Iterable[Path]) -> list[Path]:
     out, seen = [], set()
     for p in paths:
@@ -176,11 +196,29 @@ def _unique_existing(paths: Iterable[Path]) -> list[Path]:
     return out
 
 
-def session_files(dirs: Iterable[Path]) -> list[Path]:
+def session_files(dirs: Iterable[Path], agent: str = "") -> list[Path]:
+    """Session log files under the given folders, in each agent's own layout."""
     files: set[Path] = set()
     for d in dirs:
-        files.update(p for p in Path(d).rglob("*.jsonl") if p.is_file())
+        if agent == "gemini-cli":
+            files.update(p for p in Path(d).glob("*/chats/*.json") if p.is_file())
+        elif agent == "antigravity":
+            # transcript_full.jsonl holds every step; transcript.jsonl and chunks/ repeat it.
+            files.update(p for p in Path(d).glob("*/.system_generated/logs/transcript_full.jsonl") if p.is_file())
+        else:
+            files.update(p for p in Path(d).rglob("*.jsonl") if p.is_file())
     return sorted(files)
+
+
+def _secs(ts) -> float | None:
+    iso = _iso(ts)
+    return datetime.fromisoformat(iso).timestamp() if iso else None
+
+
+def _timed_ms(start: float | None, end: float | None) -> float | None:
+    if start is None or end is None or not (0 < end - start <= MAX_TIMED_S):
+        return None
+    return round((end - start) * 1000, 1)
 
 
 @dataclass
@@ -223,6 +261,10 @@ def parse_claude_code(path: Path, *, provider: str = "Anthropic", file_key: str 
     st = ParseStats()
     calls: dict[str, Call] = {}
     sub_file = "subagents" in Path(path).parts
+    # Timing: Claude Code writes an "api-request" line when it sends a request and one assistant line per
+    # finished content block, so request -> last block is the reply's duration (thinking included).
+    req_at: float | None = None
+    started: dict[str, float] = {}
     for _i, line in _lines(path):
         st.lines += 1
         try:
@@ -230,7 +272,12 @@ def parse_claude_code(path: Path, *, provider: str = "Anthropic", file_key: str 
         except ValueError:
             st.skip("bad JSON")
             continue
-        if not isinstance(o, dict) or o.get("type") != "assistant":
+        if not isinstance(o, dict):
+            continue
+        if o.get("type") == "api-request":
+            req_at = _secs(o.get("timestamp"))
+            continue
+        if o.get("type") != "assistant":
             continue
         msg = o.get("message")
         usage = msg.get("usage") if isinstance(msg, dict) else None
@@ -245,7 +292,12 @@ def parse_claude_code(path: Path, *, provider: str = "Anthropic", file_key: str 
         cid = f"claude-code:{mid}:{o.get('requestId') or ''}"
         if cid in calls:
             st.duplicates += 1
+            if cid in started:
+                calls[cid].generation_time_ms = _timed_ms(started[cid], _secs(o.get("timestamp")))
             continue
+        if req_at is not None:
+            started[cid] = req_at              # the request this reply answers; one reply per request line
+            req_at = None
         cache_read = _int(usage.get("cache_read_input_tokens"))
         cache_write = _int(usage.get("cache_creation_input_tokens"))
         out = _int(usage.get("output_tokens"))
@@ -262,9 +314,36 @@ def parse_claude_code(path: Path, *, provider: str = "Anthropic", file_key: str 
             tokens_reasoning=min(_int(det.get("thinking_tokens") or det.get("reasoning_tokens")), out),
             project_hash=p_hash, session_hash=short_hash(str(o.get("sessionId") or path)),
             subagent=bool(o.get("isSidechain")) or sub_file, file_key=file_key,
+            generation_time_ms=_timed_ms(started.get(cid), _secs(o.get("timestamp"))),
         )
     st.calls = len(calls)
     return list(calls.values()), st
+
+
+class _RunningTotal:
+    """What a file's own running totals say its calls used. A forked or resumed session's total can start
+    from the parent's count (baseline = first total minus that call's own usage) or restart from zero."""
+
+    def __init__(self):
+        self.done_in = self.done_out = 0
+        self.base: tuple[int, int] | None = None
+        self.cur = (0, 0)
+        self.seen = False
+
+    def see(self, tot: dict, last: dict | None) -> None:
+        i, o = _int(tot.get("input_tokens")), _int(tot.get("output_tokens"))
+        if self.base is not None and (i < self.cur[0] or o < self.cur[1]):      # restarted
+            self.done_in += self.cur[0] - self.base[0]
+            self.done_out += self.cur[1] - self.base[1]
+            self.base = None
+        if self.base is None:
+            lu = last or {}
+            self.base = (i - _int(lu.get("input_tokens")), o - _int(lu.get("output_tokens")))
+        self.cur, self.seen = (i, o), True
+
+    def total(self) -> tuple[int, int]:
+        b = self.base or (0, 0)
+        return self.done_in + self.cur[0] - b[0], self.done_out + self.cur[1] - b[1]
 
 
 def parse_codex(path: Path, *, file_key: str = "",
@@ -276,10 +355,15 @@ def parse_codex(path: Path, *, file_key: str = "",
     session = str(path)
     provider: str | None = "OpenAI"
     local = False
-    records: list[tuple[str, dict, str, str | None]] = []     # (id, usage, model, timestamp)
-    counts: list[tuple[str, dict, str, str | None]] = []
+    records: list[tuple[str, dict, str, str | None, float | None]] = []   # (id, usage, model, time, ms)
+    counts: list[tuple[str, dict, str, str | None, float | None]] = []
+    # Timing: Codex logs no request-start line, so a reply is timed from what triggered it (the user's
+    # message, a tool result or the previous reply) to its usage record. Client-side delays count as
+    # generation time, so this is a lower bound on speed. Older files without usage records stay untimed.
+    trigger: float | None = None
     prev_total = None
     repeated_totals = 0
+    logged = _RunningTotal()                       # Codex's own running total, for the self-check
     for i, line in _lines(path):
         st.lines += 1
         try:
@@ -292,6 +376,10 @@ def parse_codex(path: Path, *, file_key: str = "",
             continue
         t = o.get("type")
         p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+        now = _secs(o.get("timestamp"))
+        if t == "response_item" and (str(p.get("type", "")).endswith("_output")
+                                     or (p.get("type") == "message" and p.get("role") == "user")):
+            trigger = now
         if t == "session_meta":
             cwd = str(p.get("cwd") or cwd)
             session = str(p.get("id") or p.get("session_id") or session)
@@ -306,13 +394,19 @@ def parse_codex(path: Path, *, file_key: str = "",
             if not isinstance(u, dict):
                 st.skip("usage record without usage")
                 continue
+            if isinstance(p.get("thread_token_usage"), dict):
+                logged.see(p["thread_token_usage"], p.get("usage") if isinstance(p.get("usage"), dict) else None)
             rid = str(p.get("response_id") or f"{session}:{o.get('ordinal', i)}")
-            records.append((f"codex:{rid}", u, str(p.get("model") or model), o.get("timestamp")))
+            records.append((f"codex:{rid}", u, str(p.get("model") or model), o.get("timestamp"),
+                            _timed_ms(trigger, now)))
+            trigger = now
         elif t == "event_msg" and p.get("type") == "token_count":
             info = p.get("info")
             if not isinstance(info, dict):
                 continue                               # rate-limit-only update, not a call
             tot, last = info.get("total_token_usage"), info.get("last_token_usage")
+            if isinstance(tot, dict) and not records:
+                logged.see(tot, last if isinstance(last, dict) else None)
             if not isinstance(last, dict):
                 st.skip("token_count without last_token_usage")
                 continue
@@ -320,7 +414,8 @@ def parse_codex(path: Path, *, file_key: str = "",
                 repeated_totals += 1                   # repeated running total: no new call
                 continue
             prev_total = tot
-            counts.append((f"codex:{session}:{o.get('ordinal', i)}", last, model, o.get("timestamp")))
+            # Untimed: the running-total event is written after the tool output that follows the reply.
+            counts.append((f"codex:{session}:{o.get('ordinal', i)}", last, model, o.get("timestamp"), None))
     if local:
         st.skip("local model session (estimated separately from v0.3)")
         return [], st
@@ -331,7 +426,7 @@ def parse_codex(path: Path, *, file_key: str = "",
     if names is not None and cwd:
         names.setdefault(p_hash, Path(cwd).name or cwd)
     calls: dict[str, Call] = {}
-    for cid, u, mdl, ts in chosen:
+    for cid, u, mdl, ts, ms in chosen:
         if cid in calls:
             st.duplicates += 1
             continue
@@ -347,8 +442,16 @@ def parse_codex(path: Path, *, file_key: str = "",
             tokens_cache_write=min(_int(u.get("cache_write_input_tokens")), prompt),
             tokens_out=out, tokens_reasoning=min(_int(u.get("reasoning_output_tokens")), out),
             project_hash=p_hash, session_hash=short_hash(session), file_key=file_key,
+            generation_time_ms=ms,
         )
     st.calls = len(calls)
+    if logged.seen and calls:
+        st.totals_checked = 1
+        theirs_in, theirs_out = logged.total()
+        for ours, theirs in ((sum(c.tokens_prompt for c in calls.values()), theirs_in),
+                             (sum(c.tokens_out for c in calls.values()), theirs_out)):
+            if abs(ours - theirs) > 0.01 * max(ours, theirs, 1):
+                st.totals_off = 1
     return list(calls.values()), st
 
 
@@ -366,6 +469,97 @@ def codex_logged_totals(path: Path) -> dict[str, int]:
         elif o.get("type") == "event_msg" and p.get("type") == "token_count" and isinstance(p.get("info"), dict):
             last = p["info"].get("total_token_usage") or last
     return {k: _int(v) for k, v in last.items()}
+
+
+_EFFORT_SUFFIX = re.compile(r"-(?:minimal|low|medium|high|xhigh|max)$")
+
+
+def _google_tool_slug(raw: str) -> tuple[str, str]:
+    """(slug, maker) for a model name in a Google agent's log; drops a trailing effort level (gemini-4-neon-high)."""
+    s = _EFFORT_SUFFIX.sub("", (raw or "").strip().lower())
+    if s.startswith("claude"):
+        return model_slug(s, "anthropic"), "anthropic"
+    if s.startswith(("gpt", "o1", "o3", "o4")):
+        return model_slug(s, "openai"), "openai"
+    return model_slug(s, "google"), "google"
+
+
+def parse_gemini_cli(path: Path, *, file_key: str = "",
+                     names: dict[str, str] | None = None) -> tuple[list[Call], ParseStats]:
+    """One Call per model reply in a Gemini CLI chat file (~/.gemini/tmp/<project>/chats/*.json).
+
+    Gemini counts thinking outside the output: total = input + output + thoughts + tool. Output here is
+    output + thoughts, and tool-use prompt tokens are added to the prompt. Input already includes cache reads.
+    """
+    st = ParseStats()
+    d = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+    if not isinstance(d, dict):
+        st.skip("not a chat file")
+        return [], st
+    session = str(d.get("sessionId") or path)
+    p_hash = short_hash(str(d.get("projectHash") or Path(path).parent.parent.name))
+    calls: dict[str, Call] = {}
+    for m in d.get("messages") or []:
+        st.lines += 1
+        if not isinstance(m, dict) or m.get("type") != "gemini":
+            continue
+        t = m.get("tokens")
+        if not isinstance(t, dict) or not m.get("model"):
+            st.skip("reply without tokens or model")
+            continue
+        cid = f"gemini-cli:{session}:{m.get('id') or st.lines}"
+        if cid in calls:
+            st.duplicates += 1
+            continue
+        thoughts = _int(t.get("thoughts"))
+        out = _int(t.get("output")) + thoughts
+        prompt = _int(t.get("input")) + _int(t.get("tool"))
+        slug, _maker = _google_tool_slug(str(m["model"]))
+        calls[cid] = Call(
+            call_id=cid, agent="gemini-cli", model_raw=str(m["model"]), model=slug, provider="Google",
+            created_at=_iso(m.get("timestamp")), tokens_prompt=prompt,
+            tokens_cached=min(_int(t.get("cached")), prompt), tokens_out=out, tokens_reasoning=thoughts,
+            project_hash=p_hash, session_hash=short_hash(session), file_key=file_key)
+    st.calls = len(calls)
+    return list(calls.values()), st
+
+
+def parse_antigravity(path: Path, *, file_key: str = "",
+                      names: dict[str, str] | None = None) -> tuple[list[Call], ParseStats]:
+    """One Call per planner response in an Antigravity CLI transcript (brain/<id>/.system_generated/logs/).
+
+    input_tokens excludes cache reads, so the prompt is input + cache_read. No thinking count is logged:
+    shown thinking text appears to be inside output_tokens, which cannot be confirmed for hidden thinking.
+    Claude models here are served through Google Cloud.
+    """
+    st = ParseStats()
+    conv = Path(path).parents[2].name
+    calls: dict[str, Call] = {}
+    for i, line in _lines(path):
+        st.lines += 1
+        try:
+            o = json.loads(line)
+        except ValueError:
+            st.skip("bad JSON")
+            continue
+        if not isinstance(o, dict) or o.get("type") != "PLANNER_RESPONSE":
+            continue
+        if o.get("output_tokens") is None or not o.get("model"):
+            st.skip("response without tokens or model")
+            continue
+        cid = f"antigravity:{conv}:{o.get('step_index')}:{i}"     # a step can hold several responses
+        if cid in calls:
+            st.duplicates += 1
+            continue
+        cache_read = _int(o.get("cache_read_tokens"))
+        slug, _maker = _google_tool_slug(str(o["model"]))
+        calls[cid] = Call(
+            call_id=cid, agent="antigravity", model_raw=str(o["model"]), model=slug, provider="Google",
+            created_at=_iso(o.get("created_at")), tokens_prompt=_int(o.get("input_tokens")) + cache_read,
+            tokens_cached=cache_read, tokens_out=_int(o.get("output_tokens")),
+            project_hash=short_hash(conv), session_hash=short_hash(conv), file_key=file_key)
+    st.calls = len(calls)
+    return list(calls.values()), st
 
 
 def parse_openrouter(path: Path, *, file_key: str = "",
@@ -442,7 +636,8 @@ class UsageStore:
         cols = ", ".join(f"{c} {'TEXT PRIMARY KEY' if c == 'call_id' else ''}" for c in _CALL_COLS)
         self.db.executescript(f"""
             CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime_ns INTEGER,
-                                              calls INTEGER, duplicates INTEGER, skipped INTEGER, reasons TEXT);
+                                              calls INTEGER, duplicates INTEGER, skipped INTEGER, reasons TEXT,
+                                              totals_checked INTEGER, totals_off INTEGER);
             CREATE TABLE IF NOT EXISTS calls ({cols});
             CREATE INDEX IF NOT EXISTS calls_file ON calls(file_key);
             CREATE TABLE IF NOT EXISTS estimates (call_id TEXT, method TEXT, variant TEXT, payload TEXT,
@@ -460,7 +655,8 @@ class UsageStore:
         self.db.commit()
 
     def unchanged(self, key: str, path: Path) -> ParseStats | None:
-        row = self.db.execute("SELECT size, mtime_ns, calls, duplicates, skipped, reasons FROM files WHERE key=?",
+        row = self.db.execute("SELECT size, mtime_ns, calls, duplicates, skipped, reasons, totals_checked, totals_off "
+                              "FROM files WHERE key=?",
                               (key,)).fetchone()
         try:
             s = Path(path).stat()
@@ -468,7 +664,8 @@ class UsageStore:
             return None
         if row and row[0] == s.st_size and row[1] == s.st_mtime_ns:
             return ParseStats(calls=row[2], duplicates=row[3], skipped=row[4],
-                              skipped_reasons=json.loads(row[5] or "{}"))
+                              skipped_reasons=json.loads(row[5] or "{}"), totals_checked=row[6] or 0,
+                              totals_off=row[7] or 0)
         return None
 
     def replace_file(self, key: str, agent: str, path: Path, calls: list[Call], st: ParseStats) -> int:
@@ -479,9 +676,9 @@ class UsageStore:
         q = f"INSERT OR IGNORE INTO calls ({', '.join(_CALL_COLS)}) VALUES ({', '.join('?' * len(_CALL_COLS))})"
         self.db.executemany(q, [tuple(getattr(c, k) for k in _CALL_COLS) for c in calls])
         inserted = self.db.total_changes - before
-        self.db.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        self.db.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (key, agent, s.st_size, s.st_mtime_ns, st.calls, st.duplicates, st.skipped,
-                         json.dumps(st.skipped_reasons)))
+                         json.dumps(st.skipped_reasons), st.totals_checked, st.totals_off))
         self.db.commit()
         return len(calls) - inserted
 
@@ -516,7 +713,8 @@ class UsageStore:
         self.db.close()
 
 
-PARSERS = {"claude-code": parse_claude_code, "codex": parse_codex, "openrouter": parse_openrouter}
+PARSERS = {"claude-code": parse_claude_code, "codex": parse_codex, "gemini-cli": parse_gemini_cli,
+           "antigravity": parse_antigravity, "openrouter": parse_openrouter}
 
 
 @dataclass
