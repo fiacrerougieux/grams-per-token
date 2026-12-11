@@ -208,6 +208,50 @@ def _evaluate_feasibility(s: EndpointScore, *,
     return (len(violations) == 0, violations, penalty)
 
 
+def _model_it_estimate(resolved_model: str | None, provider: str, ep_q: str | None, tag_q: str | None,
+                       u_tok: int, c_tok: int, o_tok: int, *,
+                       total_b: float | None = None, active_b: float | None = None,
+                       serving_regime: str = "single_node", batch: int | None = None,
+                       speculative: str | None = None, streamed_tps: float | None = None) -> dict | None:
+    """IT energy for one call of a model on a provider, or None when the model size is unknown.
+
+    Shared by dispatch scoring and settlement, so a settled re-estimate with the same tokens
+    reproduces the dispatch figure exactly.
+    """
+    m_tot, m_act = total_b, active_b
+    user_sized = (total_b is not None) or (active_b is not None)
+    is_unlisted = bool(resolved_model and resolved_model not in tc.MODELS)
+    if m_tot is None and resolved_model in tc.MODELS:
+        m_tot, def_act = tc.MODELS[resolved_model]
+        m_act = m_act or def_act
+    if m_tot is not None:
+        m_act = m_act or m_tot
+    if m_tot is None or not (u_tok > 0 or c_tok > 0 or o_tok > 0):
+        return None
+    nat_q = tc.MODEL_NATIVE_QUANT.get(resolved_model or "")
+    if ep_q:
+        q_str, quant_source = ep_q, "openrouter"
+    elif tag_q:
+        q_str, quant_source = tag_q, "endpoint_tag"
+    elif nat_q:
+        q_str, quant_source = nat_q, "model_native"
+    else:
+        q_str, quant_source = None, "default_16bit"
+    q_bits = tc.QUANT_TO_BITS.get((q_str or "").lower(), tc.QUANT_BITS)
+    widen_quant = quant_source == "model_native" and q_bits < tc.QUANT_BITS
+    l_star, _ = tc.model_context_profile(resolved_model or "", m_tot, m_act)
+    gen_s = tc._pred_duration_s(m_act, o_tok, u_tok, c_tok, q_bits, l_star)
+    est = tc.estimate_it_energy(
+        resolved_model or "", provider, m_tot, m_act, o_tok, u_tok, c_tok, gen_s,
+        q_bits, quant_source, widen_quant, user_sized=user_sized,
+        streamed_tps=streamed_tps, is_unlisted_model=is_unlisted,
+        serving_regime=serving_regime, batch=batch, speculative=speculative,
+    )
+    return {"m_tot": m_tot, "m_act": m_act, "q_bits": q_bits, "quant_source": quant_source,
+            "widen_quant": widen_quant, "l_star": l_star, "user_sized": user_sized,
+            "is_unlisted": is_unlisted, "est": est}
+
+
 def score_endpoint(ep: dict, at_iso: str | None = None,
                    data_region: str | None = None, *,
                    model: str | None = None,
@@ -296,16 +340,6 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
             cache_switch_penalty_usd = max(0.0, task_cost_usd - warm_cost)
 
     # Full task IT energy & carbon when model parameters are known
-    m_tot = total_b
-    m_act = active_b
-    user_sized = (total_b is not None) or (active_b is not None)
-    is_unlisted = bool(resolved_model and resolved_model not in tc.MODELS)
-    if m_tot is None and resolved_model in tc.MODELS:
-        m_tot, def_act = tc.MODELS[resolved_model]
-        m_act = m_act or def_act
-    if m_tot is not None:
-        m_act = m_act or m_tot
-
     hw_class = hw_src = e_src = None
     e_tier = None
     it_lo = it_mid = it_hi = None
@@ -318,27 +352,16 @@ def score_endpoint(ep: dict, at_iso: str | None = None,
     tps_p50 = _parse_stat_p50(ep.get("throughput_last_30m"))
     te_time_j: float | None = None
 
-    if m_tot is not None and (u_tok > 0 or c_tok > 0 or o_tok > 0):
-        nat_q = tc.MODEL_NATIVE_QUANT.get(resolved_model or "")
-        if ep_q:
-            q_str, quant_source = ep_q, "openrouter"
-        elif tag_q:
-            q_str, quant_source = tag_q, "endpoint_tag"
-        elif nat_q:
-            q_str, quant_source = nat_q, "model_native"
-        else:
-            q_str, quant_source = None, "default_16bit"
-        q_bits = tc.QUANT_TO_BITS.get((q_str or "").lower(), tc.QUANT_BITS)
-        widen_quant = quant_source == "model_native" and q_bits < tc.QUANT_BITS
-
-        l_star, _ = tc.model_context_profile(resolved_model or "", m_tot, m_act)
-        gen_s = tc._pred_duration_s(m_act, o_tok, u_tok, c_tok, q_bits, l_star)
-        est = tc.estimate_it_energy(
-            resolved_model or "", provider, m_tot, m_act, o_tok, u_tok, c_tok, gen_s,
-            q_bits, quant_source, widen_quant, user_sized=user_sized,
-            streamed_tps=tps_p50, is_unlisted_model=is_unlisted,
-            serving_regime=serving_regime, batch=batch, speculative=speculative,
-        )
+    core = _model_it_estimate(
+        resolved_model, provider, ep_q, tag_q, u_tok, c_tok, o_tok,
+        total_b=total_b, active_b=active_b, serving_regime=serving_regime, batch=batch,
+        speculative=speculative, streamed_tps=tps_p50,
+    )
+    if core is not None:
+        m_tot, m_act = core["m_tot"], core["m_act"]
+        q_bits, quant_source, widen_quant = core["q_bits"], core["quant_source"], core["widen_quant"]
+        l_star, user_sized, is_unlisted = core["l_star"], core["user_sized"], core["is_unlisted"]
+        est = core["est"]
         hw_class = est["hardware_class"]
         hw_src = est["hardware_source"]
         e_tier = est["energy_tier"]
@@ -1397,6 +1420,7 @@ def _endpoint_snapshot(ep: EndpointScore, quality: float | None = None) -> dict:
         "carbon_g_mid": ep.carbon_g_mid,
         "carbon_g_high": ep.carbon_g_high,
         "task_cost_usd": ep.task_cost_usd,
+        "throughput_p50_tps": ep.throughput_p50_tps,
         "quality_score": quality,
     }
 
@@ -1446,12 +1470,22 @@ def log_decision(
     include_embodied: bool = False,
     metric: str | None = None,
     execution: dict | None = None,
+    task_id: str | None = None,
+    arm: str | None = None,
+    batch: int | None = None,
 ) -> dict:
     """Append a routing decision to a JSONL ledger.
 
     A decision is a forecast. It becomes a realised claim only with execution evidence:
-    pass `execution` with at least {"request_id", "success"} and, when known, observed
-    usage {"prompt_tokens", "completion_tokens"} and the serving provider.
+    pass `execution` with at least {"request_id", "success"}. Settlement also reads, when given:
+      prompt_tokens, completion_tokens, cached_tokens: observed usage; energy is re-estimated from it
+      provider_name, tag, model: what actually served the call (a fallback), if not the chosen endpoint
+      accepted: whether the result passed the task's acceptance check (defaults to success)
+      metered_energy_wh, metered_boundary: a measured facility energy reading for the call, used
+        in place of the model, and the boundary it covers
+    task_id groups attempts (retries, fallbacks, failures) at one piece of work; arm labels a trial
+    policy so arms can be compared per accepted result. batch is the batch requested at dispatch
+    (None for the regime default), so settlement re-estimates under the same assumption.
 
     metric: 'per_resolved' (energy and carbon divided by each side's quality score, as
     multi-model routing ranks) or 'per_attempt'. Defaults to per_resolved when both
@@ -1487,6 +1521,9 @@ def log_decision(
         "chosen": chosen_snap,
         "baseline": base_snap,
         "execution": dict(execution) if execution else None,
+        "task_id": task_id,
+        "arm": arm,
+        "batch_requested": batch,
         "notes": list(notes or []),
     }
     if settleable:
@@ -1545,6 +1582,92 @@ def _settle_side_intensity(side: dict, at_iso: str | None, *, live_grid: bool) -
     return statistics.median(mids.values()), len(live), len(attempted)
 
 
+def _observed_usage(ex: dict) -> tuple[int, int, int] | None:
+    """(prompt, completion, cached) tokens from execution evidence, or None when not reported."""
+    p_tok, o_tok = ex.get("prompt_tokens"), ex.get("completion_tokens")
+    if p_tok is None or o_tok is None:
+        return None
+    try:
+        p_i, o_i = int(p_tok), int(o_tok)
+        c_i = int(ex.get("cached_tokens") or 0)
+    except (TypeError, ValueError):
+        return None
+    if p_i < 0 or o_i < 0:
+        return None
+    return p_i, o_i, max(0, min(c_i, p_i))
+
+
+def _reestimate_side(side: dict, rec: dict, usage: tuple[int, int, int], *,
+                     provider: str | None = None, tag: str | None = None,
+                     model: str | None = None) -> dict | None:
+    """A copy of a logged side with its energy re-estimated for observed usage.
+
+    provider/tag/model, when they differ from the logged side, describe what actually served
+    the call (a fallback): its zones, PUE and hardware are looked up afresh. Otherwise the logged
+    zones and PUE are kept, so the same tokens reproduce the dispatch figure. None when the model
+    size is unknown.
+    """
+    p_tok, o_tok, c_tok = usage
+    prov = provider or side.get("provider_name") or ""
+    same_provider = prov == side.get("provider_name") and (tag is None or tag == side.get("tag"))
+    tag_v = (side.get("tag") if same_provider else tag) or prov.lower().replace(" ", "-")
+    mdl = model or side.get("model")
+    resolved = tc.resolve_model_id(mdl) if mdl else None
+    ep_q = side.get("quantization") if same_provider else None
+    core = _model_it_estimate(
+        resolved, prov, ep_q, tc._quant_from_tag(tag_v), max(0, p_tok - c_tok), c_tok, o_tok,
+        serving_regime=rec.get("serving_regime") or "single_node", batch=rec.get("batch_requested"),
+        streamed_tps=side.get("throughput_p50_tps") if same_provider else None,
+    )
+    if core is None:
+        return None
+    out = dict(side)
+    if same_provider and side.get("pue_mid") is not None:
+        pue_mid = float(side["pue_mid"])
+    else:
+        hit = tc.provider_zones(prov, tag_v)
+        zones = hit[0] if hit else list(tc.DEFAULT_CANDIDATES)
+        (_, pue_mid, _), _ = tc.provider_pue_band(prov, zones=zones)
+        out.update({"zones": list(dict.fromkeys(zones)), "pue_mid": pue_mid, "intensity_mid": None,
+                    "quantization": None})
+    est = core["est"]
+    out.update({
+        "provider_name": prov, "tag": tag_v, "model": resolved,
+        "hardware_class": est["hardware_class"],
+        "energy_wh_mid": pue_mid * est["it_wh_mid"],
+        "embodied_g": est["embodied_g_mid"],
+    })
+    return out
+
+
+def _iso_week(ts: str | None) -> str:
+    try:
+        d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return "unknown"
+    y, w, _ = d.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def _outcome_summary(tasks: list[dict]) -> dict:
+    """Energy and carbon per accepted result for a set of tasks (all attempts counted)."""
+    n = len(tasks)
+    n_acc = sum(1 for t in tasks if t["accepted"])
+    n_att = sum(t["attempts"] for t in tasks)
+    wh = sum(t["wh"] for t in tasks)
+    g = sum(t["g"] for t in tasks)
+    return {
+        "n_tasks": n,
+        "n_accepted": n_acc,
+        "acceptance_rate": round(n_acc / n, 4) if n else None,
+        "attempts_per_task": round(n_att / n, 3) if n else None,
+        "total_wh": round(wh, 6),
+        "total_g": round(g, 6),
+        "wh_per_accepted": round(wh / n_acc, 6) if n_acc else None,
+        "g_per_accepted": round(g / n_acc, 6) if n_acc else None,
+    }
+
+
 def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     """Replay a decision ledger against the grid at each decision's time.
 
@@ -1552,6 +1675,16 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     per attempt; operational only or plus embodied). Records without an energy estimate are not
     settled. Without execution evidence the result is a replay of forecast savings, not a realised
     saving: realised claims need a dispatched request with a success flag.
+
+    Where execution evidence reports observed tokens, the chosen side's energy is re-estimated from
+    them and from the provider that actually served the call; the baseline is re-estimated for the
+    same tokens as a counterfactual. A metered reading replaces the model for the chosen side. Each
+    figure carries its basis: metered, modelled_observed or modelled_forecast.
+
+    Dispatched records (those with a request_id) are also grouped into tasks by task_id: every
+    attempt counts toward a task's energy, and a task is accepted when any attempt passed its
+    acceptance check. Outcomes are reported per accepted result, overall, per trial arm and per
+    ISO week, so growth in total use stays visible next to per-result efficiency.
     """
     p = Path(path)
     entries: list[dict] = []
@@ -1568,8 +1701,12 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     n_unsettleable = 0
     n_executed = n_settled = 0
     rows: list[dict] = []
+    basis_wh = {"metered": 0.0, "modelled_observed": 0.0, "modelled_forecast": 0.0}
+    tasks: dict[str, dict] = {}
+    weeks: dict[str, dict] = {}
+    boundaries: set[str] = set()
 
-    for rec in entries:
+    for idx, rec in enumerate(entries):
         ts = rec.get("timestamp_utc")
         chosen = rec["chosen"]
         base = rec["baseline"]
@@ -1584,25 +1721,59 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             continue
         n_settled += 1
         ex = rec.get("execution") or {}
-        executed = bool(ex.get("request_id")) and ex.get("success") is True
+        dispatched = bool(ex.get("request_id"))
+        executed = dispatched and ex.get("success") is True
         n_executed += int(executed)
         with_emb = bool(rec.get("include_embodied"))
-        c_wh = float(chosen["energy_wh_mid"]) / c_div
-        b_wh = float(base["energy_wh_mid"]) / b_div
-        c_emb = (float(chosen.get("embodied_g") or 0.0) / c_div) if with_emb else 0.0
-        b_emb = (float(base.get("embodied_g") or 0.0) / b_div) if with_emb else 0.0
+
+        # Energy: re-estimated from observed usage and the serving endpoint where reported.
+        served, base_s = chosen, base
+        basis = "modelled_forecast"
+        row_notes: list[str] = []
+        usage = _observed_usage(ex) if dispatched else None
+        if usage is not None:
+            re_c = _reestimate_side(chosen, rec, usage, provider=ex.get("provider_name"),
+                                    tag=ex.get("tag"), model=ex.get("model"))
+            re_b = _reestimate_side(base, rec, usage)
+            if re_c is not None and re_b is not None:
+                served, base_s = re_c, re_b
+                basis = "modelled_observed"
+            else:
+                row_notes.append("model size unknown for observed usage; forecast energy kept")
+        c_wh_call = float(served["energy_wh_mid"])
+        metered = ex.get("metered_energy_wh") if dispatched else None
+        if metered is not None:
+            try:
+                c_wh_call = float(metered)
+                basis = "metered"
+                if ex.get("metered_boundary"):
+                    boundaries.add(str(ex["metered_boundary"]))
+            except (TypeError, ValueError):
+                row_notes.append("metered_energy_wh not a number; ignored")
+        b_wh_call = float(base_s["energy_wh_mid"])
+
+        c_wh = c_wh_call / c_div
+        b_wh = b_wh_call / b_div
+        c_emb_call = float(served.get("embodied_g") or 0.0) if with_emb else 0.0
+        b_emb_call = float(base_s.get("embodied_g") or 0.0) if with_emb else 0.0
+        c_emb = c_emb_call / c_div
+        b_emb = b_emb_call / b_div
+        c_disp_wh = float(chosen["energy_wh_mid"]) / c_div
+        b_disp_wh = float(base["energy_wh_mid"]) / b_div
+        c_disp_emb = (float(chosen.get("embodied_g") or 0.0) / c_div) if with_emb else 0.0
+        b_disp_emb = (float(base.get("embodied_g") or 0.0) / b_div) if with_emb else 0.0
         c_disp_i = float(chosen.get("intensity_mid") or 0.0)
         b_disp_i = float(base.get("intensity_mid") or 0.0)
 
-        c_set_i, c_live, c_att = _settle_side_intensity(chosen, ts, live_grid=live_grid)
-        b_set_i, b_live, b_att = _settle_side_intensity(base, ts, live_grid=live_grid)
+        c_set_i, c_live, c_att = _settle_side_intensity(served, ts, live_grid=live_grid)
+        b_set_i, b_live, b_att = _settle_side_intensity(base_s, ts, live_grid=live_grid)
         live_z += c_live + b_live
         att_z += c_att + b_att
         if c_live > 0 or b_live > 0:
             settled_live_decisions += 1
 
-        dc_g = c_wh * c_disp_i / 1000.0 + c_emb
-        db_g = b_wh * b_disp_i / 1000.0 + b_emb
+        dc_g = c_disp_wh * c_disp_i / 1000.0 + c_disp_emb
+        db_g = b_disp_wh * b_disp_i / 1000.0 + b_disp_emb
         sc_g = c_wh * c_set_i / 1000.0 + c_emb
         sb_g = b_wh * b_set_i / 1000.0 + b_emb
         dec = _decompose_savings(c_wh, c_set_i, b_wh, b_set_i)
@@ -1616,21 +1787,64 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         set_attr_g += dec["attributional_grid_shift_g"]
         set_phys_wh += dec["physical_energy_saved_wh"]
         set_emb_g += dec["embodied_g"]
+
+        # Per attempt, undivided by quality: outcomes use observed acceptance instead.
+        att_g = c_wh_call * c_set_i / 1000.0 + c_emb_call
+        base_att_g = b_wh_call * b_set_i / 1000.0 + b_emb_call
+        accepted = None
+        task_id = None
+        if dispatched:
+            acc = ex.get("accepted")
+            accepted = (acc is True) if acc is not None else (ex.get("success") is True)
+            task_id = str(rec.get("task_id") or ex.get("task_id") or ex.get("request_id"))
+            basis_wh[basis] += c_wh_call
+            t = tasks.setdefault(task_id, {
+                "task_id": task_id, "arm": rec.get("arm"), "first_ts": ts, "attempts": 0,
+                "accepted": False, "wh": 0.0, "g": 0.0, "baseline_wh": b_wh_call, "baseline_g": base_att_g,
+                "week": _iso_week(ts),
+            })
+            if ts and t["first_ts"] and str(ts) < str(t["first_ts"]):
+                t.update({"first_ts": ts, "baseline_wh": b_wh_call, "baseline_g": base_att_g, "week": _iso_week(ts)})
+            t["attempts"] += 1
+            t["accepted"] = t["accepted"] or accepted
+            t["wh"] += c_wh_call
+            t["g"] += att_g
+            wk = weeks.setdefault(_iso_week(ts), {"attempts": 0, "accepted": 0, "wh": 0.0, "g": 0.0,
+                                                  "metered_wh": 0.0})
+            wk["attempts"] += 1
+            wk["accepted"] += int(accepted)
+            wk["wh"] += c_wh_call
+            wk["g"] += att_g
+            if basis == "metered":
+                wk["metered_wh"] += c_wh_call
+
         rows.append({
             "timestamp_utc": ts,
             "metric": metric,
             "include_embodied": with_emb,
             "executed": executed,
+            "dispatched": dispatched,
+            "accepted": accepted,
+            "task_id": task_id,
+            "arm": rec.get("arm"),
+            "energy_basis": basis,
             "chosen_model": chosen.get("model"),
             "chosen_tag": chosen.get("tag"),
+            "served_model": served.get("model"),
+            "served_tag": served.get("tag"),
             "baseline_model": base.get("model"),
             "baseline_tag": base.get("tag"),
+            "dispatch_chosen_wh": round(c_disp_wh, 6),
+            "settled_chosen_wh": round(c_wh, 6),
             "dispatch_chosen_g": round(dc_g, 6),
             "settled_chosen_g": round(sc_g, 6),
             "settled_baseline_g": round(sb_g, 6),
+            "attempt_wh": round(c_wh_call, 6),
+            "attempt_g": round(att_g, 6),
             "settled_delta": dec,
             "live_zones": c_live + b_live,
             "attempted_zones": c_att + b_att,
+            "notes": row_notes,
         })
 
     drift_g = set_c_g - disp_c_g
@@ -1644,12 +1858,45 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         claim_basis = "mixed"
     else:
         claim_basis = "forecast_replay"
+
+    task_list = sorted(tasks.values(), key=lambda t: (str(t["first_ts"]), t["task_id"]))
+    outcomes = None
+    if task_list:
+        outcomes = _outcome_summary(task_list)
+        # Counterfactual baseline: one attempt per task, every task accepted. This flatters the
+        # baseline, so the saving it implies is conservative; a measured baseline arm replaces it.
+        n_t = len(task_list)
+        bl_wh = sum(t["baseline_wh"] for t in task_list) / n_t
+        bl_g = sum(t["baseline_g"] for t in task_list) / n_t
+        outcomes["baseline_wh_per_accepted"] = round(bl_wh, 6)
+        outcomes["baseline_g_per_accepted"] = round(bl_g, 6)
+        outcomes["baseline_basis"] = "counterfactual: one attempt per task, all accepted"
+        if outcomes["wh_per_accepted"] is not None and bl_wh > 0:
+            outcomes["wh_saved_per_accepted_pct"] = round((bl_wh - outcomes["wh_per_accepted"]) / bl_wh * 100.0, 2)
+        else:
+            outcomes["wh_saved_per_accepted_pct"] = None
+    arms: dict[str, dict] = {}
+    for a in sorted({t["arm"] for t in task_list if t["arm"] is not None}):
+        arms[a] = _outcome_summary([t for t in task_list if t["arm"] == a])
+    weekly = [
+        {"week": k, "attempts": v["attempts"], "accepted": v["accepted"],
+         "wh": round(v["wh"], 6), "g": round(v["g"], 6),
+         "metered_share": round(v["metered_wh"] / v["wh"], 4) if v["wh"] > 0 else 0.0}
+        for k, v in sorted(weeks.items())
+    ]
+    dispatched_wh = sum(basis_wh.values())
+    energy_basis = {
+        "wh": {k: round(v, 6) for k, v in basis_wh.items()},
+        "share": {k: (round(v / dispatched_wh, 4) if dispatched_wh > 0 else 0.0) for k, v in basis_wh.items()},
+        "metered_boundaries": sorted(boundaries),
+    }
     return {
         "ledger_path": str(p),
         "n_decisions": len(entries),
         "n_settled": n_settled,
         "n_unsettleable": n_unsettleable,
         "n_executed": n_executed,
+        "n_dispatched": sum(1 for r in rows if r["dispatched"]),
         "claim_basis": claim_basis,
         "n_settled_live": settled_live_decisions,
         "live_zones": live_z,
@@ -1668,6 +1915,11 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         "settled_attributional_grid_g": round(set_attr_g, 6),
         "settled_attributional_grid_pct": round(attr_pct, 2),
         "settled_embodied_g": round(set_emb_g, 6),
+        "energy_basis": energy_basis,
+        "outcomes": outcomes,
+        "arms": arms,
+        "weekly": weekly,
+        "tasks": task_list,
         "decisions": rows,
     }
 
@@ -1680,7 +1932,12 @@ def format_settlement(rep: dict) -> str:
         "mixed": f"mixed ({rep['n_executed']}/{rep['n_settled']} decisions executed; the rest are forecasts)",
         "forecast_replay": "forecast replay: no execution evidence, so nothing below is a realised saving",
     }[rep["claim_basis"]]
-    energy_tag = "[energy cut]" if rep["claim_basis"] == "realised" else "[forecast energy difference]"
+    if rep["claim_basis"] != "realised":
+        energy_tag = "[forecast energy difference]"
+    elif rep.get("energy_basis", {}).get("share", {}).get("metered", 0.0) >= 1.0:
+        energy_tag = "[metered energy cut]"
+    else:
+        energy_tag = "[modelled energy cut]"
     lines = [
         f"Historical Settlement Report ({rep['n_decisions']} decisions from {rep['ledger_path']})",
         f"  Claim basis              : {basis}",
@@ -1696,6 +1953,46 @@ def format_settlement(rep: dict) -> str:
     if rep.get("settled_embodied_g"):
         lines.append(f"  Embodied difference      : {rep['settled_embodied_g']:+.4f} g")
     lines.append(f"  Combined settled delta   : {rep['settled_total_delta_g']:+.4f} g")
+
+    oc = rep.get("outcomes")
+    if oc:
+        sh = rep["energy_basis"]["share"]
+        lines += [
+            "",
+            f"Outcomes ({rep['n_dispatched']} dispatched attempts in {oc['n_tasks']} tasks)",
+            f"  Energy basis             : metered {sh['metered'] * 100:.0f}%, modelled from observed tokens "
+            f"{sh['modelled_observed'] * 100:.0f}%, modelled from forecast {sh['modelled_forecast'] * 100:.0f}%",
+        ]
+        if rep["energy_basis"]["metered_boundaries"]:
+            lines.append(f"  Metered boundary         : {', '.join(rep['energy_basis']['metered_boundaries'])}")
+
+        def _fmt(v: float | None, unit: str) -> str:
+            return "n/a (nothing accepted)" if v is None else f"{v:.4f} {unit}"
+
+        acc = oc["acceptance_rate"]
+        lines += [
+            f"  Accepted                 : {oc['n_accepted']}/{oc['n_tasks']} tasks ({acc * 100:.0f}%), "
+            f"{oc['attempts_per_task']:.2f} attempts per task",
+            f"  Per accepted result      : {_fmt(oc['wh_per_accepted'], 'Wh')}, {_fmt(oc['g_per_accepted'], 'g')}",
+            f"  Baseline per result      : {oc['baseline_wh_per_accepted']:.4f} Wh, {oc['baseline_g_per_accepted']:.4f} g "
+            f"[{oc['baseline_basis']}]",
+        ]
+        if oc["wh_saved_per_accepted_pct"] is not None:
+            lines.append(f"  Energy saved per result  : {oc['wh_saved_per_accepted_pct']:+.1f}% vs that baseline")
+        for name, a in rep["arms"].items():
+            lines.append(
+                f"  Arm {name:<21}: {a['n_accepted']}/{a['n_tasks']} accepted, "
+                f"{_fmt(a['wh_per_accepted'], 'Wh')} and {_fmt(a['g_per_accepted'], 'g')} per accepted result"
+            )
+        if any(t["attempts"] > 1 for t in rep["tasks"]):
+            lines.append("  Note                     : the per-decision totals above pair every attempt with its own "
+                         "baseline; compare per accepted result here instead")
+        lines.append("  Weekly totals            :")
+        for w in rep["weekly"]:
+            lines.append(
+                f"    {w['week']}  {w['attempts']} attempts, {w['accepted']} accepted, "
+                f"{w['wh']:.3f} Wh, {w['g']:.4f} g (metered {w['metered_share'] * 100:.0f}%)"
+            )
     return "\n".join(lines)
 
 
