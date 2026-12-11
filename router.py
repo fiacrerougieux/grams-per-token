@@ -1481,8 +1481,14 @@ def log_decision(
       prompt_tokens, completion_tokens, cached_tokens: observed usage; energy is re-estimated from it
       provider_name, tag, model: what actually served the call (a fallback), if not the chosen endpoint
       accepted: whether the result passed the task's acceptance check (defaults to success)
-      metered_energy_wh, metered_boundary: a measured facility energy reading for the call, used
-        in place of the model, and the boundary it covers
+      metered_energy_wh: a measured energy reading for the call, with
+        metered_scope: what the meter covers: "facility", "it" (servers) or "gpu" (accelerator boards)
+        metered_attribution: "request" (the window held this request alone), "allocated" (the reading
+          is already this request's share) or "shared_window" (overlapping requests; give metered_share,
+          this request's fraction, or the reading is not used)
+        metered_boundary, metered_source, metered_window_s: free-text description, meter and window
+      A facility reading replaces the model; an IT reading is scaled by the modelled PUE and labelled
+      partly modelled; a GPU reading, or one without scope or attribution, is kept as evidence only.
     task_id groups attempts (retries, fallbacks, failures) at one piece of work; arm labels a trial
     policy so arms can be compared per accepted result. batch is the batch requested at dispatch
     (None for the regime default), so settlement re-estimates under the same assumption.
@@ -1640,6 +1646,76 @@ def _reestimate_side(side: dict, rec: dict, usage: tuple[int, int, int], *,
     return out
 
 
+_METER_SCOPES = ("facility", "it", "gpu")
+_METER_ATTRIBUTIONS = ("request", "allocated", "shared_window")
+
+
+def _meter_reading(ex: dict, pue_mid: float | None) -> dict | None:
+    """How a metered reading in execution evidence may be used, or None when there is none.
+
+    Returns the reading and its labels, plus wh (energy to charge at the facility boundary) and
+    basis when it can replace the model, or reason when it cannot.
+    """
+    raw = ex.get("metered_energy_wh")
+    if raw is None:
+        return None
+    scope = str(ex.get("metered_scope") or "").strip().lower() or None
+    attribution = str(ex.get("metered_attribution") or "").strip().lower() or None
+    m = {"reading_wh": None, "scope": scope, "attribution": attribution,
+         "boundary": ex.get("metered_boundary"), "source": ex.get("metered_source"),
+         "window_s": ex.get("metered_window_s"), "share": ex.get("metered_share"),
+         "used": False, "wh": None, "basis": None, "reason": None}
+    try:
+        reading = float(raw)
+    except (TypeError, ValueError):
+        m["reason"] = "not_a_number"
+        return m
+    if reading < 0:
+        m["reason"] = "not_a_number"
+        return m
+    m["reading_wh"] = reading
+    if scope not in _METER_SCOPES:
+        m["reason"] = "no_scope"
+        return m
+    if attribution not in _METER_ATTRIBUTIONS:
+        m["reason"] = "no_attribution"
+        return m
+    wh = reading
+    if attribution == "shared_window":
+        try:
+            share = float(ex.get("metered_share"))
+        except (TypeError, ValueError):
+            m["reason"] = "shared_window_unallocated"
+            return m
+        if not 0.0 < share <= 1.0:
+            m["reason"] = "shared_window_unallocated"
+            return m
+        wh = reading * share
+    if scope == "gpu":
+        # Board power leaves out CPU, memory, networking, cooling and power conversion. It stays
+        # evidence for the GPU term of the model, not a substitute for facility energy.
+        m["reason"] = "gpu_only"
+        return m
+    if scope == "it":
+        if pue_mid is None:
+            m["reason"] = "no_pue"
+            return m
+        m.update({"used": True, "wh": wh * float(pue_mid), "basis": "metered_it"})
+        return m
+    m.update({"used": True, "wh": wh, "basis": "metered"})
+    return m
+
+
+_METER_REASONS = {
+    "not_a_number": "reading is not a non-negative number",
+    "no_scope": "metered_scope missing (facility, it or gpu)",
+    "no_attribution": "metered_attribution missing (request, allocated or shared_window)",
+    "shared_window_unallocated": "shared window without this request's metered_share",
+    "gpu_only": "GPU board reading, not facility energy",
+    "no_pue": "IT reading but no PUE for the serving provider",
+}
+
+
 def _iso_week(ts: str | None) -> str:
     try:
         d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
@@ -1653,6 +1729,7 @@ def _outcome_summary(tasks: list[dict]) -> dict:
     """Energy and carbon per accepted result for a set of tasks (all attempts counted)."""
     n = len(tasks)
     n_acc = sum(1 for t in tasks if t["accepted"])
+    n_inferred = sum(1 for t in tasks if not t.get("acceptance_observed", True))
     n_att = sum(t["attempts"] for t in tasks)
     wh = sum(t["wh"] for t in tasks)
     g = sum(t["g"] for t in tasks)
@@ -1660,6 +1737,7 @@ def _outcome_summary(tasks: list[dict]) -> dict:
         "n_tasks": n,
         "n_accepted": n_acc,
         "acceptance_rate": round(n_acc / n, 4) if n else None,
+        "n_acceptance_from_api_success": n_inferred,
         "attempts_per_task": round(n_att / n, 3) if n else None,
         "total_wh": round(wh, 6),
         "total_g": round(g, 6),
@@ -1678,13 +1756,15 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
 
     Where execution evidence reports observed tokens, the chosen side's energy is re-estimated from
     them and from the provider that actually served the call; the baseline is re-estimated for the
-    same tokens as a counterfactual. A metered reading replaces the model for the chosen side. Each
-    figure carries its basis: metered, modelled_observed or modelled_forecast.
+    same tokens as a counterfactual. A metered reading replaces the model for the chosen side only
+    when its scope and attribution allow it (see log_decision). Each figure carries its basis:
+    metered, metered_it (IT reading x modelled PUE), modelled_observed or modelled_forecast.
 
-    Dispatched records (those with a request_id) are also grouped into tasks by task_id: every
-    attempt counts toward a task's energy, and a task is accepted when any attempt passed its
-    acceptance check. Outcomes are reported per accepted result, overall, per trial arm and per
-    ISO week, so growth in total use stays visible next to per-result efficiency.
+    Dispatched records (those with a request_id) are also grouped into tasks by (arm, task_id):
+    every attempt counts toward a task's energy, and a task is accepted when any attempt passed its
+    acceptance check. The same task_id in two arms is two tasks, one per arm, and the arms are also
+    compared on the tasks they share. Outcomes are reported per accepted result, overall, per trial
+    arm and per ISO week, so growth in total use stays visible next to per-result efficiency.
     """
     p = Path(path)
     entries: list[dict] = []
@@ -1701,8 +1781,9 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     n_unsettleable = 0
     n_executed = n_settled = 0
     rows: list[dict] = []
-    basis_wh = {"metered": 0.0, "modelled_observed": 0.0, "modelled_forecast": 0.0}
-    tasks: dict[str, dict] = {}
+    basis_wh = {"metered": 0.0, "metered_it": 0.0, "modelled_observed": 0.0, "modelled_forecast": 0.0}
+    meter_unused: dict[str, int] = {}
+    tasks: dict[tuple[str, str], dict] = {}
     weeks: dict[str, dict] = {}
     boundaries: set[str] = set()
 
@@ -1741,15 +1822,15 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             else:
                 row_notes.append("model size unknown for observed usage; forecast energy kept")
         c_wh_call = float(served["energy_wh_mid"])
-        metered = ex.get("metered_energy_wh") if dispatched else None
-        if metered is not None:
-            try:
-                c_wh_call = float(metered)
-                basis = "metered"
-                if ex.get("metered_boundary"):
-                    boundaries.add(str(ex["metered_boundary"]))
-            except (TypeError, ValueError):
-                row_notes.append("metered_energy_wh not a number; ignored")
+        meter = _meter_reading(ex, served.get("pue_mid")) if dispatched else None
+        if meter is not None:
+            if meter["used"]:
+                c_wh_call = meter["wh"]
+                basis = meter["basis"]
+                boundaries.add(meter["scope"] + (f": {meter['boundary']}" if meter["boundary"] else ""))
+            else:
+                meter_unused[meter["reason"]] = meter_unused.get(meter["reason"], 0) + 1
+                row_notes.append(f"meter reading not used: {_METER_REASONS[meter['reason']]}")
         b_wh_call = float(base_s["energy_wh_mid"])
 
         c_wh = c_wh_call / c_div
@@ -1798,11 +1879,12 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             accepted = (acc is True) if acc is not None else (ex.get("success") is True)
             task_id = str(rec.get("task_id") or ex.get("task_id") or ex.get("request_id"))
             basis_wh[basis] += c_wh_call
-            t = tasks.setdefault(task_id, {
+            t = tasks.setdefault((str(rec.get("arm")), task_id), {
                 "task_id": task_id, "arm": rec.get("arm"), "first_ts": ts, "attempts": 0,
-                "accepted": False, "wh": 0.0, "g": 0.0, "baseline_wh": b_wh_call, "baseline_g": base_att_g,
-                "week": _iso_week(ts),
+                "accepted": False, "acceptance_observed": False, "wh": 0.0, "g": 0.0,
+                "baseline_wh": b_wh_call, "baseline_g": base_att_g, "week": _iso_week(ts),
             })
+            t["acceptance_observed"] = t["acceptance_observed"] or acc is not None
             if ts and t["first_ts"] and str(ts) < str(t["first_ts"]):
                 t.update({"first_ts": ts, "baseline_wh": b_wh_call, "baseline_g": base_att_g, "week": _iso_week(ts)})
             t["attempts"] += 1
@@ -1815,7 +1897,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             wk["accepted"] += int(accepted)
             wk["wh"] += c_wh_call
             wk["g"] += att_g
-            if basis == "metered":
+            if basis in ("metered", "metered_it"):
                 wk["metered_wh"] += c_wh_call
 
         rows.append({
@@ -1828,6 +1910,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
             "task_id": task_id,
             "arm": rec.get("arm"),
             "energy_basis": basis,
+            "meter": meter,
             "chosen_model": chosen.get("model"),
             "chosen_tag": chosen.get("tag"),
             "served_model": served.get("model"),
@@ -1859,7 +1942,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     else:
         claim_basis = "forecast_replay"
 
-    task_list = sorted(tasks.values(), key=lambda t: (str(t["first_ts"]), t["task_id"]))
+    task_list = sorted(tasks.values(), key=lambda t: (str(t["first_ts"]), t["task_id"], str(t["arm"])))
     outcomes = None
     if task_list:
         outcomes = _outcome_summary(task_list)
@@ -1878,6 +1961,16 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
     arms: dict[str, dict] = {}
     for a in sorted({t["arm"] for t in task_list if t["arm"] is not None}):
         arms[a] = _outcome_summary([t for t in task_list if t["arm"] == a])
+    # Paired comparison: the same tasks in every arm, so a difference is not a difference in tasks.
+    paired = None
+    if len(arms) >= 2:
+        ids = [{t["task_id"] for t in task_list if t["arm"] == a} for a in arms]
+        common = set.intersection(*ids)
+        paired = {
+            "n_tasks": len(common),
+            "arms": {a: _outcome_summary([t for t in task_list if t["arm"] == a and t["task_id"] in common])
+                     for a in arms} if common else {},
+        }
     weekly = [
         {"week": k, "attempts": v["attempts"], "accepted": v["accepted"],
          "wh": round(v["wh"], 6), "g": round(v["g"], 6),
@@ -1889,6 +1982,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         "wh": {k: round(v, 6) for k, v in basis_wh.items()},
         "share": {k: (round(v / dispatched_wh, 4) if dispatched_wh > 0 else 0.0) for k, v in basis_wh.items()},
         "metered_boundaries": sorted(boundaries),
+        "meter_readings_unused": dict(sorted(meter_unused.items())),
     }
     return {
         "ledger_path": str(p),
@@ -1918,6 +2012,7 @@ def settle_decisions(path: str | Path, *, live_grid: bool = True) -> dict:
         "energy_basis": energy_basis,
         "outcomes": outcomes,
         "arms": arms,
+        "paired": paired,
         "weekly": weekly,
         "tasks": task_list,
         "decisions": rows,
@@ -1960,11 +2055,16 @@ def format_settlement(rep: dict) -> str:
         lines += [
             "",
             f"Outcomes ({rep['n_dispatched']} dispatched attempts in {oc['n_tasks']} tasks)",
-            f"  Energy basis             : metered {sh['metered'] * 100:.0f}%, modelled from observed tokens "
+            f"  Energy basis             : metered facility {sh['metered'] * 100:.0f}%, metered IT x modelled PUE "
+            f"{sh['metered_it'] * 100:.0f}%, modelled from observed tokens "
             f"{sh['modelled_observed'] * 100:.0f}%, modelled from forecast {sh['modelled_forecast'] * 100:.0f}%",
         ]
         if rep["energy_basis"]["metered_boundaries"]:
-            lines.append(f"  Metered boundary         : {', '.join(rep['energy_basis']['metered_boundaries'])}")
+            lines.append(f"  Metered boundary         : {'; '.join(rep['energy_basis']['metered_boundaries'])}")
+        unused = rep["energy_basis"].get("meter_readings_unused") or {}
+        if unused:
+            lines.append("  Meter readings not used  : " + "; ".join(
+                f"{n} x {_METER_REASONS[r]}" for r, n in unused.items()))
 
         def _fmt(v: float | None, unit: str) -> str:
             return "n/a (nothing accepted)" if v is None else f"{v:.4f} {unit}"
@@ -1979,11 +2079,26 @@ def format_settlement(rep: dict) -> str:
         ]
         if oc["wh_saved_per_accepted_pct"] is not None:
             lines.append(f"  Energy saved per result  : {oc['wh_saved_per_accepted_pct']:+.1f}% vs that baseline")
+        if oc["n_acceptance_from_api_success"]:
+            lines.append(f"  Acceptance not observed  : {oc['n_acceptance_from_api_success']} tasks counted as accepted "
+                         "or not from API success alone; pass accepted to record the task's own check")
         for name, a in rep["arms"].items():
             lines.append(
                 f"  Arm {name:<21}: {a['n_accepted']}/{a['n_tasks']} accepted, "
                 f"{_fmt(a['wh_per_accepted'], 'Wh')} and {_fmt(a['g_per_accepted'], 'g')} per accepted result"
             )
+        pr = rep.get("paired")
+        if pr is not None:
+            if pr["n_tasks"]:
+                lines.append(f"  Paired on shared tasks   : {pr['n_tasks']} tasks run in every arm")
+                for name, a in pr["arms"].items():
+                    lines.append(
+                        f"    {name:<23}: {a['n_accepted']}/{a['n_tasks']} accepted, "
+                        f"{_fmt(a['wh_per_accepted'], 'Wh')} and {_fmt(a['g_per_accepted'], 'g')} per accepted result"
+                    )
+            else:
+                lines.append("  Paired on shared tasks   : none; the arms ran different tasks, so their "
+                             "difference includes the tasks themselves")
         if any(t["attempts"] > 1 for t in rep["tasks"]):
             lines.append("  Note                     : the per-decision totals above pair every attempt with its own "
                          "baseline; compare per accepted result here instead")

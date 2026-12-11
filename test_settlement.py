@@ -92,21 +92,82 @@ class SettlementTests(unittest.TestCase):
         self.assertGreater(oc["total_wh"], 0.0)
         self.assertIn("n/a (nothing accepted)", router.format_settlement(rep))
 
-    def test_metered_reading_replaces_model_and_is_labelled(self, *_):
+    def _metered(self, rid: str, reading: float | None = 0.5, **meter):
         small, large = _ep("DeepInfra", "deepinfra/fp8", SMALL), _ep("DeepInfra", "deepinfra/fp8", LARGE)
-        self._log(small, large, execution={"request_id": "m1", "success": True, "prompt_tokens": 2000,
-                                           "completion_tokens": 500, "metered_energy_wh": 0.5,
-                                           "metered_boundary": "GPU board power x site PUE"})
-        self._log(small, large, execution={"request_id": "m2", "success": True,
-                                           "prompt_tokens": 2000, "completion_tokens": 500})
+        if reading is not None:
+            meter["metered_energy_wh"] = reading
+        self._log(small, large, execution={"request_id": rid, "success": True, "prompt_tokens": 2000,
+                                           "completion_tokens": 500, **meter})
+
+    def test_meter_scope_decides_whether_a_reading_replaces_the_model(self, *_):
+        # The same 0.5 Wh under three boundaries must not settle the same way.
+        self._metered("gpu", metered_scope="gpu", metered_attribution="request", metered_boundary="GPU board")
+        self._metered("fac", metered_scope="facility", metered_attribution="request",
+                      metered_boundary="whole facility")
+        self._metered("none")
+        self._metered("plain", reading=None)
         rep = router.settle_decisions(self.led, live_grid=False)
+        gpu, fac, none, plain = rep["decisions"]
+        self.assertEqual(fac["energy_basis"], "metered")
+        self.assertAlmostEqual(fac["attempt_wh"], 0.5)
+        for row in (gpu, none):
+            self.assertEqual(row["energy_basis"], "modelled_observed")
+            self.assertAlmostEqual(row["attempt_wh"], plain["attempt_wh"], places=9)
+            self.assertFalse(row["meter"]["used"])
+            self.assertAlmostEqual(row["meter"]["reading_wh"], 0.5)
+        self.assertEqual(gpu["meter"]["reason"], "gpu_only")
+        self.assertEqual(none["meter"]["reason"], "no_scope")
+        self.assertNotEqual(gpu["attempt_g"], fac["attempt_g"])
         eb = rep["energy_basis"]
-        self.assertEqual(rep["decisions"][0]["energy_basis"], "metered")
-        self.assertAlmostEqual(rep["decisions"][0]["attempt_wh"], 0.5)
-        self.assertAlmostEqual(eb["share"]["metered"] + eb["share"]["modelled_observed"], 1.0, places=3)
-        self.assertEqual(eb["metered_boundaries"], ["GPU board power x site PUE"])
+        self.assertEqual(eb["metered_boundaries"], ["facility: whole facility"])
+        self.assertEqual(eb["meter_readings_unused"], {"gpu_only": 1, "no_scope": 1})
         out = router.format_settlement(rep)
         self.assertIn("Metered boundary", out)
+        self.assertIn("Meter readings not used", out)
+
+    def test_it_reading_is_scaled_by_modelled_pue(self, *_):
+        self._metered("it", metered_scope="it", metered_attribution="allocated")
+        row = router.settle_decisions(self.led, live_grid=False)["decisions"][0]
+        self.assertEqual(row["energy_basis"], "metered_it")
+        self.assertGreater(row["attempt_wh"], 0.5)
+        import json
+        pue = json.loads(self.led.read_text().splitlines()[0])["chosen"]["pue_mid"]
+        self.assertAlmostEqual(row["attempt_wh"], 0.5 * pue)
+
+    def test_shared_window_is_not_charged_in_full_to_each_request(self, *_):
+        self._metered("w1", metered_scope="facility", metered_attribution="shared_window")
+        self._metered("w2", metered_scope="facility", metered_attribution="shared_window", metered_share=0.25)
+        self._metered("w3", metered_scope="facility")
+        rep = router.settle_decisions(self.led, live_grid=False)
+        w1, w2, w3 = rep["decisions"]
+        self.assertEqual(w1["meter"]["reason"], "shared_window_unallocated")
+        self.assertEqual(w1["energy_basis"], "modelled_observed")
+        self.assertEqual(w2["energy_basis"], "metered")
+        self.assertAlmostEqual(w2["attempt_wh"], 0.125)
+        self.assertEqual(w3["meter"]["reason"], "no_attribution")
+
+    def test_same_task_in_two_arms_is_two_tasks_and_paired(self, *_):
+        small, large = _ep("DeepInfra", "deepinfra/fp8", SMALL), _ep("DeepInfra", "deepinfra/fp8", LARGE)
+        obs = {"prompt_tokens": 2000, "completion_tokens": 500, "success": True}
+        self._log(large, None, arm="control", task_id="T1", execution={"request_id": "c1", "accepted": True, **obs})
+        self._log(small, None, arm="trial", task_id="T1", execution={"request_id": "t1", "accepted": False, **obs})
+        self._log(large, None, arm="control", task_id="T2", execution={"request_id": "c2", "accepted": True, **obs})
+        rep = router.settle_decisions(self.led, live_grid=False)
+        self.assertEqual(rep["outcomes"]["n_tasks"], 3)
+        self.assertEqual((rep["arms"]["control"]["n_tasks"], rep["arms"]["control"]["n_accepted"]), (2, 2))
+        self.assertEqual((rep["arms"]["trial"]["n_tasks"], rep["arms"]["trial"]["n_accepted"]), (1, 0))
+        self.assertEqual(rep["paired"]["n_tasks"], 1)
+        self.assertEqual(rep["paired"]["arms"]["control"]["n_tasks"], 1)
+        self.assertEqual(rep["outcomes"]["n_acceptance_from_api_success"], 0)
+        self.assertIn("Paired on shared tasks   : 1 tasks", router.format_settlement(rep))
+
+    def test_acceptance_from_api_success_is_reported(self, *_):
+        small = _ep("DeepInfra", "deepinfra/fp8", SMALL)
+        self._log(small, None, task_id="A", execution={"request_id": "a1", "success": True,
+                                                       "prompt_tokens": 100, "completion_tokens": 10})
+        rep = router.settle_decisions(self.led, live_grid=False)
+        self.assertEqual(rep["outcomes"]["n_acceptance_from_api_success"], 1)
+        self.assertIn("Acceptance not observed", router.format_settlement(rep))
 
     def test_arms_and_weekly_totals(self, *_):
         small, large = _ep("DeepInfra", "deepinfra/fp8", SMALL), _ep("DeepInfra", "deepinfra/fp8", LARGE)
@@ -120,7 +181,10 @@ class SettlementTests(unittest.TestCase):
         self.assertLess(rep["arms"]["trial"]["wh_per_accepted"], rep["arms"]["control"]["wh_per_accepted"])
         self.assertEqual([w["week"] for w in rep["weekly"]], ["2026-W49", "2026-W50"])
         self.assertEqual([w["attempts"] for w in rep["weekly"]], [2, 1])
-        self.assertIn("Arm trial", router.format_settlement(rep))
+        out = router.format_settlement(rep)
+        self.assertIn("Arm trial", out)
+        self.assertEqual(rep["paired"]["n_tasks"], 0)
+        self.assertIn("the arms ran different tasks", out)
 
     def test_record_without_task_id_or_usage_settles_as_before(self, *_):
         small, large = _ep("DeepInfra", "deepinfra/fp8", SMALL), _ep("DeepInfra", "deepinfra/fp8", LARGE)
