@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "version": "2026-12-12",
+  "version": "2026-12-11",
   "status": "public measurements, mostly secondary",
   "unit": "output tokens per second, as measured end to end by Artificial Analysis or reported from it",
   "use": "Only for a model none of whose calls in your own logs are timed. A model with timed calls uses the median speed of those calls instead. Duration = output tokens / speed.",
@@ -13,6 +13,11 @@
   "openai/gpt-6-sol": {"tps": 110, "source": "Artificial Analysis, 97-121 tok/s across efforts, via research notes 2026-12-11"},
   "openai/gpt-6-astra": {"tps": 45, "source": "Artificial Analysis, 43-48 tok/s across efforts, via research notes 2026-12-11"},
   "google/gemini-4-neon": {"tps": 101, "source": "Artificial Analysis at 'high' effort as reported by datastudios.org and ustechautomations.com (110 at xhigh); AA page not opened directly"},
-  "google/gemini-3.1-pro-preview": {"tps": 108, "source": "Artificial Analysis, via research notes 2026-12-11"}
+  "google/gemini-3.1-pro-preview": {"tps": 108, "source": "Artificial Analysis, via research notes 2026-12-11"},
+  "openai/gpt-5.5": {"tps": 70, "source": "Artificial Analysis search snippets 2026-12-11, AA pages not opened directly; OpenAI API 66-73 tok/s (medium), model page ~72 (high)"},
+  "openai/gpt-5.4": {"tps": 130, "source": "Artificial Analysis search snippets 2026-12-11, AA pages not opened directly; OpenAI API 125-137 tok/s (xhigh); non-reasoning 90-94"},
+  "openai/gpt-5.4-mini": {"tps": 170, "source": "Artificial Analysis search snippets 2026-12-11, AA pages not opened directly; OpenAI API 164-182 tok/s (medium), model pages 169-175"},
+  "openai/gpt-5.6-terra": {"tps": 120, "source": "Artificial Analysis search snippets 2026-12-11, AA pages not opened directly; variants 107-125 tok/s, OpenAI API 127 (max)"},
+  "google/gemini-3-flash-preview": {"tps": 185, "source": "Artificial Analysis search snippets 2026-12-11, AA pages not opened directly; reasoning variant 185 tok/s, 218 at launch (Dec 2025)"}
  }
 }
