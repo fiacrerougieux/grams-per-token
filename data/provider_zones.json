@@ -4,7 +4,7 @@
     "key": "OpenRouter provider_name, exactly as /api/v1/providers 'name' and /api/v1/generation 'provider_name' (snapshot in data/openrouter_snapshot_2026-12-04/providers.json)",
     "zones": "Electricity Maps zone keys (US-MIDA-PJM, FI) or cloud regions (aws:us-east-1), resolved by grid.resolve_zone. '@NAME' expands to a group below.",
     "confidence": "official = provider's own docs name the sites; declared = OpenRouter 'datacenters' field (country only); reported = trade press / third-party trackers; inferred = our guess from HQ, DNS or partners; unknown = location not knowable, range over a broad mix.",
-    "lookup": "tags[endpoint tag qualifier] first, then data_region[gen.data_region], then zones. Weights are not modelled: candidates form a min/median/max range.",
+    "lookup": "tags[endpoint tag qualifier] first, then data_region[gen.data_region], then zones. Optional zone_dates {zone: {start_date, end_date?, basis}} drop a zone for calls made before its start or after its end (no call time keeps every zone). Weights are not modelled: candidates form a min/median/max range.",
     "pue": "Optional published fleet-wide PUE (Google 1.09, AWS 1.14, Azure 1.17, Nebius 1.25, Crusoe Abilene design 1.20-1.40) with non-zero empirical pue_band, optional per-region/campus pue_by_zone overrides, and pue_source; otherwise pue_class narrows the unpublished band (hyperscaler 1.06-1.20, ai_factory 1.10-1.30, neocloud_colo 1.15-1.40, chinese_hyperscale 1.18-1.26, retail_colo 1.30-1.54 anchored to Uptime 2025 & LBNL; unknown defaults to 1.10-1.54, mid 1.25).",
     "btm": "Optional zone-scoped behind-the-meter fossil gas blend {zones, f_btm: [lo, hi], ef_lifecycle: [lo, mid, hi], ef_direct: [lo, mid, hi], fuel, onsite_gen?: [{site, prime_mover, mw_nameplate, status, as_of, phases?}]}. Blends only listed zones on matching direct/lifecycle basis.",
     "caveat": "No source says how a provider splits traffic between its sites. City/region -> grid zone mapping is ours unless the zone is a cloud region id. Re-check before citing.",
@@ -200,12 +200,49 @@
     },
     "Anthropic": {
       "procurement": {"matching": "none", "instruments": [], "unbundled_recs": null, "claim": "no emissions inventory or renewable purchases published; hosts (AWS, Google Cloud) make their own claims", "report_year": 2026, "source": "https://fortune.com/2026/08/12/ai-giants-are-quiet-on-climate-in-sign-of-post-esg-wall-street/", "via_host": "Amazon Bedrock"},
-      "zones": ["aws:us-east-1", "US-MIDA-PJM", "gcp:us-central1", "US-TEX-ERCO", "US-NY-NYIS"],
+      "zones": ["aws:us-east-1", "US-MIDA-PJM", "US-MIDW-MISO", "gcp:us-central1", "US-TEX-ERCO", "US-NY-NYIS", "US-TEN-TVA"],
+      "zone_dates": {
+        "aws:us-east-1": {"start_date": "2023-09-25", "basis": "Amazon investment and AWS as Anthropic's cloud provider"},
+        "US-MIDA-PJM": {"start_date": "2025-10-29", "basis": "Project Rainier, New Carlisle IN (Indiana Michigan Power, PJM), live 29 Oct 2025"},
+        "US-MIDW-MISO": {"start_date": "2025-10-29", "basis": "AWS Ridgeland/Canton MS (Entergy Mississippi, MISO), reported as Rainier sites; Epoch: likely, not confirmed"},
+        "gcp:us-central1": {"start_date": "2023-02-03", "basis": "Google Cloud partnership; TPU capacity"},
+        "US-NY-NYIS": {"start_date": "2026-07-01", "basis": "Fluidstack Lake Mariner, Barker NY: first 42 MW online early July 2026"},
+        "US-TEX-ERCO": {"start_date": "2026-09-30", "basis": "Fluidstack Barber Lake, Colorado City TX (Oncor, ERCOT): 168 MW targeted by 30 Sep 2026"},
+        "US-TEN-TVA": {"start_date": "2026-05-06", "basis": "SpaceX/xAI Colossus 1, Memphis TN: all its capacity rented to Anthropic from 6 May 2026, for Claude Pro and Max"}
+      },
+      "btm": {
+        "zones": ["US-TEN-TVA"],
+        "f_btm": [0.10, 0.60],
+        "ef_lifecycle": [490, 560, 700],
+        "ef_direct": [450, 500, 600],
+        "fuel": "simple_cycle_gas_turbines",
+        "onsite_gen": [
+          {
+            "site": "Colossus 1 (Memphis TN), rented from SpaceX/xAI",
+            "zone": "US-TEN-TVA",
+            "prime_mover": "Solar SMT130 mobile turbines + VoltaGrid engines (shared with xAI's Colossus entry)",
+            "mw_nameplate": 500,
+            "status": "operating_grid_plus_btm",
+            "as_of": "2026-12-12",
+            "phases": [
+              {"start_date": "2026-05-06", "end_date": "2026-10-31", "f_btm": [0.40, 0.85], "role": "primary_btm_turbines"},
+              {"start_date": "2026-11-01", "end_date": null, "f_btm": [0.10, 0.60], "role": "tva_grid_plus_btm_turbines"}
+            ],
+            "sources": ["https://www.anthropic.com/news/higher-limits-spacex",
+                        "https://newsletter.semianalysis.com/p/how-ai-labs-are-solving-the-power"]
+          }
+        ]
+      },
       "pue_class": "hyperscaler",
       "confidence": "inferred",
-      "basis": "One global API host; inference_geo 'global' (default) or 'us'. Compute from AWS (Project Rainier, Indiana -> PJM), Google TPUs, Fluidstack TX/NY. Watchlist: Caterpillar on-site gas generators planned 2026-2028 (not yet blended).",
+      "evidence_date": "2026-12-12",
+      "basis": "One global API host; inference_geo 'global' (default) or 'us'. No per-site traffic split is published, so every zone in service at the call's date is a candidate. AWS: Project Rainier, New Carlisle IN (PJM) and the Mississippi sites (MISO). Google TPUs: Google Cloud plus Fluidstack Lake Mariner NY (from Jul 2026) and Barber Lake TX (from about Sep 2026). SpaceX/xAI Colossus 1, Memphis (TVA) from May 2026, with xAI's on-site gas phases. Azure (from Nov 2026) and CoreWeave sites are unnamed and not listed. Watchlist: Caterpillar on-site gas generators planned 2026-2028 (not yet blended). See reports/AI lab compute contracts.md.",
       "sources": ["https://anthropic.com/news/expanding-our-use-of-google-cloud-tpus-and-services",
-                  "https://convergedigest.com/what-we-know-about-anthropics-infrastructure-commitments-so-far/"]
+                  "https://convergedigest.com/what-we-know-about-anthropics-infrastructure-commitments-so-far/",
+                  "https://www.aboutamazon.com/news/aws/aws-project-rainier-ai-trainium-chips-compute-cluster",
+                  "https://epoch.ai/data/ai-data-centers/directory/amazon-ridgeland",
+                  "https://measuredai.substack.com/p/anthropic-data-centers",
+                  "https://www.anthropic.com/news/higher-limits-spacex"]
     },
     "Claude Platform on AWS": {
       "procurement": {"matching": "annual", "instruments": ["PPA", "unbundled REC"], "unbundled_recs": true, "claim": "100% annual renewable match (PPAs plus unbundled certificates)", "report_year": 2025, "source": "https://www.esgdive.com/news/amazon-2025-emissions-jump-as-ai-brings-momentum-and-complexity-report/825667/"},

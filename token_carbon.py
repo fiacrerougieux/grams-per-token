@@ -833,9 +833,23 @@ def _quant_from_tag(endpoint_tag: str | None) -> str | None:
     return None
 
 
+def _in_service(e: dict, zones: list[str], at_iso: str | None) -> list[str]:
+    """Drop zones whose dated capacity (zone_dates) was not yet, or no longer, serving at at_iso.
+
+    No call time keeps every zone; if every zone would be dropped the list is kept whole.
+    """
+    dates = e.get("zone_dates") or {}
+    day = str(at_iso or "")[:10]
+    if not dates or len(day) != 10:
+        return zones
+    kept = [z for z in zones
+            if (dates.get(z, {}).get("start_date") or "0000-01-01") <= day <= (dates.get(z, {}).get("end_date") or "9999-12-31")]
+    return kept or zones
+
+
 def provider_zones(provider: str | None, endpoint_tag: str | None = None,
-                   data_region: str | None = None) -> tuple[list[str], str] | None:
-    """Candidate zones and confidence for a provider."""
+                   data_region: str | None = None, at_iso: str | None = None) -> tuple[list[str], str] | None:
+    """Candidate zones and confidence for a provider (at_iso: the call's time, for dated zones)."""
     e = PROVIDER_ZONES.get(provider or "")
     if not e:
         return None
@@ -847,14 +861,14 @@ def provider_zones(provider: str | None, endpoint_tag: str | None = None,
             chosen = next((h for h in hits if h != "global"), hits[0])
             raw_z = tags[chosen]
             base_conf = "unknown" if raw_z == ["@GLOBAL"] else e["confidence"]
-            return _expand(raw_z), f"{base_conf} (endpoint tag {endpoint_tag})"
+            return _expand(_in_service(e, raw_z, at_iso)), f"{base_conf} (endpoint tag {endpoint_tag})"
     if data_region in e.get("data_region", {}):
         raw_z = e["data_region"][data_region]
         base_conf = "unknown" if raw_z == ["@GLOBAL"] else e["confidence"]
-        return _expand(raw_z), f"{base_conf} (data_region {data_region})"
+        return _expand(_in_service(e, raw_z, at_iso)), f"{base_conf} (data_region {data_region})"
     raw_z = e["zones"]
     base_conf = "unknown" if raw_z == ["@GLOBAL"] else e["confidence"]
-    return _expand(raw_z), base_conf
+    return _expand(_in_service(e, raw_z, at_iso)), base_conf
 
 
 def _http(url: str, headers: dict, body: dict | None = None, timeout=60) -> dict:
@@ -2079,7 +2093,7 @@ def _footprint(gen: dict, total_b: float | None = None, active_b: float | None =
 
     if zones:
         conf = "user-specified"
-    elif (hit := provider_zones(provider, endpoint_tag, gen.get("data_region"))):
+    elif (hit := provider_zones(provider, endpoint_tag, gen.get("data_region"), gen.get("created_at"))):
         zones, conf = hit
         conf = f"provider table: {conf}"
         served, s_note, s_asof = provider_serves(provider, endpoint_tag, model)

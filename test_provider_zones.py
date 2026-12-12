@@ -168,5 +168,30 @@ class ServedModelsTests(unittest.TestCase):
             fp = tc.footprint(gen, endpoint_tag="amazon-bedrock/eu-north-1")
         self.assertTrue(any("does not offer" in n for n in fp.notes), fp.notes)
 
+    def test_zone_dates_are_well_formed(self):
+        import re
+        for name, e in tc.PROVIDER_ZONES.items():
+            listed = {z for zl in all_zone_lists(e) for z in zl}
+            for z, d in e.get("zone_dates", {}).items():
+                self.assertIn(z, listed, f"{name}: dated zone {z} is not a candidate")
+                self.assertRegex(d["start_date"], r"^\d{4}-\d{2}-\d{2}$", f"{name} {z}")
+                if d.get("end_date"):
+                    self.assertLess(d["start_date"], d["end_date"], f"{name} {z}")
+                self.assertTrue(d.get("basis"), f"{name} {z}: no basis")
+
+    def test_anthropic_zones_follow_call_date(self):
+        zones = lambda at: tc.provider_zones("Anthropic", at_iso=at)[0]
+        self.assertNotIn("US-TEN-TVA", zones("2026-05-05T23:00:00+00:00"))      # before the Colossus rental
+        self.assertIn("US-TEN-TVA", zones("2026-05-06T00:00:00+00:00"))
+        self.assertNotIn("US-NY-NYIS", zones("2026-06-30T12:00:00+00:00"))
+        self.assertIn("US-MIDW-MISO", zones("2026-01-01T00:00:00+00:00"))
+        self.assertEqual(len(zones(None)), len(tc.PROVIDER_ZONES["Anthropic"]["zones"]))   # no date: every zone
+        self.assertEqual(zones("2020-01-01T00:00:00+00:00"), zones(None))                 # nothing in service: keep all
+        # Colossus gas share follows xAI's dated phases
+        spec = tc.provider_btm_spec("Anthropic")
+        self.assertEqual(tc._dated_btm_f_range(spec, "US-TEN-TVA", "2026-07-01T00:00:00Z"), (0.40, 0.85))
+        self.assertEqual(tc._dated_btm_f_range(spec, "US-TEN-TVA", "2026-12-01T00:00:00Z"), (0.10, 0.60))
+
+
 if __name__ == "__main__":
     unittest.main()
