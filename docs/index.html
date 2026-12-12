@@ -742,6 +742,22 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 .sc .ax{position:relative;height:14px}.sc .ax b{position:absolute;font-weight:400;transform:translateX(-50%)}
 .sc-figs{margin:14px 0 0;font-size:13.5px;max-width:860px}.sc-figs ul{margin:6px 0 0;padding-left:18px}.sc-figs li{margin:3px 0}
 .sc-foot{margin-top:14px;max-width:860px}
+/* Tier list: share of available disclosure points */
+.tier{margin:22px 0 0;display:grid;gap:4px}
+.tier .tr{display:grid;grid-template-columns:132px 1fr;gap:4px;min-height:66px}
+.tier .lab{display:flex;align-self:stretch;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:6px 8px;background:color-mix(in srgb,var(--ink) var(--t),var(--bg));color:var(--ink)}
+.tier .lab b{font:600 38px/1 Newsreader,Georgia,serif}
+.tier .lab span{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;margin-top:3px;line-height:1.25}
+.tier .tr.dk .lab{color:var(--bg)}
+.tier .cells{display:flex;flex-wrap:wrap;align-content:center;gap:6px;padding:8px 10px;background:color-mix(in srgb,var(--ink) 5%,var(--bg));border:1px solid var(--rule)}
+.tier .co{display:inline-flex;align-items:baseline;gap:8px;padding:8px 12px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:600;font-size:14.5px}
+.tier .co:hover,.tier .co:focus-visible{border-color:var(--ink)}
+.tier .co small{font-weight:400;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.tier .none{color:var(--mute);font-style:italic;font-size:14px}
+.tier-note{margin-top:10px;max-width:860px}
+#sc-detail{margin-top:22px}
+#sc-detail>summary{font-size:14px}
+@media(max-width:600px){.tier .tr{grid-template-columns:74px 1fr}.tier .lab b{font-size:30px}.tier .lab span{font-size:9px}.tier .co{font-size:13.5px;padding:6px 9px}}
 
 /* Chip badges: original package marks, one motif per chip family; dashed = estimated energy profile */
 .chips{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:12px;color:var(--ink2)}
@@ -874,6 +890,9 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
   <h2 id="sc-h">Who discloses what</h2>
   <p class="lede" id="sc-lede"></p>
  </div>
+ <div class="tier" id="sc-tier" role="list" aria-label="Disclosure tiers"></div>
+ <p class="small mute tier-note" id="sc-tier-note"></p>
+ <details class="more" id="sc-detail"><summary>Show the eight grades behind each tier, with sources and estimates</summary>
  <div class="sc-key" aria-hidden="true"><span><span class="m"><i class="on"></i><i></i><i></i></span> grade 1 of 3</span><span><span class="m"><i class="on"></i><i class="on"></i><i class="on"></i></span> 3 of 3</span><span>– not applicable</span><span class="sc-kb"><i class="k0"></i>from the name alone <i class="k1"></i>from what they publish <i class="k2"></i>if location, PUE and chip were published</span></div>
  <h3 class="sc-t">Model makers</h3>
  <div class="sc-scroll"><table class="sc" id="sc-maker"></table></div>
@@ -881,6 +900,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
  <h3 class="sc-t">Clouds and inference hosts</h3>
  <div class="sc-scroll"><table class="sc" id="sc-host"></table></div>
  <p class="small mute sc-foot" id="sc-foot"></p>
+ </details>
 </div></section>
 
 <section class="band sec" id="tools">
@@ -2467,12 +2487,23 @@ if(typeof SCORE!=="undefined"){
  const table=(role,cols)=>{
   const rows=SCORE.rows.filter(r=>r.r===role);
   const head=`<thead><tr><th scope="col">Company</th>${cols.map(c=>`<th scope="col">${LBL[c]}</th>`).join("")}<th scope="col">Published</th><th scope="col" class="est">Same request, estimated (mg CO₂e)</th></tr></thead>`;
-  const body=rows.map(r=>`<tr><th scope="row">${esc(r.n)}${role==="maker"&&!r.est?`<small>own models: size unpublished</small>`:""}</th>${cols.map(c=>cell(c,r.g[c])).join("")}<td class="cnt">${r.pub} of ${r.app}</td><td>${bar(r)}</td></tr>`).join("");
+  const body=rows.map(r=>`<tr id="sc-r-${SCORE.rows.indexOf(r)}"><th scope="row">${esc(r.n)}${role==="maker"&&!r.est?`<small>own models: size unpublished</small>`:""}</th>${cols.map(c=>cell(c,r.g[c])).join("")}<td class="cnt">${r.pub} of ${r.app}</td><td>${bar(r)}</td></tr>`).join("");
   return head+`<tbody>${body}</tbody><tfoot><tr><td colspan="${cols.length+2}"></td><td>${axis}</td></tr></tfoot>`;
  };
  const C=SCORE.crit;
  $("sc-maker").innerHTML=table("maker",C);
  $("sc-host").innerHTML=table("host",C.filter(c=>c!=="model_size"&&c!=="training"));
+ const TIERS=[["S","Labels every request",.75],["A","Where, how efficient, what it emits",.40],["B","Where it runs, plus a renewables claim",.30],["C","One strong item or one headline figure",.20],["D","Little beyond the model card",.10],["F","Close to nothing",0]];
+ const SH=[88,70,52,36,24,14],share=r=>r.pts/r.max;
+ const tipOf=r=>C.filter(c=>r.g[c]&&r.g[c].g!=="na").map(c=>`${LBL[c]}: ${r.g[c].g|0} of 3`).join("\n");
+ $("sc-tier").innerHTML=TIERS.map(([t,lab,lo],i)=>{
+  const hi=i?TIERS[i-1][2]:1.01;
+  const rs=SCORE.rows.filter(r=>share(r)>=lo&&share(r)<hi).sort((a,b)=>share(b)-share(a)||a.n.localeCompare(b.n));
+  const cells=rs.length?rs.map(r=>`<a class="co" role="listitem" href="#sc-r-${SCORE.rows.indexOf(r)}" title="${esc(tipOf(r))}">${esc(r.n)}<small>${r.r==="maker"?"maker":"host"} · ${Math.round(share(r)*100)}%</small></a>`).join(""):`<span class="none">Nobody yet. No company says where each request ran, how efficient that site is and how much energy the request used.</span>`;
+  return`<div class="tr${SH[i]>=50?" dk":""}" style="--t:${SH[i]}%"><div class="lab"><b>${t}</b><span>${lab}</span></div><div class="cells">${cells}</div></div>`;
+ }).join("");
+ $("sc-tier-note").textContent=`Tier = share of the points available to each company, from its own published documents as of ${DMY(SCORE.asOf)}: S 75% and up, A 40%, B 30%, C 20%, D 10%, F under 10%. Model makers are graded on eight items, clouds and hosts on six (model size and training don't apply to them). Hover a name for its grades; click for the detail.`;
+ document.querySelectorAll("#sc-tier .co").forEach(a=>a.addEventListener("click",()=>{$("sc-detail").open=true;}));
  const makers=SCORE.rows.filter(r=>r.r==="maker"),n=SCORE.rows.length;
  const meth=makers.filter(r=>(r.g.per_request_energy.g|0)>=2).map(r=>r.n),api=SCORE.rows.filter(r=>r.g.per_request_energy.g===3).length;
  const where=SCORE.rows.filter(r=>(r.g.location.g|0)>=2).length;
