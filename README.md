@@ -1,24 +1,19 @@
 # grams-per-token
 
+**Estimate the carbon footprint of AI requests from public data, as a low–mid–high range with every source cited.** Providers don't publish the energy of your request or where it ran, so this project works it out from GPU benchmarks, data-centre efficiency and the grid where the request probably ran.
+
+There are three ways to use it:
+
+- **[Explainer and calculator](https://fiacrerougieux.github.io/grams-per-token/)**: a web page that follows one coding-agent task from prompt to grams of CO₂e, then estimates the CO₂e of any model, provider and token count. Nothing to install.
+- **Your usage report**: `python3 report.py` reads the logs your AI coding tools already keep (Claude Code, Codex CLI, Gemini CLI, Antigravity CLI) or an OpenRouter export, and writes a private page on your machine showing your carbon, what the same usage would cost at API prices, and the three changes that would cut it most.
+- **Carbon-aware router** (experimental): `python3 router.py openai/gpt-oss-120b` ranks the providers that serve a model on [OpenRouter](https://openrouter.ai) (one API in front of many model hosts) by estimated CO₂e per request. With what providers publish today the estimates usually overlap too much to call, and it says so: in the latest audit it declined to choose for 15 of 17 models.
+
+Under the hood, the report and router share one estimator, [`token_carbon.py`](#python-library), which you can also call from Python, and the web page runs a tested JavaScript copy of it; the report's advice is also available on its own as the [reduction advisor](#reduction-advisor).
+
+**Start here:** [open the calculator](https://fiacrerougieux.github.io/grams-per-token/). If you use an AI coding tool, run the usage report next: it needs only Python 3 (tested on 3.12), with no dependencies and no API key, and nothing leaves your machine.
+
 > [!WARNING]
-> **DISCLAIMER: EXPERIMENTAL ESTIMATES ONLY (v0.3.0)**
->
-> This repository is an early work in progress. Every number it produces is a rough, range-based estimate, **not** metered facility telemetry or audited carbon accounting.
->
-> - OpenRouter exposes the provider name, not the exact data centre, GPU SKU, batch size, or serving precision behind a request.
-> - Provider locations, GPU fleets, PUE figures, and on-site gas shares are compiled from public sources that can be incomplete or out of date.
-> - Closed models (GPT, Claude, Gemini, Grok) do not publish parameter counts or serving hardware; cooling water use is excluded, and model training is a separate line (`Footprint.training`, `--training`), never added to the estimate.
-> - **Do not cite these figures as official footprints or use them for formal GHG reporting without verifying the underlying sources.**
-
-Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter LLM calls. Uses the Python standard library only.
-
-- **Interactive calculator & Reduction Advisor:** [fiacrerougieux.github.io/grams-per-token](https://fiacrerougieux.github.io/grams-per-token/) (one page: [docs/index.html](./docs/index.html), the story first, then the calculator and tools; includes a zero-upload client-side Reduction Advisor for OpenRouter logs; Python-to-JS **fidelity** is verified in [`test_calculator_parity.py`](./test_calculator_parity.py), while empirical **accuracy** against external measurements is verified in [`test_calibration.py`](./test_calibration.py) and [`scripts/validate_model.py`](./scripts/validate_model.py))
-- **Physical CO2e Reduction Advisor:** [`advisor.py`](./advisor.py) ingests real OpenRouter generation logs (JSONL, JSON, or Activity CSV) and ranks verifiable **physical** load reductions (model right-sizing, reasoning-token caps, prompt cache misses & session stickiness, context compaction, agent loop trimming, async batch tiers, and avoidable calls: exact repeats and turns after a task passed, when the logs record them) separately from **attributional** provider/grid shifts.
-- **Carbon-aware & quality-floored router:** [`router.py`](./router.py) ranks live OpenRouter endpoints by full per-request **attributed** operational CO2e (`IT energy x PUE x harmonised lifecycle grid intensity`), supports quality-floored multi-model routing (`--models ... --task coding --min-quality 0.70`) optimizing **gCO2e per resolved task**, logs settleable decisions (`--log-decision`), and replays logged decisions against historical grid data (`router.py settle`), labelled a forecast replay unless an execution record shows the routed call ran. With observed tokens, the serving provider and a task ID in that record, settlement re-estimates energy for what ran and reports energy and CO2e per accepted result, per trial arm and per week, each figure labelled metered or modelled. `router.py record-execution` attaches what ran to a logged decision (from flags or an OpenRouter response file), and `--dispatch` sends a prompt to the chosen endpoint and logs it. Every decision records the estimator version, code revision and input-file hashes.
-- **Usage report:** [`report.py`](./report.py) turns your existing Claude Code, Codex CLI and OpenRouter logs into a local HTML report of what that usage cost in carbon and money, with ranges, sources and the top three reductions. No key, no network, nothing uploaded; see [Usage report](#usage-report).
-- **Request footprint:** [`token_carbon.py`](./token_carbon.py) wraps OpenRouter calls and estimates operational and amortized hardware CO2e per request from measured GPU sweeps, hardware multipliers, prompt/cache/output token counts, facility PUE, and grid or on-site gas intensity.
-- **Grid intensity:** [`grid.py`](./grid.py) fetches live average grid carbon intensity from public operators and falls back to annual zone averages offline.
-- **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
+> **Estimates, not measurements.** Every figure is a low–mid–high range built from public sources that can be incomplete or out of date, and closed models (Claude, GPT, Gemini, Grok) have no published size. Do not use these figures for formal greenhouse-gas reporting. See [Limitations](#limitations).
 
 ## Quick start
 
@@ -26,33 +21,19 @@ Per-request carbon estimation and carbon-aware endpoint routing for OpenRouter L
 git clone https://github.com/fiacrerougieux/grams-per-token
 cd grams-per-token
 
-# 0. Report on your own AI coding: finds Claude Code and Codex logs, asks, then writes ./grams-per-token-report/
+# Your usage report: lists the logs it found and asks before reading them,
+# then writes ./grams-per-token-report/report.html. Message text is never read.
 python3 report.py
 
-# 1. Rank verifiable physical CO2e reductions on OpenRouter usage logs (or built-in demo)
-python3 advisor.py --demo
-python3 advisor.py openrouter_activity.csv --task coding --min-quality 0.70
-
-# 2. Rank live OpenRouter endpoints or quality-floored multi-model choices (no API key needed)
+# Router: rank providers for one model (no key; reads OpenRouter's public endpoint list)
 python3 router.py openai/gpt-oss-120b
-python3 router.py --models deepseek/deepseek-r1,minimax/minimax-m2.5,moonshotai/kimi-k2.5 \
-  --task coding --min-quality 0.70 --log-decision decisions.jsonl
-python3 router.py openai/gpt-oss-120b --log-decision decisions.jsonl --task-id t1 --arm carbon
-python3 router.py record-execution decisions.jsonl --from-response response.json --accepted
-python3 router.py settle decisions.jsonl
-
-# 3. Run one live OpenRouter call and estimate its footprint
-export OPENROUTER_API_KEY="sk-or-..."
-python3 token_carbon.py "Explain PUE in one line" \
-  --model deepseek/deepseek-r1 \
-  --provider deepinfra \
-  --hardware b200
-
-# 4. Run the fully offline test suite (unit, calibration, advisor, settlement, JS parity)
-python3 -m unittest discover -v
 ```
 
-### Usage report
+The router uses each grid's average carbon intensity, not the effect of one extra request, so a lower number means a cleaner share of the grid on paper, which may not mean less carbon actually emitted. See [Router details](#router-details) and the [router baseline audit](./reports/Router%20baseline%20audit.md).
+
+---
+
+## Usage report details
 
 `python3 report.py` reads the logs AI coding tools already keep and writes `report.html` (one self-contained page) and `report.json` (the same numbers).
 
@@ -60,29 +41,69 @@ python3 -m unittest discover -v
 | :--- | :--- | :--- |
 | Claude Code | `$CLAUDE_CONFIG_DIR/projects`, `~/.claude/projects`, `~/.config/claude/projects` | `--claude-dir`, `--no-claude` |
 | Codex CLI | `$CODEX_HOME/sessions`, `~/.codex/sessions` | `--codex-dir`, `--no-codex` |
+| Gemini CLI | `$GEMINI_CLI_HOME/.gemini/tmp`, `~/.gemini/tmp` | `--gemini-dir`, `--no-gemini` |
+| Antigravity CLI | `~/.gemini/antigravity-cli/brain` | `--antigravity-dir`, `--no-antigravity` |
 | OpenRouter | Activity CSV exported from the website (or generation JSON/JSONL) | `--openrouter-csv FILE` |
 
 - **Private by default.** The first screen lists what was found and asks before importing (`--yes` skips the question). Only model names, token counts, timestamps and hashed project and session ids are read; message text never is. Nothing is sent anywhere: grid intensity is each zone's annual average (offline mode), unless you pass `--online`. The page has a strict Content-Security-Policy and renders every logged value as text. `--share` writes a version for posting or coursework, with projects as letters and dates to the week; `--project-names` shows folder names instead of hashes on your own copy.
 - **One record per call.** Claude Code lines are deduplicated on message and request id, and cache reads and writes are added back to the prompt; Codex uses its per-response usage records (or the per-call counts, never the running totals). Unknown lines are skipped and counted in the report.
 - **Closed models** (Claude, GPT, Gemini) are run through `footprint()` three times, at the low, mid and high size pairs of their tier in [`data/closed_model_sizes.json`](./data/closed_model_sizes.json); the range runs from the low run's low to the high run's high. The pairs are stated assumptions anchored to published open-weight sizes, and the report says how much of the total rests on them. Open-weight models use their published sizes.
-- **Totals** add low, mid and high across calls separately, never root-sum-square, and never from summed tokens. Embodied hardware is its own line. Cost uses list prices pinned from OpenRouter ([`data/list_prices.json`](./data/list_prices.json), refreshed by `scripts/update_list_prices.py`), shown as API-equivalent for subscription use.
+- **Totals** add low, mid and high across calls separately, never root-sum-square across calls, and never from summed tokens. Embodied hardware is its own line. Cost uses list prices pinned from OpenRouter ([`data/list_prices.json`](./data/list_prices.json), refreshed by `scripts/update_list_prices.py`), shown as API-equivalent for subscription use.
 - **Advice** reruns your own calls as what-ifs: compacting contexts above 100k tokens, running subagents on a mid-tier model, and keeping the prompt cache through short breaks; open-weight OpenRouter calls also get the Reduction Advisor's levers.
 - **Fast re-runs.** Normalised calls and estimates are cached in `~/.cache/grams-per-token/usage_report.sqlite`; only new or changed log files are read again.
 - `GPT_OFFLINE=1` (or `footprint(..., offline=True)`) gives the same offline behaviour to any other use of the estimator.
 
-### Public data refreshes
+## Python library
+
+[`token_carbon.py`](./token_carbon.py) holds the estimator the report and router use; the web page runs a JavaScript copy, kept in step by [`test_calculator_parity.py`](./test_calculator_parity.py). Estimate a request without sending it with `footprint()`, or send a live OpenRouter call and estimate it (needs `OPENROUTER_API_KEY`):
+
+```bash
+python3 token_carbon.py "Explain PUE in one line" --model deepseek/deepseek-r1 --provider deepinfra
+```
+
+Energy is measured GPU benchmark energy for the model and tokens, times host and facility overhead (PUE), times the carbon intensity of the grid where the request probably ran, plus a share of the hardware's manufacturing footprint. Accuracy against external measurements is checked in [`test_calibration.py`](./test_calibration.py) and [`scripts/validate_model.py`](./scripts/validate_model.py).
+
+## Reduction advisor
+
+`report.py` already applies these levers to OpenRouter calls; use [`advisor.py`](./advisor.py) (also on the web page) on its own for OpenRouter logs, or `--demo` to see it. It reads OpenRouter generation logs (JSONL, JSON or Activity CSV) and ranks changes that cut the energy used, such as a smaller model, capped reasoning, better prompt caching, shorter contexts or dropped repeat calls, separately from changes that only move the load to a cleaner grid.
+
+```bash
+python3 advisor.py --demo
+python3 advisor.py openrouter_activity.csv --task coding --min-quality 0.70
+```
+
+## Router details
+
+```bash
+# Choose across models whose coding benchmark score is at least 0.70 (0–1 scale)
+python3 router.py --models deepseek/deepseek-r1,minimax/minimax-m2.5,moonshotai/kimi-k2.5 \
+  --task coding --min-quality 0.70
+
+python3 router.py openai/gpt-oss-120b --log-decision decisions.jsonl --task-id t1 --arm carbon
+python3 router.py record-execution decisions.jsonl --from-response response.json --accepted
+python3 router.py settle decisions.jsonl
+```
+
+`router.py` ranks endpoints by full per-request **attributed** operational CO2e (`IT energy x PUE x harmonised lifecycle grid intensity`) and, with `--models ... --task coding --min-quality 0.70`, optimises **gCO2e per resolved task**. `--log-decision` writes a settleable record; `router.py settle` replays logged decisions against historical grid data, labelled a forecast replay unless an execution record shows the routed call ran. With observed tokens, the serving provider and a task ID in that record, settlement re-estimates energy for what ran and reports energy and CO2e per accepted result, per trial arm and per week, each figure labelled metered or modelled. `router.py record-execution` attaches what ran to a logged decision (from flags or an OpenRouter response file), and `--dispatch` sends a prompt to the chosen endpoint and logs it. Every decision records the estimator version, code revision and input-file hashes.
+
+
+## Development
+
+Run the offline test suite with `python3 -m unittest discover -v`.
+
+## Public data refreshes
 
 - Run `python3 scripts/refresh_openrouter_volumes.py --days 30` with `OPENROUTER_API_KEY` to write an attributed token-volume summary. Add `--dry-run` to print it. The weekly GitHub Actions workflow checks the refresh and attribution when the repository secret is configured.
 - Run `python3 scripts/refresh_epoch_priors.py` to build the fleet-vintage prior from Epoch's public CSVs. The campus export lists addresses. Supply verified coordinates before using it for a spatial check.
 - Run `python3 scripts/check_eia860_btm.py --eia generators.csv --sites campuses.json --json` to find nearby generators. Join the EIA generator export to the plant coordinates by plant ID first. A nearby generator is a candidate for follow-up on behind-the-meter supply.
 
-### API keys
+## API keys
 
-`router.py` works out of the box with no keys. Adding free grid keys replaces annual averages with live operator data.
+Nothing needs a key except live calls (`token_carbon.py`, `router.py --dispatch`) and the maintainer refresh scripts. Adding free grid keys (used by the router, the library and `report.py --online`) replaces annual averages with live operator data.
 
 | Key | Needed for | Where to get it | Env var (or macOS keychain item) |
 |---|---|---|---|
-| **OpenRouter** | `token_carbon.py` live calls | [openrouter.ai/keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` (`openrouter-api-key`) |
+| **OpenRouter** | Live calls: `token_carbon.py`, `router.py --dispatch` | [openrouter.ai/keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` (`openrouter-api-key`) |
 | **EIA Open Data** | Live hourly US grids (free, instant) | [eia.gov/opendata/register.php](https://www.eia.gov/opendata/register.php) | `EIA_API_KEY` (`eia-api-key`) |
 | **ENTSO-E** | Live 15-min EU grids (free) | Register at [transparency.entsoe.eu](https://transparency.entsoe.eu/), email `transparency@entsoe.eu` (`Restful API access`), then create a token in settings | `ENTSOE_API_KEY` (`entsoe-api-key`) |
 | **Open Electricity** | Live 5-min Australian grids (NEM regions + WA), free, CC BY-NC 4.0 | [platform.openelectricity.org.au](https://platform.openelectricity.org.au/) | `OPENELECTRICITY_API_KEY` (`openelectricity-api-key`) |
@@ -106,47 +127,6 @@ security add-generic-password -s eia-api-key -a "$USER" -w
 | Datacenter cooling water (WUE) | No | Rarely disclosed at site level |
 | Marginal grid intensity (MOER / SRMER) | No | Routing and accounting use average grid carbon intensity |
 
-## Standards alignment
-
-No standard yet defines how to calculate grams CO2e per token of LLM inference, so nothing plays the role IEC TS 63019 plays for PV. These standards each cover one part of the calculation, and this section states how far the estimate follows each one. Background: [`reports/AI inference carbon standards.md`](./reports/AI%20inference%20carbon%20standards.md).
-
-**Software Carbon Intensity (ISO/IEC 21031:2024; GSF SCI for AI, Consumer boundary).** The physical estimate is *SCI-aligned*. It is **not a conformant SCI score**, for two reasons. SCI is a consequential method and requires the location-based *marginal* emission rate (ISO/IEC 21031, 6.2.3); this estimate uses the grid *average*, as ISO 14064 location-based accounting does (ISO/TS 14064-4, 6.5.2.1.3). And SCI's boundary must include everything that contributes significantly, its list naming training, storage, networking and end-user devices (clause 7); this estimate excludes those. Modelled energy is not itself a gap: SCI allows modelled data where real-world data is unavailable (Introduction; 9.3). The result is attributional: a share of average grid emissions, not the effect of one extra request.
-
-| SCI term | In this project |
-|---|---|
-| **E** energy | GPU energy (`estimate_it_energy()`, `energy()`) × host overhead `IT_TO_GPU_RATIO` (1.40, band 1.30–1.50) × idle and reserved capacity `IDLE_OVERHEAD_MID` (1.11; SCI counts provisioned, not only busy, hardware) × facility PUE (`provider_pue_band()`) |
-| **I** intensity | Location-based, average, lifecycle grid intensity (`grid.intensity()`), blended with reported on-site gas (`blend_zone_intensity()`) |
-| **M** embodied | NVIDIA ISO 14067 GPU footprints (`GPU_EMBODIED_KG`) plus host chassis (`SERVER_EMBODIED_KG`), times 1.25–1.40 for racks, networking and building (`INFRA_EMBODIED_UPLIFT_BAND`), amortised over 4–6 years by generation time (`embodied_g`) |
-| **R** functional unit | Per request, per output token (`g_per_out_token_*`), per million input and output tokens (`g_per_mtok`), and per task. Per-token and per-MTok figures are the per-request result divided by token counts, which is the unit conversion SCI asks to be disclosed (6.4) |
-
-As SCI requires, PPAs, renewable certificates and offsets never enter the estimate; they appear only in the separate provider-contracts view.
-
-**ITU-T L.1801 (02/2026), identical to ETSI ES 204 135.** The estimate claims *partial compliance*. Compliance statement:
-
-- *Functional unit:* one request (prompt tokens, cached prompt tokens, generated tokens including reasoning), also reported per output token and per task.
-- *System boundary:* use stage (inference electricity, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.
-- *Allocation:* each request's grams are split across prompt, cached prompt, visible output and reasoning tokens in proportion to modelled energy (`token_split_g`): prefill to prompt tokens, cache reads to cached tokens, decode to generated tokens, divided between output and reasoning by token count. The same split gives grams per million input and output tokens (`g_per_mtok`), the unit company AI-use reports use. On the ML.ENERGY dense tier some prompt work is folded into decode, so there the split leans toward output.
-- *Data:* secondary and modelled data (ML.ENERGY, InferenceX and MLPerf measurements; provider-published PUE; public grid data), listed in [Data and reports](#data-and-reports). No operator-measured kWh.
-- *Emission factors:* location-based average lifecycle factors (attributional). Each footprint records the basis, source and year of the factors it used (`grid_factor`); full lists are in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
-- *Data quality:* each input is scored from 1 (measured for this case) to 5 (rough default) in `data_quality`: energy (by tier), grid (live or annual, location known or not), PUE, hardware, model size and embodied. The scores are judgements, loosely after the ecoinvent pedigree matrix, and do not change the range.
-- *Uncertainty and sensitivity:* low/mid/high bands combine independent factor ranges in log space. On held-out measurements the energy range covers 78–93% of cases (`RANGE_COVERAGE`), and the CLI and calculator print this beside every result. See [`reports/Model validation.md`](./reports/Model%20validation.md) §5 (coverage) and §6 (component shares and sensitivity).
-- *Justified exceptions:*
-  - Energy is modelled, not measured, because providers do not publish per-request energy.
-  - Factors are location-based rather than market-based. A user holds no certificates for their own load, and under the GHG Protocol a provider's certificates count only for the provider.
-  - Training is reported separately and never added to the score, as SCI for AI (Consumer boundary) and ITU-T L.1801 require. `Footprint.training` (CLI `--training`, calculator "Model training") gives T / N × request tokens. T is the maker's final-run, location-based training tCO2e, disclosed (Meta) or derived from published GPU-hours (OpenAI gpt-oss, DeepSeek V3/R1). The mid bound multiplies it by 3 and the high by 7 for experiments and failed runs, and adds training hardware at 0.013 kg per GPU-hour. N is an assumed lifetime of 10^14–10^15 tokens (10^13–10^15 for niche models), because no lab publishes it. The line is the same for every host of a model. Closed models and open models without a published figure get none. For gpt-oss-120b it is about 4 mg per 1,000 tokens (band 0.7–73 mg), against about 46 mg for inference. See [`reports/Amortised model training per token.md`](./reports/Amortised%20model%20training%20per%20token.md).
-  - Not included: end-of-life, network transmission, end-user devices, cooling water, and grid transmission and distribution losses (`grid_factor["td_losses"] == "excluded"`).
-
-**Data-centre and electricity accounting.**
-- PUE uses ISO/IEC 30134-2's definition, total facility energy over IT energy for a continuous 12 months (5.1, 6.1.3). Provider figures are used as published; most do not state the measurement category or period that 30134-2 requires in a report (8.1.1). Where a provider publishes nothing, the class-default band (`pue_source` `class:…` or `default_band`) is an estimated PUE, not a 30134-2 PUE.
-- IT energy here is modelled at the server, which is the PUE category 3 measurement point (30134-2 Table 1). Providers' published PUEs are usually category 1 or 2, measured at the UPS or distribution output, so multiplying the two leaves out the distribution losses between those points and the servers: a small undercount, typically a few percent, not corrected.
-- PUE × grid intensity is comparable to a category 2 CUE (CO2e; ISO/IEC 30134-8, 6.2.2.3), but it is not a CUE: CUE is an annual, metered facility figure (6.2.1), while this is modelled per request.
-- The headline is location-based in the sense of the GHG Protocol Scope 2 Guidance (2015). The contracts view shows the provider's market-based claim beside it, never subtracted.
-- Lifecycle factors include upstream fuel emissions. In GHG Protocol terms these belong in Scope 3 Category 3 rather than Scope 2. `grid.py` also supports `basis="direct"`.
-- For a company buying inference, the whole figure is an indirect emission from a service it uses: Scope 3 Category 1 under the GHG Protocol, Category 4 under ISO 14064-1 (ISO/TS 14064-4, 5.2.3.4; subcategory 4.5, other services). For the provider's own inventory, ISO/TS 14064-4 keeps upstream fuel and grid-loss emissions out of Category 2 and reports them separately in subcategory 4.1 (5.2.3.2.2).
-- Clause references are to ISO/IEC 21031:2024, ISO/IEC 30134-2:2026, ISO/IEC 30134-8:2022, ISO/TS 14064-4:2025 and ISO/IEC TR 20226:2025, checked against the full texts on 9 Dec 2026. TR 20226 is informative; it treats physical energy supply as the most accurate basis for AI emissions (6.2.3) and asks that estimates say where they are estimates (6.6.3), both of which this method does.
-
-**Claims not made:** a conformant SCI score, a CUE or a 30134-2 PUE, full L.1801 compliance, ISO 14067 conformance, or any certification. The disclaimer above still applies.
-
 ## Closed models
 
 `MODELS` only lists open-weight models with published total and active parameter counts. Proprietary model families are excluded:
@@ -156,7 +136,7 @@ As SCI requires, PPAs, renewable certificates and offsets never enter the estima
 - Google (`google/gemini-*`), except open-weight `google/gemma-*`
 - xAI (`x-ai/grok-*`)
 
-To estimate a closed model, pass explicit `total_b=` and `active_b=` values to `footprint()`. Any model outside `MODELS` gets `provenance["model_size_source"] = "user_estimated"`, an extra `-35%/+55%` (`0.65x-1.55x`) size-uncertainty factor, and an `[estimated size]` tag in `Footprint.summary()`.
+The usage report sizes closed models automatically from [`data/closed_model_sizes.json`](./data/closed_model_sizes.json) (see [Usage report details](#usage-report-details)). In the library, to estimate a closed model, pass explicit `total_b=` and `active_b=` values to `footprint()`. Any model outside `MODELS` gets `provenance["model_size_source"] = "user_estimated"`, an extra `-35%/+55%` (`0.65x-1.55x`) size-uncertainty factor, and an `[estimated size]` tag in `Footprint.summary()`.
 
 ## Grid backends (tried in order)
 
@@ -206,6 +186,47 @@ Cloud regions (`aws:eu-west-1`, `azure:swedencentral`, `gcp:europe-west1`) resol
 - **Unobserved serving batch and large-EP production fleets:** Production per-replica batch sizes and live expert-routing skew are not disclosed by API providers. Default estimates model single-node serving (`B = 16-256` / InferenceX `p50`), which sits ~3-7x above disaggregated large-EP frontier fleets such as DeepSeek's Day-6 EP144 disclosure (`~1.0-1.7 Wh` for 2k/4k R1). Pass `serving_regime="large_ep"` (CLI `--regime large_ep`) to evaluate a `B = 4096` (`1024-16384`) disaggregated fleet regime.
 - **Unseen MoE out-of-sample accuracy:** Joint calibration (`KAPPA_MOE_GPU = 3.5`, band `0.70-1.45x`) and removing the unmeasured FP4-on-Hopper cliff maintain `10/10` (`100%`) band coverage on 5 unseen ML.ENERGY MoEs while tightening InferenceX `p50` `log-SD` to `0.286` (see [`reports/Model validation.md`](./reports/Model%20validation.md)), though metered provider telemetry remains the only way to narrow production MoE bands further.
 - **Grid accounting scope and lag:** ENTSO-E, EIA and Open Electricity report production-based local generation (EIA lags by ~15-18 hours; Open Electricity ignores interstate flows, which matters for SA and TAS), while Electricity Maps and UK NESO are consumption-based (including imports). Annual fallbacks in `data/annual_intensity.json` are harmonised to a single lifecycle basis (converting direct-only eGRID, NIR, and NGA values with documented fuel-mix uplifts), and `grid.py` passes `emissionFactorType` to Electricity Maps and converts UK NESO operational values when `basis="lifecycle"`.
+
+## Standards alignment
+
+No standard yet defines how to calculate grams CO2e per token of LLM inference, so nothing plays the role IEC TS 63019 plays for PV. These standards each cover one part of the calculation, and this section states how far the estimate follows each one. Background: [`reports/AI inference carbon standards.md`](./reports/AI%20inference%20carbon%20standards.md).
+
+**Software Carbon Intensity (ISO/IEC 21031:2024; GSF SCI for AI, Consumer boundary).** The physical estimate is *SCI-aligned*. It is **not a conformant SCI score**, for two reasons. SCI is a consequential method and requires the location-based *marginal* emission rate (ISO/IEC 21031, 6.2.3); this estimate uses the grid *average*, as ISO 14064 location-based accounting does (ISO/TS 14064-4, 6.5.2.1.3). And SCI's boundary must include everything that contributes significantly, its list naming training, storage, networking and end-user devices (clause 7); this estimate excludes those. Modelled energy is not itself a gap: SCI allows modelled data where real-world data is unavailable (Introduction; 9.3). The result is attributional: a share of average grid emissions, not the effect of one extra request.
+
+| SCI term | In this project |
+|---|---|
+| **E** energy | GPU energy (`estimate_it_energy()`, `energy()`) × host overhead `IT_TO_GPU_RATIO` (1.40, band 1.30–1.50) × idle and reserved capacity `IDLE_OVERHEAD_MID` (1.11; SCI counts provisioned, not only busy, hardware) × facility PUE (`provider_pue_band()`) |
+| **I** intensity | Location-based, average, lifecycle grid intensity (`grid.intensity()`), blended with reported on-site gas (`blend_zone_intensity()`) |
+| **M** embodied | NVIDIA ISO 14067 GPU footprints (`GPU_EMBODIED_KG`) plus host chassis (`SERVER_EMBODIED_KG`), times 1.25–1.40 for racks, networking and building (`INFRA_EMBODIED_UPLIFT_BAND`), amortised over 4–6 years by generation time (`embodied_g`) |
+| **R** functional unit | Per request, per output token (`g_per_out_token_*`), per million input and output tokens (`g_per_mtok`), and per task. Per-token and per-MTok figures are the per-request result divided by token counts, which is the unit conversion SCI asks to be disclosed (6.4) |
+
+As SCI requires, PPAs, renewable certificates and offsets never enter the estimate; they appear only in the separate provider-contracts view.
+
+**ITU-T L.1801 (02/2026), identical to ETSI ES 204 135.** The estimate claims *partial compliance*. Compliance statement:
+
+- *Functional unit:* one request (prompt tokens, cached prompt tokens, generated tokens including reasoning), also reported per output token and per task.
+- *System boundary:* use stage (inference electricity, host, idle capacity, facility overhead) plus cradle-to-gate manufacturing of GPUs, servers, racks, networking and the building.
+- *Allocation:* each request's grams are split across prompt, cached prompt, visible output and reasoning tokens in proportion to modelled energy (`token_split_g`): prefill to prompt tokens, cache reads to cached tokens, decode to generated tokens, divided between output and reasoning by token count. The same split gives grams per million input and output tokens (`g_per_mtok`), the unit company AI-use reports use. On the ML.ENERGY dense tier some prompt work is folded into decode, so there the split leans toward output.
+- *Data:* secondary and modelled data (ML.ENERGY, InferenceX and MLPerf measurements; provider-published PUE; public grid data), listed in [Data and reports](#data-and-reports). No operator-measured kWh.
+- *Emission factors:* location-based average lifecycle factors (attributional). Each footprint records the basis, source and year of the factors it used (`grid_factor`); full lists are in [Grid backends](#grid-backends-tried-in-order) and `data/annual_intensity.json`.
+- *Data quality:* each input is scored from 1 (measured for this case) to 5 (rough default) in `data_quality`: energy (by tier), grid (live or annual, location known or not), PUE, hardware, model size and embodied. The scores are judgements, loosely after the ecoinvent pedigree matrix, and do not change the range.
+- *Uncertainty and sensitivity:* low/mid/high bands combine independent factor ranges in log space. On held-out measurements the energy range covers 78–93% of cases (`RANGE_COVERAGE`), and the CLI and calculator print this beside every result. See [`reports/Model validation.md`](./reports/Model%20validation.md) §5 (coverage) and §6 (component shares and sensitivity).
+- *Justified exceptions:*
+  - Energy is modelled, not measured, because providers do not publish per-request energy.
+  - Factors are location-based rather than market-based. A user holds no certificates for their own load, and under the GHG Protocol a provider's certificates count only for the provider.
+  - Training is reported separately and never added to the score, as SCI for AI (Consumer boundary) and ITU-T L.1801 require. `Footprint.training` (CLI `--training`, calculator "Model training") gives T / N × request tokens. T is the maker's final-run, location-based training tCO2e, disclosed (Meta) or derived from published GPU-hours (OpenAI gpt-oss, DeepSeek V3/R1). The mid bound multiplies it by 3 and the high by 7 for experiments and failed runs, and adds training hardware at 0.013 kg per GPU-hour. N is an assumed lifetime of 10^14–10^15 tokens (10^13–10^15 for niche models), because no lab publishes it. The line is the same for every host of a model. Closed models and open models without a published figure get none. For gpt-oss-120b it is about 4 mg per 1,000 tokens (band 0.7–73 mg), against about 46 mg for inference. See [`reports/Amortised model training per token.md`](./reports/Amortised%20model%20training%20per%20token.md).
+  - Not included: end-of-life, network transmission, end-user devices, cooling water, and grid transmission and distribution losses (`grid_factor["td_losses"] == "excluded"`).
+
+**Data-centre and electricity accounting.**
+- PUE uses ISO/IEC 30134-2's definition, total facility energy over IT energy for a continuous 12 months (5.1, 6.1.3). Provider figures are used as published; most do not state the measurement category or period that 30134-2 requires in a report (8.1.1). Where a provider publishes nothing, the class-default band (`pue_source` `class:…` or `default_band`) is an estimated PUE, not a 30134-2 PUE.
+- IT energy here is modelled at the server, which is the PUE category 3 measurement point (30134-2 Table 1). Providers' published PUEs are usually category 1 or 2, measured at the UPS or distribution output, so multiplying the two leaves out the distribution losses between those points and the servers: a small undercount, typically a few percent, not corrected.
+- PUE × grid intensity is comparable to a category 2 CUE (CO2e; ISO/IEC 30134-8, 6.2.2.3), but it is not a CUE: CUE is an annual, metered facility figure (6.2.1), while this is modelled per request.
+- The headline is location-based in the sense of the GHG Protocol Scope 2 Guidance (2015). The contracts view shows the provider's market-based claim beside it, never subtracted.
+- Lifecycle factors include upstream fuel emissions. In GHG Protocol terms these belong in Scope 3 Category 3 rather than Scope 2. `grid.py` also supports `basis="direct"`.
+- For a company buying inference, the whole figure is an indirect emission from a service it uses: Scope 3 Category 1 under the GHG Protocol, Category 4 under ISO 14064-1 (ISO/TS 14064-4, 5.2.3.4; subcategory 4.5, other services). For the provider's own inventory, ISO/TS 14064-4 keeps upstream fuel and grid-loss emissions out of Category 2 and reports them separately in subcategory 4.1 (5.2.3.2.2).
+- Clause references are to ISO/IEC 21031:2024, ISO/IEC 30134-2:2026, ISO/IEC 30134-8:2022, ISO/TS 14064-4:2025 and ISO/IEC TR 20226:2025, checked against the full texts on 9 Dec 2026. TR 20226 is informative; it treats physical energy supply as the most accurate basis for AI emissions (6.2.3) and asks that estimates say where they are estimates (6.6.3), both of which this method does.
+
+**Claims not made:** a conformant SCI score, a CUE or a 30134-2 PUE, full L.1801 compliance, ISO 14067 conformance, or any certification. The disclaimer above still applies.
 
 ## References
 

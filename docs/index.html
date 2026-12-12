@@ -297,6 +297,7 @@ pre{background:var(--faint);border:0;border-radius:0}
 .mark{font:600 19px/1 Newsreader,Georgia,serif;letter-spacing:-.01em;text-decoration:none;margin-right:auto}
 .mark span{color:var(--claret)}
 .nav{display:flex;flex-wrap:wrap;gap:4px 22px;font-size:14px}
+@media(max-width:600px){.nav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:4px 18px;margin-right:-16px;padding-right:16px}.nav .ic{display:none}}
 .nav a{display:inline-flex;align-items:center;text-decoration:none;color:var(--ink2);padding:10px 0}
 .nav a:hover,.nav a[aria-current]{color:var(--ink)}.nav a[aria-current]{font-weight:600}
 .ic{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;margin-right:5px;color:var(--mute)}
@@ -639,7 +640,8 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 @media(max-width:720px){footer.foot .wrap{grid-template-columns:minmax(0,1fr)}}
 #fp .fp-head{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px 56px;align-items:last baseline}
 #fp .fp-head p{max-width:46ch;padding-bottom:4px}
-#fp h1{font:600 clamp(32px,4.4vw,52px)/1.05 Newsreader,Georgia,serif;letter-spacing:-.02em}
+#fp .fp-head{grid-template-columns:minmax(0,1fr)!important;gap:12px!important}#fp .fp-head p{max-width:68ch!important}
+#fp h2{font:600 clamp(28px,3.4vw,42px)/1.08 Newsreader,Georgia,serif;letter-spacing:-.02em}
 @media(max-width:900px){#fp .fp-head{grid-template-columns:minmax(0,1fr)}}
 
 /* One page: the homepage's story sections */
@@ -656,8 +658,27 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 #fp-eq b{font:500 22px/1.15 Newsreader,Georgia,serif;white-space:nowrap}
 #fp-eq .sh{display:none}
 @media(max-width:600px){#fp-eq{grid-template-columns:minmax(0,1.2fr) repeat(3,minmax(0,1fr))}#fp-eq b{font-size:18px}#fp-eq .r .lg{display:none}#fp-eq .r .sh{display:inline}}
-#why .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:12px 56px;border-top:1px solid var(--ink);padding-top:22px}
-#why{padding-bottom:0}
+#why .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:12px 56px;padding-top:clamp(20px,3vw,40px)}
+#why h1{grid-column:1/-1;font-size:clamp(36px,4.6vw,64px);line-height:1.02;max-width:17em;margin-bottom:12px}
+#why .facts{margin-top:4px!important}
+#usage .use-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:20px 48px;margin:22px 0 14px;border-top:1px solid var(--ink);padding-top:20px}
+#usage pre{margin:0;align-self:start}
+#usage .use-list{list-style:none;margin:0;padding:0}
+#usage .use-list li{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--rule);font-size:15px}
+#usage .use-list b{font-weight:600}
+#advisor .adv-h{font:600 22px/1.2 Newsreader,Georgia,serif;margin:0}
+#router .rt-cli{margin-top:16px}
+#fp .fp-sum{margin-top:18px}
+@media(max-width:900px){#usage .use-grid{grid-template-columns:minmax(0,1fr)}}
+#why .entry{grid-column:1/-1;list-style:none;margin:28px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 32px;border-top:1px solid var(--ink)}
+#why .entry a{display:block;padding:14px 0 4px;text-decoration:none;color:var(--ink2)}
+#why .entry b{display:block;font:600 20px/1.2 Newsreader,Georgia,serif;color:var(--ink);margin-bottom:4px}
+#why .entry b::after{content:" →";color:var(--mute)}
+#why .entry a:hover b{text-decoration:underline}
+#why .entry span{font-size:14px;line-height:1.45;display:block}
+#why .entry code{font-size:13px}
+@media(max-width:900px){#why .entry{grid-template-columns:minmax(0,1fr)}#why .entry li+li{border-top:1px solid var(--rule)}}
+#why{padding-bottom:clamp(28px,4vw,56px)}
 #why p{margin:0;font-size:17px;max-width:66ch}
 #why p+p{margin-top:14px}
 #why a{text-decoration-color:var(--mute)}
@@ -751,9 +772,27 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 <header class="top"><div class="wrap">
  <a class="mark" href="#">grams<span>/</span>token</a>
  <nav class="nav" aria-label="Site">
-  <a href="#why"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg>Why</a><a href="#levers"><svg class="ic" aria-hidden="true"><use href="#i-pylon"/></svg>Drivers</a><a href="#scorecard"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg>Scorecard</a><a href="#tools"><svg class="ic" aria-hidden="true"><use href="#i-calc"/></svg>Tools</a><a href="#method"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg>Method</a><a href="https://github.com/fiacrerougieux/grams-per-token"><svg class="ic" aria-hidden="true"><use href="#i-code"/></svg>GitHub</a>
+  <a href="#why">Why</a><a href="#fp">Drivers</a><a href="#scorecard">Disclosure</a><a href="#tools">Estimate</a><a href="#where">Where</a><a href="#usage">Your usage</a><a href="#method">Method</a><a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a>
  </nav>
 </div></header>
+<section class="band why" id="why"><div class="wrap">
+ <h1>Energy labels changed what people bought. AI has no label yet.</h1>
+ <div>
+  <ul class="facts">
+   <li><svg class="ic" aria-hidden="true"><use href="#i-fridge"/></svg><b>5% → 61%</b><span>A-rated fridges in EU sales, 1995 to 2005</span></li>
+   <li><svg class="ic" aria-hidden="true"><use href="#i-factory"/></svg><b>−8%</b><span>Emissions at UK listed firms against comparable EU firms, after reporting became mandatory in 2013</span></li>
+  </ul></div>
+ <div>
+<p>When Europe put energy labels on fridges, shoppers could compare what each model would cost to run as well as what it cost to buy. Alongside minimum efficiency standards, those labels helped reshape the market. A-rated fridges went from <a href="https://www.iea-4e.org/wp-content/uploads/2010/01/Factors_influencing_the_penetration_of_energy_efficient_electrical_appliances_into_national_markets_in_Europe-1_1_.pdf#page=76">under 5% of EU sales in 1995 to 61% in 2005</a>. Making emissions visible can change how companies operate, too. After the UK required listed companies to publish their greenhouse gas emissions in 2013, the firms covered by the rule <a href="https://doi.org/10.1007/s11142-021-09611-x">cut emissions by about 8% relative to comparable European firms</a>, with no detectable change in gross margins.</p>
+<p>AI should come with the same kind of label. The emissions of a model call depend on choices most users never see: the chip that serves it, the building it runs in, the grid that powers it. We publish estimates for those choices, with ranges and sources, so that anyone picking a model or a provider can weigh carbon alongside price and speed.</p>
+ </div>
+ <ul class="entry" aria-label="Ways to use grams/token">
+  <li><a href="#tools"><b>Estimate a call</b><span>Pick a model, provider and grid in the browser. Nothing to install.</span></a></li>
+  <li><a href="#usage"><b>See your own usage</b><span><code>python3 report.py</code> reads your Claude Code, Codex and Gemini CLI logs on your machine and builds a private report.</span></a></li>
+  <li><a href="#router"><b>Route to a cleaner endpoint</b><span><code>python3 router.py</code> ranks OpenRouter endpoints by carbon. Experimental.</span></a></li>
+ </ul>
+</div></section>
+
 <section class="band" style="padding-block:0">
  <div class="wrap">
   <section id="fp" aria-label="Forking paths: one coding-agent task traced to grams of CO₂e">
@@ -782,7 +821,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 <symbol id="fp-i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5"/></symbol>
 <symbol id="fp-i-box" viewBox="0 0 24 24"><path d="M3 21V10l6 4v-4l6 4V5h5v16zM3 21h18"/></symbol>
 </defs></svg>
-   <div class="fp-head"><div><h1>How a coding task is served changes its emissions <span class="nw"><span id="fp-mid">16</span>-fold</span>, and up to <span class="nw"><span id="fp-fold">270</span>-fold</span> at the extremes</h1></div><p>We traced one 40-turn agent session through <span id="fp-n">2,412</span> realistic combinations of cache, chip, building, grid and on-site power. It emits between <span id="fp-lo">0.23</span>&nbsp;g and <span id="fp-hi">61</span>&nbsp;g of CO₂e, and the middle 80% of paths fall between <span id="fp-p10">1.4</span>&nbsp;g and <span id="fp-p90">22</span>&nbsp;g. Click a choice to move path A; switch to B to compare.</p></div>
+   <div class="fp-head"><div><h2>How a coding task is served changes its emissions <span class="nw"><span id="fp-mid">16</span>-fold</span></h2></div><p>We traced one 40-turn agent session through <span id="fp-n">2,412</span> realistic combinations of cache, chip, building, grid and on-site power. The extremes are <span class="nw"><span id="fp-fold">270</span>-fold</span> apart: between <span id="fp-lo">0.23</span>&nbsp;g and <span id="fp-hi">61</span>&nbsp;g of CO₂e, and the middle 80% of paths fall between <span id="fp-p10">1.4</span>&nbsp;g and <span id="fp-p90">22</span>&nbsp;g. Click a choice to move path A; switch to B to compare.</p></div>
    <div class="fp-bar">
     <button type="button" id="fp-p0">Cleanest vs dirtiest</button>
     <button type="button" id="fp-p1">Same hardware, other grid</button>
@@ -798,6 +837,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
    <p class="fp-note">Each row shows the whole task's grams if every later stage stayed typical, so a sideways step is that stage's multiplier.</p><details class="more"><summary>Sources and what-ifs</summary><p class="fp-note">One 40-turn SWE agent run, 1.2M tokens in, 60k out. Grid intensities, on-site gas factors, chip multipliers and embodied carbon follow data/*.json; serving and PUE factors are rounded illustrations, not calculator output. What-ifs (solar plus battery, on-site gas turbines outside the US regions where they are being built) are drawn fainter. Sydney and Melbourne use the NSW and VIC grids (DCCEEW NGA 2025 factors, lifecycle-harmonised).</p></details>
    <div class="hq" id="fp-eq" role="table" aria-label="Everyday equivalents"></div>
    <p class="fp-note fp-scope">Counts inference electricity, idle servers, cooling and chip manufacture. Leaves out water, networks and your own device; model training is a separate line, not added. <a href="#limits">Limits</a> · data as of December 2026.</p>
+   <details class="more fp-sum"><summary>Show the worked sum, stage by stage, and A against B</summary>
    <div class="fp-read">
     <div>
      <h3>The worked sum, stage by stage</h3>
@@ -811,21 +851,10 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
      <div id="fp-stk"></div>
     </div>
    </div>
+   </details>
   </section>
  </div>
 </section>
-
-<section class="band why" id="why"><div class="wrap">
- <div><h2>Labels changed what people bought</h2>
-  <ul class="facts">
-   <li><svg class="ic" aria-hidden="true"><use href="#i-fridge"/></svg><b>5% → 61%</b><span>A-rated fridges in EU sales, 1995 to 2005</span></li>
-   <li><svg class="ic" aria-hidden="true"><use href="#i-factory"/></svg><b>−8%</b><span>Emissions at UK listed firms against comparable EU firms, after reporting became mandatory in 2013</span></li>
-  </ul></div>
- <div>
-<p>When Europe put energy labels on fridges, shoppers could compare what each model would cost to run as well as what it cost to buy. Alongside minimum efficiency standards, those labels helped reshape the market. A-rated fridges went from <a href="https://www.iea-4e.org/wp-content/uploads/2010/01/Factors_influencing_the_penetration_of_energy_efficient_electrical_appliances_into_national_markets_in_Europe-1_1_.pdf#page=76">under 5% of EU sales in 1995 to 61% in 2005</a>. Making emissions visible can change how companies operate, too. After the UK required listed companies to publish their greenhouse gas emissions in 2013, the firms covered by the rule <a href="https://doi.org/10.1007/s11142-021-09611-x">cut emissions by about 8% relative to comparable European firms</a>, with no detectable change in gross margins.</p>
-<p>At grams/token we believe AI should come with the same kind of label. The emissions of a model call depend on choices most users never see: the chip that serves it, the building it runs in, the grid that powers it. We publish estimates for those choices, with ranges and sources, so that anyone picking a model or a provider can weigh carbon alongside price and speed.</p>
- </div>
-</div></section>
 
 <section class="band" id="levers"><div class="wrap lv2">
  <div>
@@ -856,9 +885,8 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
 
 <section class="band sec" id="tools">
  <div class="wrap">
-  <h2>Tools</h2>
-  <p class="lede">Estimate one call, compare two, rank models, cut your own logs, then pick a location and an endpoint. Everything runs in your browser and uploads nothing.</p>
-  <nav class="toc" aria-label="On this page"><a href="#call"><svg class="ic" aria-hidden="true"><use href="#i-calc"/></svg>One call</a><a href="#compare"><svg class="ic" aria-hidden="true"><use href="#i-ab"/></svg>Compare</a><a href="#pareto"><svg class="ic" aria-hidden="true"><use href="#i-dots"/></svg>Models</a><a href="#advisor"><svg class="ic" aria-hidden="true"><use href="#i-logs"/></svg>Your logs</a><a href="#where"><svg class="ic" aria-hidden="true"><use href="#i-pylon"/></svg>Location</a><a href="#router"><svg class="ic" aria-hidden="true"><use href="#i-route"/></svg>Endpoints</a></nav>
+  <h2>Estimate and compare a call</h2>
+  <p class="lede">Pick a model, provider and grid for one call, then set a second option against it. Everything runs in your browser and uploads nothing.</p>
   <div class="hero" id="call">
    <div>
     <h2 id="headline"></h2>
@@ -976,37 +1004,6 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
  </div>
 </section>
 
-<section class="band sec" id="advisor">
- <div class="wrap">
-  <div class="phead">
-   <div>
-    <h2>Find the cuts in your own logs</h2>
-    <p class="lede">Paste an OpenRouter export, or load the sample, to rank what would lower the grams. It runs in your browser; nothing is uploaded.</p>
-   </div>
-   <div class="cmp-actions">
-    <button type="button" class="cmp-btn" id="advDemo">Load 12-turn agent sample</button>
-    <button type="button" class="pbtn" id="advRun">Analyse logs</button>
-   </div>
-  </div>
-  <div class="adv-grid">
-   <div class="panel">
-    <label for="advInput" class="small" style="display:block;font-weight:600;margin-bottom:6px">OpenRouter JSONL, JSON, or Activity CSV</label>
-    <textarea id="advInput" class="adv-ta" spellcheck="false" aria-label="Paste OpenRouter JSONL or CSV usage logs"></textarea>
-    <div class="adv-ctrls">
-     <div><label for="advQual">Min coding quality</label><select id="advQual"><option value="0.70" selected>0.70 (frontier SWE)</option><option value="0.56">0.56 (compact coding)</option><option value="0.50">0.50 (general)</option></select></div>
-     <div><label for="advReas">Reasoning cap (tok)</label><input type="number" id="advReas" value="4000" min="500" max="32000" step="500"></div>
-     <div><label for="advCtx">Context cap (tok)</label><input type="number" id="advCtx" value="16000" min="2000" max="128000" step="2000"></div>
-    </div>
-    <p class="small mute" style="margin:0">Same engine as the calculator. Closed models are left out, not guessed. CLI: <code>python3 advisor.py logs.jsonl</code></p>
-   </div>
-   <div>
-    <div class="adv-kpis" id="advKpis"></div>
-    <div class="panel" id="advList" aria-live="polite"></div>
-   </div>
-  </div>
- </div>
-</section>
-
 <section class="band sec alt" id="where">
  <div class="wrap two">
   <div class="zhead">
@@ -1040,6 +1037,56 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
   <div>
    <div class="row hd"><span>Endpoint</span><span>Effective intensity, g CO<sub>2</sub>e/kWh</span><span class="val">Worst case</span></div>
    <div class="rows" id="rank"></div>
+   <p class="small mute rt-cli">Do the same from the command line: <code>python3 router.py openai/gpt-oss-120b</code>. Experimental: when endpoints overlap within the uncertainty it declines to pick, as it did for 15 of 17 models in the <a href="https://github.com/fiacrerougieux/grams-per-token#router-details">latest audit</a>.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band sec" id="usage">
+ <div class="wrap">
+  <h2>See your own usage</h2>
+  <p class="lede">The usage report reads the logs your coding agents already keep, on your machine, and builds a private page: grams of CO₂e by day, model and project, what the same tokens would cost at API prices, and the three changes that would cut the most.</p>
+  <div class="use-grid">
+   <pre><code>git clone https://github.com/fiacrerougieux/grams-per-token
+cd grams-per-token
+python3 report.py</code></pre>
+   <ul class="use-list">
+    <li><b>Reads</b><span>Claude Code, Codex CLI, Gemini CLI and Antigravity CLI logs, or an OpenRouter export.</span></li>
+    <li><b>Private</b><span>Token counts and timestamps only. It never reads message text, asks before it opens anything, and nothing leaves your machine.</span></li>
+    <li><b>Needs</b><span>Python 3, no packages and no API key. Writes <code>grams-per-token-report/report.html</code>.</span></li>
+   </ul>
+  </div>
+  <p class="small mute">Closed models (Claude, GPT, Gemini) publish no sizes, so the report gives them wider ranges. <a href="https://github.com/fiacrerougieux/grams-per-token#usage-report-details">Report details</a>.</p>
+ </div>
+</section>
+
+<section class="band sec alt" id="advisor">
+ <div class="wrap">
+  <div class="phead">
+   <div>
+    <h3 class="adv-h">No terminal? Paste an OpenRouter export</h3>
+    <p class="lede">Rank what would lower the grams for your OpenRouter calls, or load the sample. It runs in your browser; nothing is uploaded.</p>
+   </div>
+   <div class="cmp-actions">
+    <button type="button" class="cmp-btn" id="advDemo">Load 12-turn agent sample</button>
+    <button type="button" class="pbtn" id="advRun">Analyse logs</button>
+   </div>
+  </div>
+  <div class="adv-grid">
+   <div class="panel">
+    <label for="advInput" class="small" style="display:block;font-weight:600;margin-bottom:6px">OpenRouter JSONL, JSON, or Activity CSV</label>
+    <textarea id="advInput" class="adv-ta" spellcheck="false" aria-label="Paste OpenRouter JSONL or CSV usage logs"></textarea>
+    <div class="adv-ctrls">
+     <div><label for="advQual">Min coding quality</label><select id="advQual"><option value="0.70" selected>0.70 (frontier SWE)</option><option value="0.56">0.56 (compact coding)</option><option value="0.50">0.50 (general)</option></select></div>
+     <div><label for="advReas">Reasoning cap (tok)</label><input type="number" id="advReas" value="4000" min="500" max="32000" step="500"></div>
+     <div><label for="advCtx">Context cap (tok)</label><input type="number" id="advCtx" value="16000" min="2000" max="128000" step="2000"></div>
+    </div>
+    <p class="small mute" style="margin:0">Same engine as the calculator. Closed models are left out, not guessed. CLI: <code>python3 advisor.py logs.jsonl</code></p>
+   </div>
+   <div>
+    <div class="adv-kpis" id="advKpis"></div>
+    <div class="panel" id="advList" aria-live="polite"></div>
+   </div>
   </div>
  </div>
 </section>
@@ -1165,7 +1212,7 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
    <p class="small mute">PPAs, certificates and offsets never enter the estimate, as SCI requires. PUE uses the ISO/IEC 30134-2 definition, with provider figures as published (most state no measurement category or period); class defaults are estimates. PUE × grid intensity is comparable to a category 2 CUE (ISO/IEC 30134-8) but is modelled per request, not an annual metered CUE. For a company buying inference, the figure is ISO 14064-1 Category 4 (Scope 3 Category 1).</p></details>
   </div>
   <div>
-   <h2>ITU-T L.1801 statement</h2>
+   <h3>ITU-T L.1801 statement</h3>
    <p>Partial compliance with ITU-T L.1801 (02/2026), which is identical to ETSI ES 204 135.</p>
    <details class="more"><summary>The statement, clause by clause</summary>
    <ul class="gaps" style="columns:1">
@@ -1189,6 +1236,8 @@ footer.foot .ic{width:20px;height:20px;vertical-align:-4px;margin-right:6px;colo
    <h2>Usage</h2>
    <p class="small mute" style="margin:0 0 4px">The calculator's current settings:</p>
    <pre class="cli" id="cli"></pre>
+   <p class="small mute" style="margin:10px 0 4px">Your own usage report:</p>
+   <pre><code>python3 report.py</code></pre>
    <p class="small mute" style="margin:10px 0 4px">Rank endpoints for a model:</p>
    <pre><code>python3 router.py openai/gpt-oss-120b --pinned-only</code></pre>
    <p class="small mute" style="margin:10px 0 4px">From scratch:</p>
@@ -1219,7 +1268,7 @@ python3 token_carbon.py "Explain PUE" \
 
 <footer class="band foot"><div class="wrap">
  <div>
-  <p><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg><b style="color:var(--ink)">These figures are estimates.</b> Do not use them for formal emissions reporting. Grid factors are location-based annual lifecycle averages (eGRID, Hydro-Québec, DCCEEW NGA 2025); live operator data replaces them when keys are set. Providers' renewable contracts and certificates are not subtracted: only their buyer can claim them. The On-site stage is physical power at the site; contracts are accounting, and <a href="#contracts-method">Renewable contracts</a> shows what each provider claims. Chip energy and embodied carbon come from measured GPU sweeps and vendor-band multipliers; serving and PUE factors are ranges. Model training and cooling water are excluded. The method is aligned with the Software Carbon Intensity standard (ISO/IEC 21031) and partly complies with ITU-T L.1801; see <a href="#standards">Standards</a>.</p>
+  <p><b style="color:var(--ink)">These figures are estimates, not measurements.</b> Do not use them for formal emissions reporting. What they leave out is listed under <a href="#limits">Limits</a>.</p>
   <p>Everyday terms: an average US petrol car emits 393 g CO₂e per mile (<a href="https://www.epa.gov/energy/greenhouse-gas-equivalencies-calculator-calculations-and-references">EPA</a>); an hour of video streaming in Europe emits about 55 g (<a href="https://www.carbontrust.com/sites/default/files/documents/resource/public/Carbon-impact-of-video-streaming.pdf">Carbon Trust</a>).</p>
   <p>Task: 1.2 million input tokens, 60 thousand output. The 2,412 paths leave out impossible pairings, such as GB200 racks in a legacy room, and speculative ones, such as solar with batteries.</p>
   <p>grams-per-token · <a href="https://github.com/fiacrerougieux/grams-per-token">GitHub</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Performance%20vs%20CO2e%20Pareto.md">Pareto study</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Benchmark%20and%20estimator%20comparison.md">Benchmark comparison</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/blob/main/reports/Accuracy%20deep%20research.md">Accuracy research</a> · <a href="https://github.com/fiacrerougieux/grams-per-token/issues/new?template=provider-data-correction.yml">Report provider data</a> · EcoLogits (JOSS 2025) · SemiAnalysis InferenceX (Apache-2.0) · electricitymaps-contrib</p>
