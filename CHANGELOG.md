@@ -10,6 +10,8 @@ All notable changes to `grams-per-token` are documented in this file.
 
 - CI also runs the usage-report tests on Windows and macOS.
 
+- Usage report: a size name rule can carry a `before` date and then applies only to calls made before it. codex-auto-review calls before 2026-08-05 use the GPT-5.4 row (the alias ran GPT-5.4 then) and later calls the Luna row; the alias's high total drops from 1000B to 800B. A model whose calls fall under two rows shows the main one and the call count of the other.
+
 - Usage report: closed models get a size row per family instead of a size class from list price alone. `data/closed_model_sizes.json` now has 16 family rows (Fable, Opus 5.5, Opus 5 and 4.5-4.8, Sonnet 5, Haiku; GPT Astra, GPT-6 Sol, GPT-5.5 and 5.6 Sol, GPT-5.2, Terra and GPT-5.4, Luna, GPT-5.4 mini, codex-auto-review; Gemini 4 Neon, Gemini 3 Pro, Gemini 3 Flash), each with low, mid and high pairs, a size class and an evidence grade, from the research report "Closed model sizes by family". Fable and Astra move above the old 3T/200B flagship ceiling, Gemini Pro and Neon move from the mid class to flagship size, and codex-auto-review is sized as the GPT-5.6 Luna it routes to. Models without a family row keep the price rule and published floors. The subagent suggestion now moves a flagship model's subagent calls to the same maker's mid-class row (Sonnet for Claude, GPT-6 Sol for OpenAI). `data/model_speeds.json` adds Fable, Sonnet 5.5, Haiku 5.5, both Lunas and GPT-5.2, and corrects Opus 5 from 54 to 76 tokens/s.
 
 - Usage report: public speeds in `data/model_speeds.json` for GPT-5.5, GPT-5.4, GPT-5.4 mini, GPT-5.6 Terra and Gemini 3 Flash preview, so older Codex and Gemini CLI logs without timing no longer fall back to the estimator's slow default.

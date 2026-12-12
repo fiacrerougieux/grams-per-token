@@ -481,7 +481,8 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
     var dl = el("dl");
     function row(k, v) { dl.appendChild(el("dt", { text: k })); dl.appendChild(el("dd", { text: v })); }
     row("Model size", m.kind === "estimated" ? "assumed, size row " + m.tier + ": low " + m.sizes.low.join("B/") + "B, mid " + m.sizes.mid.join("B/") + "B, high " + m.sizes.high.join("B/") + "B (total/active)" +
-      (m.size_floor_b ? "; total raised to at least the published lower bound of " + m.size_floor_b + "B" : "") : "published (grams-per-token model table)");
+      (m.size_floor_b ? "; total raised to at least the published lower bound of " + m.size_floor_b + "B" : "") +
+      Object.keys(m.other_tiers || {}).map(function (t) { return "; size row " + t + " for " + fmtN(m.other_tiers[t]) + " calls (the name maps to another row on their date)"; }).join("") : "published (grams-per-token model table)");
     row("Provider", Object.keys(m.providers).map(function (p) { return p + " (" + fmtN(m.providers[p]) + " calls)"; }).join(", "));
     row("Location", m.location.join("; ") || "unknown");
     row("Grid zones", Object.keys(m.zones).map(function (z) { return z + " " + Math.round(m.zones[z][0]) + " g/kWh (" + (m.zones[z][1] || "?") + ")"; }).join("; ") || "none");

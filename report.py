@@ -48,7 +48,7 @@ SPEEDS_FILE = DATA / "model_speeds.json"
 TEMPLATE_FILE = DATA / "report_template.html"
 REPORT_VERSION = "0.1.0"
 # Bump when the per-call estimate payload or its rules change; cached estimates under another key are ignored.
-ESTIMATE_RULES = "4"
+ESTIMATE_RULES = "5"
 
 SIZES = json.loads(SIZES_FILE.read_text(encoding="utf-8"))
 PRICES = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
@@ -79,12 +79,18 @@ def is_published(model: str) -> bool:
     return tc.resolve_model_id(model) in tc.MODELS
 
 
-def size_tier(model: str) -> str:
-    """Size row for a closed model: explicit entry, else a family pattern, else a class from list output price, else 'unknown'."""
+def size_tier(model: str, at: str | None = None) -> str:
+    """Size row for a closed model: explicit entry, else a family pattern, else a class from list output price, else 'unknown'.
+
+    A pattern with "before" (an ISO date) applies only to calls made before that date (at: the call's ISO time);
+    with no call time it is skipped.
+    """
     explicit = SIZES["models"].get(model)
     if explicit:
         return explicit
     for fam in SIZES.get("families", []):
+        if "before" in fam and not (at and at[:10] < fam["before"]):
+            continue
         if re.match(fam["pattern"], model):
             return fam["tier"]
     p = list_price(model)
@@ -98,9 +104,9 @@ def size_tier(model: str) -> str:
     return "unknown"
 
 
-def size_class(model: str) -> str:
+def size_class(model: str, at: str | None = None) -> str:
     """flagship, mid, small or unknown: the class of the model's size row."""
-    tier = size_tier(model)
+    tier = size_tier(model, at)
     return SIZES["tiers"][tier].get("class", tier)
 
 
@@ -243,7 +249,7 @@ def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = Tr
             runs = {"low": f, "mid": f, "high": f}
             kind, tier, pairs = "published", None, None
         else:
-            tier = v.get("tier") or size_tier(c.model)
+            tier = v.get("tier") or size_tier(c.model, c.created_at)
             pairs = tier_pairs(tier, None if "tier" in v else c.model)   # a what-if row is another model: no floor
             runs = {k: tc.footprint(gen, total_b=p[0], active_b=p[1], usage=usage, offline=offline)
                     for k, p in pairs.items()}
@@ -315,7 +321,7 @@ class Lever:
 def find_levers(calls: list[ui.Call]) -> list[Lever]:
     levers: list[Lever] = []
     sub = {c.call_id: {"tier": subagent_row(c.model)} for c in calls
-           if c.subagent and not is_published(c.model) and size_class(c.model) == "flagship"}
+           if c.subagent and not is_published(c.model) and size_class(c.model, c.created_at) == "flagship"}
     if sub:
         levers.append(Lever(
             "subagent_mid_tier", "Run subagents on a mid-tier model",
@@ -500,9 +506,11 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
         sm["models"][c.model] += 1
         if e["kind"] == "estimated":
             est_mid += e["mid"]
-        mm = model_meta.setdefault(c.model, {"kind": e["kind"], "tier": e.get("tier"), "providers": defaultdict(int),
+        mm = model_meta.setdefault(c.model, {"kind": e["kind"], "tiers": defaultdict(int), "providers": defaultdict(int),
                                              "zones": {}, "loc": set(), "dq": defaultdict(list),
                                              "located": 0, "pue": set(), "hw": set()})
+        if e.get("tier"):
+            mm["tiers"][e["tier"]] += 1
         mm["providers"][c.provider or "unknown"] += 1
         mm["zones"].update(e.get("grid") or {})
         mm["loc"].add(e.get("loc") or "")
@@ -530,7 +538,9 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
     models_out = []
     for m, acc in sorted(by_model.items(), key=lambda kv: -kv[1]["mid"]):
         mm = model_meta[m]
-        row = {"model": m, **acc, "kind": mm["kind"], "tier": mm["tier"],
+        tiers = sorted(mm["tiers"], key=lambda t: -mm["tiers"][t])   # a dated name rule can give one model two rows
+        row = {"model": m, **acc, "kind": mm["kind"], "tier": tiers[0] if tiers else None,
+               "other_tiers": {t: mm["tiers"][t] for t in tiers[1:]},
                "providers": dict(mm["providers"]),
                "zones": {z: v for z, v in sorted(mm["zones"].items())},
                "location": sorted(x for x in mm["loc"] if x),
@@ -541,7 +551,7 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
                "price": list_price(m),
                "speed": {k: v for k, v in (speeds or {}).get(m, {}).items() if k != "s_per_tok"} or None}
         if mm["kind"] == "estimated":
-            row["sizes"] = {k: list(v) for k, v in tier_pairs(mm["tier"], m).items()}
+            row["sizes"] = {k: list(v) for k, v in tier_pairs(row["tier"], m).items()}
             row["size_floor_b"] = size_floor(m)
         models_out.append(row)
 
@@ -558,7 +568,7 @@ def build_report(calls: list[ui.Call], est: dict[str, dict], levers: list[dict],
         series = {"day": [{"start": k.isoformat(), **v} for k, v in sorted(by_day.items())],
                   "week": [{"start": k.isoformat(), **v} for k, v in sorted(by_week.items())]}
 
-    used_tiers = sorted({r["tier"] for r in models_out if r["tier"]})
+    used_tiers = sorted({t for r in models_out for t in ([r["tier"]] if r["tier"] else []) + list(r["other_tiers"])})
     rep = {
         "title": "Your AI usage footprint",
         "generated": datetime.now(timezone.utc).date().isoformat() if share else ui.now_iso(),

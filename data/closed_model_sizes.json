@@ -54,10 +54,10 @@
    "class": "unknown"
   },
   "codex-auto-review": {
-   "low": [40, 4], "mid": [200, 12], "high": [1000, 35],
+   "low": [40, 4], "mid": [200, 12], "high": [800, 35],
    "class": "small",
    "evidence": "weak",
-   "basis": "A routing alias, not a model: GPT-5.4 at low effort until about 2026-08-05, GPT-5.6 Luna after (Codex CLI changes, third-party price list at Luna's price). Luna's pair, with the high stretched to cover the GPT-5.4 period."
+   "basis": "A routing alias, not a model: GPT-5.6 Luna from about 2026-08-05 (Codex CLI changes, third-party price list at Luna's price); calls before that date use the GPT-5.4 row. Luna's pair, with the high stretched a little because the switch date is approximate."
   },
   "gpt-astra": {
    "low": [2500, 80], "mid": [4500, 150], "high": [8000, 300],
@@ -151,7 +151,8 @@
   }
  },
  "families": [
-  {"pattern": "^openai/codex-auto-review$", "tier": "codex-auto-review", "why": "Alias for GPT-5.6 Luna since about Aug 2026, GPT-5.4 before."},
+  {"pattern": "^openai/codex-auto-review$", "before": "2026-08-05", "tier": "gpt-terra", "why": "Calls before 2026-08-05: the alias ran GPT-5.4 at low effort."},
+  {"pattern": "^openai/codex-auto-review$", "tier": "codex-auto-review", "why": "Alias for GPT-5.6 Luna from about 2026-08-05."},
   {"pattern": "^openai/gpt-6(\\.\\d)?-astra", "tier": "gpt-astra", "why": "Largest GPT-6 tier; priced and paced above Sol."},
   {"pattern": "^openai/gpt-6(\\.\\d)?-sol", "tier": "gpt-6-sol", "why": "GPT-6 Sol is cheaper and faster than GPT-5.6 Sol."},
   {"pattern": "^openai/gpt-(5\\.6|6(\\.\\d)?)-luna", "tier": "gpt-luna", "why": "Luna replaces gpt-5.4-mini; GPT-5.6 Luna's launch price would otherwise put it in the mid class."},

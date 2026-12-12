@@ -97,6 +97,16 @@ class ModelNames(unittest.TestCase):
         self.assertEqual(report.subagent_row("openai/gpt-6.2-astra"), "gpt-6-sol")
         self.assertEqual(report.subagent_row("x-ai/grok-5"), "mid")
 
+    def test_dated_name_rule_follows_call_date(self):
+        m = "openai/codex-auto-review"
+        self.assertEqual(report.size_tier(m, "2026-08-04T23:59:00+00:00"), "gpt-terra")    # GPT-5.4 period
+        self.assertEqual(report.size_tier(m, "2026-08-05T00:00:00+00:00"), "codex-auto-review")
+        self.assertEqual(report.size_tier(m), "codex-auto-review")                         # no date: current row
+        early = report.estimate_call(_call(model=m, created_at="2026-07-01T12:00:00+00:00"))
+        late = report.estimate_call(_call(model=m, created_at="2026-09-01T12:00:00+00:00"))
+        self.assertEqual((early["tier"], late["tier"]), ("gpt-terra", "codex-auto-review"))
+        self.assertGreater(early["mid"], late["mid"])
+
     def test_published_floor_raises_total_only(self):
         plain = report.tier_pairs("small")
         lite = report.tier_pairs("small", "google/gemini-3.1-flash-lite")
