@@ -80,7 +80,7 @@ def is_published(model: str) -> bool:
 
 
 def size_tier(model: str) -> str:
-    """Tier for a closed model: explicit entry, else a family pattern, else list output price, else 'unknown'."""
+    """Size row for a closed model: explicit entry, else a family pattern, else a class from list output price, else 'unknown'."""
     explicit = SIZES["models"].get(model)
     if explicit:
         return explicit
@@ -96,6 +96,20 @@ def size_tier(model: str) -> str:
             return "mid"
         return "small"
     return "unknown"
+
+
+def size_class(model: str) -> str:
+    """flagship, mid, small or unknown: the class of the model's size row."""
+    tier = size_tier(model)
+    return SIZES["tiers"][tier].get("class", tier)
+
+
+# Row a flagship model's subagent calls would move to: the same maker's mid-class row, else the generic mid class.
+SUBAGENT_ROW = {"anthropic/": "claude-sonnet-5", "openai/": "gpt-6-sol", "google/": "gemini-3-flash"}
+
+
+def subagent_row(model: str) -> str:
+    return next((row for prefix, row in SUBAGENT_ROW.items() if model.startswith(prefix)), "mid")
 
 
 def size_floor(model: str | None) -> float | None:
@@ -230,7 +244,7 @@ def estimate_call(c: ui.Call, variant: dict | None = None, *, offline: bool = Tr
             kind, tier, pairs = "published", None, None
         else:
             tier = v.get("tier") or size_tier(c.model)
-            pairs = tier_pairs(tier, c.model)
+            pairs = tier_pairs(tier, None if "tier" in v else c.model)   # a what-if row is another model: no floor
             runs = {k: tc.footprint(gen, total_b=p[0], active_b=p[1], usage=usage, offline=offline)
                     for k, p in pairs.items()}
             kind = "estimated"
@@ -300,8 +314,8 @@ class Lever:
 
 def find_levers(calls: list[ui.Call]) -> list[Lever]:
     levers: list[Lever] = []
-    sub = {c.call_id: {"tier": "mid"} for c in calls
-           if c.subagent and not is_published(c.model) and size_tier(c.model) == "flagship"}
+    sub = {c.call_id: {"tier": subagent_row(c.model)} for c in calls
+           if c.subagent and not is_published(c.model) and size_class(c.model) == "flagship"}
     if sub:
         levers.append(Lever(
             "subagent_mid_tier", "Run subagents on a mid-tier model",

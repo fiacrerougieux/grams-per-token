@@ -461,14 +461,15 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
     el("p", { text: R.size_table.meta.caveat }), el("p", { cls: "note", text: R.size_table.meta.how_a_model_gets_a_tier })]);
   var tiers = Object.keys(R.size_table.tiers);
   if (tiers.length) sz.appendChild(table([
-    { h: "Tier", f: function (r) { return r.t; } },
+    { h: "Size row", f: function (r) { return r.t; } },
+    { h: "Evidence", f: function (r) { return r.v.evidence || "price class"; } },
     { h: "Low (total / active B)", f: function (r) { return r.v.low.join(" / "); } },
     { h: "Mid", f: function (r) { return r.v.mid.join(" / "); } },
     { h: "High", f: function (r) { return r.v.high.join(" / "); } },
     { h: "Basis", f: function (r) { return r.v.basis; } }
   ], tiers.map(function (t) { return { t: t, v: R.size_table.tiers[t] }; })));
   sz.appendChild(el("p", { cls: "note", text: "Open-weight anchors: " + R.size_table.meta.open_weight_anchors.map(function (a) { return a.model + " " + a.total_b + "B/" + a.active_b + "B"; }).join(", ") +
-    ". Tier from list output price: flagship ≥ $" + R.size_table.price_rule.flagship_at_or_above + ", mid ≥ $" + R.size_table.price_rule.mid_at_or_above + " per million tokens." }));
+    ". Models without a family row get a class from list output price: flagship ≥ $" + R.size_table.price_rule.flagship_at_or_above + ", mid ≥ $" + R.size_table.price_rule.mid_at_or_above + " per million tokens." }));
   if (R.size_table.families.length) sz.appendChild(el("ul", {}, R.size_table.families.map(function (f) { return el("li", { cls: "note", text: "Name rule " + f.pattern + " → " + f.tier + ": " + f.why }); })));
   if (R.size_table.floors_source) sz.appendChild(el("p", { cls: "note" }, ["Lower bounds: " + R.size_table.floors_source.what + ". ",
     el("a", { href: R.size_table.floors_source.url, rel: "noreferrer", text: R.size_table.floors_source.source })]));
@@ -479,7 +480,7 @@ footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
     var d = el("details", { id: slug(m.model) }, [el("summary", { text: m.model })]);
     var dl = el("dl");
     function row(k, v) { dl.appendChild(el("dt", { text: k })); dl.appendChild(el("dd", { text: v })); }
-    row("Model size", m.kind === "estimated" ? "assumed, tier " + m.tier + ": low " + m.sizes.low.join("B/") + "B, mid " + m.sizes.mid.join("B/") + "B, high " + m.sizes.high.join("B/") + "B (total/active)" +
+    row("Model size", m.kind === "estimated" ? "assumed, size row " + m.tier + ": low " + m.sizes.low.join("B/") + "B, mid " + m.sizes.mid.join("B/") + "B, high " + m.sizes.high.join("B/") + "B (total/active)" +
       (m.size_floor_b ? "; total raised to at least the published lower bound of " + m.size_floor_b + "B" : "") : "published (grams-per-token model table)");
     row("Provider", Object.keys(m.providers).map(function (p) { return p + " (" + fmtN(m.providers[p]) + " calls)"; }).join(", "));
     row("Location", m.location.join("; ") || "unknown");

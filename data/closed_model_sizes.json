@@ -2,9 +2,9 @@
  "_meta": {
   "version": "2026-12-12",
   "status": "assumption",
-  "purpose": "Low, mid and high (total_b, active_b) pairs for models whose makers publish no parameter counts. The usage report runs footprint() once at each pair: the reported low is the low run's low, the high is the high run's high, and the mid is the mid run's mid.",
-  "how_a_model_gets_a_tier": "A model named in 'models' keeps its listed tier. Otherwise the first matching 'families' pattern decides it, because list price misplaces some families (Gemini Flash, Haiku). Any other closed model gets its tier from its list price per million output tokens: flagship at $20 or more, mid at $5 or more, small below that. A model with no price falls into 'unknown', which spans the small tier's low to the flagship tier's high. Where 'floors' gives a published lower bound on a model's total parameters, any tier pair below it is raised to it (total parameters only; active parameters are unchanged).",
-  "caveat": "No closed-model maker publishes parameter counts. These pairs are bounds chosen to bracket the published open-weight models a closed model of that price class competes with; they are not estimates of any one model, and list price is only a rough proxy for size. Totals dominated by these models carry that uncertainty, and the report says so.",
+  "purpose": "Low, mid and high (total_b, active_b) pairs for models whose makers publish no parameter counts. The usage report runs footprint() once at each pair; the size spread (low and high runs against the mid run) is then combined with the serving spread in quadrature.",
+  "how_a_model_gets_a_tier": "A model named in 'models' keeps its listed row. Otherwise the first matching 'families' pattern gives it a per-family row (from the report 'Closed model sizes by family', 2026-12-12). Any other closed model falls back to a size class from its list price per million output tokens: flagship at $20 or more, mid at $5 or more, small below that; with no price it falls into 'unknown', which spans the small class's low to the flagship class's high. Where 'floors' gives a published lower bound on a model's total parameters, any pair below it is raised to it (total parameters only).",
+  "caveat": "No closed-model maker publishes parameter counts. The family rows combine knowledge-probe estimates (about 3x either way on total parameters), memorisation lower bounds, same-vendor speed and price ratios, and lineage; active parameters stay uncertain by roughly 4-8x per family. Low and high are meant as P5 and P95. They are not estimates any maker has confirmed.",
   "open_weight_anchors": [
    {"model": "moonshotai/kimi-k2.5", "total_b": 1000, "active_b": 32, "source": "https://huggingface.co/moonshotai/Kimi-K2-Instruct"},
    {"model": "z-ai/glm-5", "total_b": 744, "active_b": 40, "source": "token_carbon.MODELS"},
@@ -17,7 +17,15 @@
    {"what": "Epoch AI energy estimate for GPT-4o assumes about 100B active parameters", "source": "https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use"},
    {"what": "Knowledge-probe size estimates (total parameters, 90% intervals about 3x either way): GPT-5.5 about 4.7T (1.5-15.1T), Claude Opus 4.6 about 1.6T (0.5-5.1T), Claude Sonnet 4.6 about 766B (240B-2.5T). GPT-5.5's point estimate is above the flagship high of 3T; the ceiling is kept because the interval is too wide to move it on one study.", "source": "Li, Incompressible Knowledge Probes, arXiv:2604.24827 v2", "url": "https://arxiv.org/html/2604.24827v2"}
   ],
-  "floors_source": {"what": "Memorisation-based lower bounds on total parameters (inferred, one-sided; not estimates of size)", "source": "Nikolić, arXiv:2605.29223 v2", "url": "https://arxiv.org/html/2605.29223v2"}
+  "floors_source": {
+   "what": "Memorisation-based lower bounds on total parameters (inferred, one-sided; not estimates of size)",
+   "source": "Nikolić, arXiv:2605.29223 v2",
+   "url": "https://arxiv.org/html/2605.29223v2"
+  },
+  "family_rows_source": {
+   "what": "Per-family brackets, evidence grades and patterns",
+   "source": "reports/Closed model sizes by family.md (research notes in research_notes/Closed model sizes by family/)"
+  }
  },
  "price_rule": {
   "unit": "USD per million output tokens, list price",
@@ -27,25 +35,140 @@
  "tiers": {
   "flagship": {
    "low": [600, 30], "mid": [1800, 70], "high": [3000, 200],
-   "basis": "Low sits at the largest open-weight MoEs (DeepSeek V3 671B/37B, GLM-5 744B/40B); mid assumes a frontier model about twice their active size; high allows a 3T-parameter MoE with 200B active, three times Kimi K2 (1T/32B) and twice Epoch AI's ~100B-active GPT-4o assumption."
+   "basis": "Low sits at the largest open-weight MoEs (DeepSeek V3 671B/37B, GLM-5 744B/40B); mid assumes a frontier model about twice their active size; high allows a 3T-parameter MoE with 200B active, three times Kimi K2 (1T/32B) and twice Epoch AI's ~100B-active GPT-4o assumption.",
+   "class": "flagship"
   },
   "mid": {
    "low": [200, 12], "mid": [700, 35], "high": [2000, 90],
-   "basis": "Brackets the open-weight MoEs at similar list prices: low near Qwen3-235B-A22B and Llama 4 Maverick (400B/17B) with fewer active parameters, mid at DeepSeek V3 scale, high about Epoch AI's ~100B-active GPT-4o assumption."
+   "basis": "Brackets the open-weight MoEs at similar list prices: low near Qwen3-235B-A22B and Llama 4 Maverick (400B/17B) with fewer active parameters, mid at DeepSeek V3 scale, high about Epoch AI's ~100B-active GPT-4o assumption.",
+   "class": "mid"
   },
   "small": {
    "low": [30, 3], "mid": [100, 8], "high": [400, 25],
-   "basis": "Low near gpt-oss-20b (21B/3.6B); mid near gpt-oss-120b (117B/5.1B) with more active parameters; high allows a Llama 4 Maverick-sized MoE (400B) with 25B active."
+   "basis": "Low near gpt-oss-20b (21B/3.6B); mid near gpt-oss-120b (117B/5.1B) with more active parameters; high allows a Llama 4 Maverick-sized MoE (400B) with 25B active.",
+   "class": "small"
   },
   "unknown": {
    "low": [30, 3], "mid": [700, 35], "high": [3000, 200],
-   "basis": "No size tier and no list price: spans the small tier's low to the flagship tier's high, with the mid tier's central pair."
+   "basis": "No size tier and no list price: spans the small tier's low to the flagship tier's high, with the mid tier's central pair.",
+   "class": "unknown"
+  },
+  "codex-auto-review": {
+   "low": [40, 4], "mid": [200, 12], "high": [1000, 35],
+   "class": "small",
+   "evidence": "weak",
+   "basis": "A routing alias, not a model: GPT-5.4 at low effort until about 2026-08-05, GPT-5.6 Luna after (Codex CLI changes, third-party price list at Luna's price). Luna's pair, with the high stretched to cover the GPT-5.4 period."
+  },
+  "gpt-astra": {
+   "low": [2500, 80], "mid": [4500, 150], "high": [8000, 300],
+   "class": "flagship",
+   "evidence": "weak to speculative",
+   "basis": "Largest OpenAI tier: 4-5x Sol's price and the slowest (43-49 tok/s). One unpublished community simulation puts it near 4.2T with about 120B active; Epoch's training-compute estimate (about 9.4e26 FLOP) favours 120B+ active. Rumoured 10T excluded; high capped at 8T as for Fable."
+  },
+  "gpt-6-sol": {
+   "low": [500, 20], "mid": [1200, 45], "high": [3000, 90],
+   "class": "mid",
+   "evidence": "weak",
+   "basis": "About 0.6x GPT-5.6 Sol from half the price and 1.7x the speed (about 110 tok/s)."
+  },
+  "gpt-luna": {
+   "low": [40, 4], "mid": [200, 12], "high": [600, 30],
+   "class": "small",
+   "evidence": "weak",
+   "basis": "Mini tier: OpenAI names Luna as gpt-5.4-mini's replacement; 4-6x below Sol in active parameters by speed and price."
+  },
+  "gpt-5.4-mini": {
+   "low": [30, 3], "mid": [150, 10], "high": [450, 25],
+   "class": "small",
+   "evidence": "weak",
+   "basis": "Mini tier, about 170 tok/s; memorisation floor 12B."
+  },
+  "gpt-terra": {
+   "low": [350, 15], "mid": [1000, 35], "high": [2500, 70],
+   "class": "mid",
+   "evidence": "moderate",
+   "basis": "Terra launched at GPT-5.4's exact price with similar speed (112-141 tok/s) and is named its replacement; knowledge probe lower limit for GPT-5.4 about 334B."
+  },
+  "gpt-sol-5": {
+   "low": [800, 35], "mid": [2000, 70], "high": [5000, 150],
+   "class": "flagship",
+   "evidence": "moderate",
+   "basis": "Knowledge probe puts GPT-5.5 near 4.7T (1.5-15.1T); GPT-5.6 Sol has the same price and speed (64-72 tok/s). Active high cut to 150B by speed."
+  },
+  "gpt-5.2": {
+   "low": [600, 30], "mid": [1500, 70], "high": [3500, 150],
+   "class": "flagship",
+   "evidence": "weak",
+   "basis": "Extrapolated from 2025 evidence on GPT-5 and 5.1, assuming 5.2 continues that base; about 75 tok/s."
+  },
+  "claude-fable": {
+   "low": [1200, 60], "mid": [3500, 150], "high": [8000, 300],
+   "class": "flagship",
+   "evidence": "moderate total, weak active",
+   "basis": "Knowledge probe: Fable 5 about 3.5T (1.1-11.2T). Same weights as Mythos, which Anthropic places above Opus; priced at exactly 2x Opus at every release while streaming about as fast, so served on wider setups. Rumoured 10T excluded."
+  },
+  "claude-opus-5.5": {
+   "low": [800, 40], "mid": [1600, 80], "high": [3000, 150],
+   "class": "flagship",
+   "evidence": "moderate",
+   "basis": "Knowledge probes read the Opus line near 1.6T; about 96 tok/s caps active parameters near 117B before speculative decoding."
+  },
+  "claude-opus-5": {
+   "low": [800, 50], "mid": [1600, 100], "high": [3000, 170],
+   "class": "flagship",
+   "evidence": "moderate",
+   "basis": "As Opus 5.5 with more active parameters: Opus 5 is about 25% slower (about 76 tok/s) and Anthropic says 5.5 needs less compute to serve. Floor 433B (Opus 4.6)."
+  },
+  "claude-sonnet-5": {
+   "low": [350, 25], "mid": [700, 50], "high": [1500, 100],
+   "class": "mid",
+   "evidence": "weak to moderate",
+   "basis": "About 1.5-2x below Opus by speed and probes (Sonnet 4.6 about 766B, floor 405B); about 140 tok/s."
+  },
+  "claude-haiku": {
+   "low": [50, 4], "mid": [150, 12], "high": [400, 30],
+   "class": "small",
+   "evidence": "weak",
+   "basis": "Haiku 4.5's memorisation floor is 49B; about 225 tok/s; Haiku 4.5 is priced at exactly the mid threshold, so price would misplace it."
+  },
+  "gemini-4-neon": {
+   "low": [1000, 40], "mid": [2000, 100], "high": [4500, 250],
+   "class": "flagship",
+   "evidence": "speculative",
+   "basis": "Middle tier of Gemini 4, adapted from Carbon, which is based on the Argon sparse MoE; speed (about 101 tok/s) matches 3.1 Pro. High raised in case it shares Carbon's weights."
+  },
+  "gemini-3-pro": {
+   "low": [1000, 40], "mid": [2000, 90], "high": [4000, 200],
+   "class": "flagship",
+   "evidence": "speculative",
+   "basis": "Sparse MoE per its model card; Gemini 2.5 Pro probed near 3.0T (0.94-9.6T); about 108 tok/s."
+  },
+  "gemini-3-flash": {
+   "low": [405, 10], "mid": [900, 30], "high": [1500, 60],
+   "class": "mid",
+   "evidence": "weak",
+   "basis": "Memorisation floor 405B; based on Gemini 3 Pro; about 185 tok/s, 0.3-0.7x Pro's active parameters."
   }
  },
  "families": [
+  {"pattern": "^openai/codex-auto-review$", "tier": "codex-auto-review", "why": "Alias for GPT-5.6 Luna since about Aug 2026, GPT-5.4 before."},
+  {"pattern": "^openai/gpt-6(\\.\\d)?-astra", "tier": "gpt-astra", "why": "Largest GPT-6 tier; priced and paced above Sol."},
+  {"pattern": "^openai/gpt-6(\\.\\d)?-sol", "tier": "gpt-6-sol", "why": "GPT-6 Sol is cheaper and faster than GPT-5.6 Sol."},
+  {"pattern": "^openai/gpt-(5\\.6|6(\\.\\d)?)-luna", "tier": "gpt-luna", "why": "Luna replaces gpt-5.4-mini; GPT-5.6 Luna's launch price would otherwise put it in the mid class."},
+  {"pattern": "^openai/gpt-5\\.4-mini$", "tier": "gpt-5.4-mini", "why": "Mini tier."},
+  {"pattern": "^openai/gpt-(5\\.6-terra|5\\.4)$", "tier": "gpt-terra", "why": "Terra is GPT-5.4's successor at the same price and speed."},
+  {"pattern": "^openai/gpt-(5\\.5|5\\.6-sol)$", "tier": "gpt-sol-5", "why": "GPT-5.6 Sol matches GPT-5.5 in price and speed."},
+  {"pattern": "^openai/gpt-5\\.2(-codex|-chat)?$", "tier": "gpt-5.2", "why": "Continuation of the GPT-5 base."},
+  {"pattern": "^anthropic/claude-(fable|mythos)-5", "tier": "claude-fable", "why": "Fable is the Mythos-class model, above Opus."},
+  {"pattern": "^anthropic/claude-opus-5\\.5$", "tier": "claude-opus-5.5", "why": "Opus 5.5; Anthropic says it needs less compute to serve than Opus 5."},
+  {"pattern": "^anthropic/claude-opus-(5|4\\.[5-8])$", "tier": "claude-opus-5", "why": "Earlier Opus generations."},
+  {"pattern": "^anthropic/claude-sonnet-5(\\.5)?$", "tier": "claude-sonnet-5", "why": "Sonnet 5.x."},
+  {"pattern": "^anthropic/claude-(?:[0-9.]+-)?haiku", "tier": "claude-haiku", "why": "Haiku line."},
+  {"pattern": "^google/gemini-4-neon", "tier": "gemini-4-neon", "why": "Priced like a mid model but Pro-class or larger."},
+  {"pattern": "^google/gemini-3(\\.1)?-pro-preview(-customtools)?$", "tier": "gemini-3-pro", "why": "Gemini Pro is priced like a mid model; Gemini 3 Pro preview has no list price."},
+  {"pattern": "^google/gemini-3-flash(-preview)?$", "tier": "gemini-3-flash", "why": "Priced like a small model, but its lower bound is 405B."},
   {"pattern": "^google/gemini-[0-9.]+-flash-lite", "tier": "small", "why": "Priced like small models; floors of 27B (2.5 Flash Lite) to 124B (3.1 Flash Lite) are applied per model."},
-  {"pattern": "^google/gemini-[0-9.]+-flash(?!-lite)", "tier": "mid", "why": "Priced like small models, but Gemini 3 Flash's memorisation lower bound (405B) is above the whole small tier and Gemini 2.5 Flash's (104B) is above its mid pair."},
-  {"pattern": "^anthropic/claude-(?:[0-9.]+-)?haiku", "tier": "small", "why": "Haiku 4.5 is priced at exactly $5 per million output tokens, which the inclusive price rule puts with Sonnet; its lower bound is 49B and knowledge probes read the Haiku line as small."}
+  {"pattern": "^google/gemini-[0-9.]+-flash(?!-lite)", "tier": "mid", "why": "Priced like small models, but Gemini 3 Flash's memorisation lower bound (405B) is above the whole small tier and Gemini 2.5 Flash's (104B) is above its mid pair."}
  ],
  "floors": {
   "anthropic/claude-opus-4.6": 433,
@@ -68,7 +191,5 @@
   "openai/gpt-4.1-nano": 3,
   "openai/gpt-5.4-nano": 2
  },
- "models": {
-  "openai/codex-auto-review": "unknown"
- }
+ "models": {}
 }

@@ -49,23 +49,53 @@ class ModelNames(unittest.TestCase):
             self.assertEqual(ui.model_slug(raw, maker), want, raw)
 
     def test_size_tiers(self):
-        self.assertEqual(report.size_tier("anthropic/claude-opus-5.5"), "flagship")
-        self.assertEqual(report.size_tier("anthropic/claude-sonnet-5.5"), "mid")
-        self.assertEqual(report.size_tier("anthropic/claude-haiku-5.5"), "small")
-        self.assertEqual(report.size_tier("openai/codex-auto-review"), "unknown")
-        self.assertEqual(report.size_tier("someone/never-heard-of-it"), "unknown")
+        rows = {"anthropic/claude-fable-5.2": ("claude-fable", "flagship"),
+                "anthropic/claude-opus-5.5": ("claude-opus-5.5", "flagship"),
+                "anthropic/claude-opus-5": ("claude-opus-5", "flagship"),
+                "anthropic/claude-sonnet-5.5": ("claude-sonnet-5", "mid"),
+                "anthropic/claude-haiku-5.5": ("claude-haiku", "small"),
+                "openai/gpt-6.2-astra": ("gpt-astra", "flagship"),
+                "openai/gpt-6-sol": ("gpt-6-sol", "mid"),
+                "openai/gpt-5.6-sol": ("gpt-sol-5", "flagship"),
+                "openai/gpt-5.6-terra": ("gpt-terra", "mid"),
+                "openai/gpt-5.6-luna": ("gpt-luna", "small"),
+                "openai/codex-auto-review": ("codex-auto-review", "small"),
+                "google/gemini-4-neon": ("gemini-4-neon", "flagship"),
+                "google/gemini-3-pro-preview": ("gemini-3-pro", "flagship"),
+                "someone/never-heard-of-it": ("unknown", "unknown")}
+        for model, (row, cls) in rows.items():
+            self.assertEqual((report.size_tier(model), report.size_class(model)), (row, cls), model)
+        # a -pro variant has no family row and falls back to its price class
+        self.assertEqual(report.size_tier("openai/gpt-5.5-pro"), "flagship")
         for model in ("anthropic/claude-opus-5.5", "openai/gpt-6.2-astra"):
             self.assertNotIn(model, tc.MODELS, "closed models must never be added to MODELS")
 
     def test_family_rules_override_price(self):
         # Haiku 4.5 is priced at exactly the mid threshold; Gemini Flash is priced like a small model.
         self.assertEqual(report.list_price("anthropic/claude-haiku-4.5")["output"], 5.0)
-        self.assertEqual(report.size_tier("anthropic/claude-haiku-4.5"), "small")
-        self.assertEqual(report.size_tier("google/gemini-3-flash-preview"), "mid")
+        self.assertEqual(report.size_tier("anthropic/claude-haiku-4.5"), "claude-haiku")
+        self.assertEqual(report.size_tier("google/gemini-3-flash-preview"), "gemini-3-flash")
         self.assertEqual(report.size_tier("google/gemini-2.5-flash"), "mid")
         self.assertEqual(report.size_tier("google/gemini-3.1-flash-lite"), "small")
-        self.assertEqual(report.size_tier("openai/gpt-5.4-mini"), "small")
+        self.assertEqual(report.size_tier("openai/gpt-5.4-mini"), "gpt-5.4-mini")
         self.assertEqual(report.size_tier("anthropic/claude-sonnet-4.6"), "mid")
+
+    def test_family_rows_are_ordered_and_bounded(self):
+        for name, t in report.SIZES["tiers"].items():
+            self.assertIn(t.get("class", name), ("flagship", "mid", "small", "unknown"), name)
+            lo, mid, hi = t["low"], t["mid"], t["high"]
+            self.assertTrue(lo[0] <= mid[0] <= hi[0] and lo[1] <= mid[1] <= hi[1], name)
+            self.assertTrue(all(a < tot for tot, a in (lo, mid, hi)), name)
+        for f in report.SIZES["families"]:
+            self.assertIn(f["tier"], report.SIZES["tiers"], f["pattern"])
+        # the newest-first patterns must win over the generic ones
+        self.assertEqual(report.size_tier("anthropic/claude-opus-4.6"), "claude-opus-5")
+        self.assertEqual(report.tier_pairs("claude-opus-5", "anthropic/claude-opus-4.6")["low"][0], 800)   # floor 433 is below
+
+    def test_subagent_lever_moves_to_same_makers_mid_row(self):
+        self.assertEqual(report.subagent_row("anthropic/claude-opus-5.5"), "claude-sonnet-5")
+        self.assertEqual(report.subagent_row("openai/gpt-6.2-astra"), "gpt-6-sol")
+        self.assertEqual(report.subagent_row("x-ai/grok-5"), "mid")
 
     def test_published_floor_raises_total_only(self):
         plain = report.tier_pairs("small")
@@ -193,7 +223,7 @@ class GoogleAgentsImport(unittest.TestCase):
         self.assertEqual((neon.tokens_prompt, neon.tokens_cached, neon.tokens_out), (153000, 150000, 900))
         opus = next(c for c in calls if c.model_raw == "claude-opus-5-5-high")
         self.assertEqual((opus.model, opus.provider), ("anthropic/claude-opus-5.5", "Google"))
-        self.assertEqual(report.size_tier("google/gemini-4-neon"), "mid")
+        self.assertEqual(report.size_tier("google/gemini-4-neon"), "gemini-4-neon")
 
 
 class RangeCombination(unittest.TestCase):
@@ -349,7 +379,7 @@ class Estimation(unittest.TestCase):
         c = _call()
         e = report.estimate_call(c)
         gen, usage = report._gen(c, {})
-        pairs = report.tier_pairs("flagship")
+        pairs = report.tier_pairs(report.size_tier(c.model), c.model)
         lo = tc.footprint(gen, *pairs["low"], usage=usage, offline=True)
         mid = tc.footprint(gen, *pairs["mid"], usage=usage, offline=True)
         hi = tc.footprint(gen, *pairs["high"], usage=usage, offline=True)
@@ -358,7 +388,7 @@ class Estimation(unittest.TestCase):
                                                                   mid.usage_g_high, hi.usage_g_mid))
         self.assertLess(e["lo"], e["mid"])
         self.assertLess(e["mid"], e["hi"])
-        self.assertEqual((e["kind"], e["tier"]), ("estimated", "flagship"))
+        self.assertEqual((e["kind"], e["tier"]), ("estimated", report.size_tier(c.model)))
         self.assertIn("[estimated size]", mid.summary())
 
     def test_totals_add_low_mid_high_separately(self):
